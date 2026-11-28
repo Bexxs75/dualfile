@@ -1,4 +1,4 @@
-use super::dirs::{CompareResult, CompareState, SideInfo};
+use super::dirs::{CompareEntry, CompareResult, CompareState, SideInfo};
 use crate::archive::MSG_READ_ONLY;
 
 /// Synchronizing onto a server or into a plugin is not part of this version (a server cannot replace atomically).
@@ -429,12 +429,6 @@ pub fn plan_sync_with_job(
         notes: Vec::new(),
         incomplete,
     };
-    let note = |plan: &mut SyncPlan, rel: &str, reason: &str| {
-        plan.notes.push(PlanNote {
-            rel: rel.to_string(),
-            reason: reason.to_string(),
-        });
-    };
     let mut hash_budget = options.max_hash_bytes;
     let mut removals: Vec<(&str, &SideInfo, bool)> = Vec::new();
 
@@ -477,58 +471,105 @@ pub fn plan_sync_with_job(
                 _ => {}
             },
             CompareState::LeftNewer | CompareState::RightNewer | CompareState::Different => {
-                let (Some(src), Some(dst)) = (src_side, dst_side) else {
-                    continue;
-                };
-                if src.kind != EntryKind::File || dst.kind != EntryKind::File {
-                    note(&mut plan, rel, "Verknüpfungen werden nicht ersetzt");
-                    continue;
-                }
-                let source_newer = matches!(
-                    (entry.state, src_is_left),
-                    (CompareState::LeftNewer, true) | (CompareState::RightNewer, false)
-                );
-                let eligible = options.replace_newer && (source_newer || mode == SyncMode::Mirror);
-                if !eligible {
-                    let reason = if source_newer {
-                        "Die Quelle ist neuer; nicht ersetzt (nur Fehlendes ergänzen)"
-                    } else if entry.state == CompareState::Different {
-                        "Gleiche Zeit, anderer Inhalt; nicht ersetzt"
-                    } else {
-                        "Das Ziel ist neuer; nicht ersetzt"
-                    };
-                    note(&mut plan, rel, reason);
-                    continue;
-                }
-                let to = join_rel(target, rel)?;
-                match capture(to.path(), true, Some(&mut hash_budget)) {
-                    Ok(version) if version.kind == EntryKind::File => {
-                        plan.actions.push(SyncAction::Copy {
-                            from: join_rel(source, rel)?,
-                            to,
-                            source_kind: EntryKind::File,
-                            size: src.size,
-                            overwrite: true,
-                            expected_target: Some(version),
-                        })
-                    }
-                    Ok(_) => note(&mut plan, rel, "Das Ziel ist keine Datei mehr"),
-                    Err(reason) => note(
-                        &mut plan,
-                        rel,
-                        &format!("Zielversion nicht prüfbar, nicht ersetzt: {reason}"),
-                    ),
-                }
+                plan_replacement(
+                    &mut plan,
+                    &mut hash_budget,
+                    entry,
+                    (src_side, dst_side),
+                    src_is_left,
+                    (source, target),
+                    mode,
+                    options,
+                )?;
             }
         }
     }
 
-    // Removals: one entry at a time, bottom-up (children come after their folder in the
-    // sorted result, so the reversed order removes children first).
+    plan_removals(&mut plan, removals, &children, target, mode, incomplete, job)?;
+    plan.recount();
+    Ok(plan)
+}
+
+fn note(plan: &mut SyncPlan, rel: &str, reason: &str) {
+    plan.notes.push(PlanNote {
+        rel: rel.to_string(),
+        reason: reason.to_string(),
+    });
+}
+
+/// Plans the replacement of a changed file (a newer, older or different counterpart).
+#[allow(clippy::too_many_arguments)]
+fn plan_replacement(
+    plan: &mut SyncPlan,
+    hash_budget: &mut u64,
+    entry: &CompareEntry,
+    (src_side, dst_side): (&Option<SideInfo>, &Option<SideInfo>),
+    src_is_left: bool,
+    (source, target): (&VPath, &VPath),
+    mode: SyncMode,
+    options: &SyncOptions,
+) -> Result<()> {
+    let rel = entry.rel.as_str();
+    let (Some(src), Some(dst)) = (src_side, dst_side) else {
+        return Ok(());
+    };
+    if src.kind != EntryKind::File || dst.kind != EntryKind::File {
+        note(plan, rel, "Verknüpfungen werden nicht ersetzt");
+        return Ok(());
+    }
+    let source_newer = matches!(
+        (entry.state, src_is_left),
+        (CompareState::LeftNewer, true) | (CompareState::RightNewer, false)
+    );
+    let eligible = options.replace_newer && (source_newer || mode == SyncMode::Mirror);
+    if !eligible {
+        let reason = if source_newer {
+            "Die Quelle ist neuer; nicht ersetzt (nur Fehlendes ergänzen)"
+        } else if entry.state == CompareState::Different {
+            "Gleiche Zeit, anderer Inhalt; nicht ersetzt"
+        } else {
+            "Das Ziel ist neuer; nicht ersetzt"
+        };
+        note(plan, rel, reason);
+        return Ok(());
+    }
+    let to = join_rel(target, rel)?;
+    match capture(to.path(), true, Some(hash_budget)) {
+        Ok(version) if version.kind == EntryKind::File => {
+            plan.actions.push(SyncAction::Copy {
+                from: join_rel(source, rel)?,
+                to,
+                source_kind: EntryKind::File,
+                size: src.size,
+                overwrite: true,
+                expected_target: Some(version),
+            })
+        }
+        Ok(_) => note(plan, rel, "Das Ziel ist keine Datei mehr"),
+        Err(reason) => note(
+            plan,
+            rel,
+            &format!("Zielversion nicht prüfbar, nicht ersetzt: {reason}"),
+        ),
+    }
+    Ok(())
+}
+
+/// Removals: one entry at a time, bottom-up (children come after their folder in the
+/// sorted result, so the reversed order removes children first).
+fn plan_removals(
+    plan: &mut SyncPlan,
+    removals: Vec<(&str, &SideInfo, bool)>,
+    children: &HashMap<&str, BTreeSet<&str>>,
+    target: &VPath,
+    mode: SyncMode,
+    incomplete: bool,
+    job: &JobHandle,
+) -> Result<()> {
     if incomplete {
         if mode == SyncMode::Mirror {
             note(
-                &mut plan,
+                plan,
                 "",
                 "Der Vergleich ist unvollständig; es wird nichts gelöscht",
             );
@@ -540,7 +581,7 @@ pub fn plan_sync_with_job(
             }
             if info.kind == EntryKind::Dir && !listed {
                 note(
-                    &mut plan,
+                    plan,
                     rel,
                     "Der Ordnerinhalt wurde nicht erfasst; nicht gelöscht",
                 );
@@ -555,7 +596,7 @@ pub fn plan_sync_with_job(
                         .unwrap_or_default();
                     if version.kind != info.kind {
                         note(
-                            &mut plan,
+                            plan,
                             rel,
                             "Der Eintrag hat seinen Typ geändert; nicht gelöscht",
                         );
@@ -567,7 +608,7 @@ pub fn plan_sync_with_job(
                             .ne(planned.iter().copied())
                     {
                         note(
-                            &mut plan,
+                            plan,
                             rel,
                             "Der Ordnerinhalt hat sich seit dem Vergleich geändert; nicht gelöscht",
                         );
@@ -579,15 +620,14 @@ pub fn plan_sync_with_job(
                     }
                 }
                 Err(reason) => note(
-                    &mut plan,
+                    plan,
                     rel,
                     &format!("Eintrag nicht prüfbar, nicht gelöscht: {reason}"),
                 ),
             }
         }
     }
-    plan.recount();
-    Ok(plan)
+    Ok(())
 }
 
 struct SkipConflicts;
@@ -927,40 +967,20 @@ pub fn run_sync(
         inner: resolver,
         remembered: Mutex::new(None),
     };
+    let env = SyncEnv {
+        src_vfs,
+        dst_vfs,
+        job,
+        skip_all: &skip_all,
+        overwrite: &overwrite,
+    };
     for action in &plan.actions {
         if job.is_cancelled() {
             report.cancelled = true;
             break;
         }
         match action {
-            SyncAction::MakeDir { path } => {
-                if !dst_vfs.is_local() {
-                    skip(&mut report, path, "Das Ziel ist nicht prüfbar", job);
-                    continue;
-                }
-                match std::fs::symlink_metadata(path.path()) {
-                    Ok(meta) if meta.is_dir() => report.done.push(path.clone()),
-                    Ok(_) => skip(
-                        &mut report,
-                        path,
-                        "Am Ziel liegt inzwischen etwas anderes",
-                        job,
-                    ),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        match dst_vfs.mkdir(path) {
-                            Ok(()) => {
-                                job.emit(ProgressEvent::ItemDone(path.clone()));
-                                report.done.push(path.clone());
-                            }
-                            Err(error) => {
-                                job.emit(ProgressEvent::ItemFailed(path.clone()));
-                                report.failed.push((path.clone(), error));
-                            }
-                        }
-                    }
-                    Err(e) => skip(&mut report, path, &e.to_string(), job),
-                }
-            }
+            SyncAction::MakeDir { path } => run_make_dir(&env, path, &mut report),
             SyncAction::Copy {
                 from,
                 to,
@@ -969,141 +989,19 @@ pub fn run_sync(
                 expected_target,
                 ..
             } => {
-                if !dst_vfs.is_local() {
-                    skip(&mut report, to, "Das Ziel ist nicht prüfbar", job);
-                    continue;
+                if run_copy(
+                    &env,
+                    (from, to),
+                    *source_kind,
+                    *replace,
+                    expected_target.as_ref(),
+                    &mut report,
+                ) {
+                    break;
                 }
-                let Some(parent) = to.parent() else {
-                    skip(&mut report, to, "Ungültiges Ziel", job);
-                    continue;
-                };
-                if from.path().file_name() != to.path().file_name() {
-                    skip(
-                        &mut report,
-                        to,
-                        "Quell- und Zielname passen nicht zusammen",
-                        job,
-                    );
-                    continue;
-                }
-                // Never hand a folder to the copy: it would copy a whole tree that is
-                // not itemised in the plan.
-                match src_vfs.stat(from) {
-                    Ok(entry) if entry.kind == *source_kind && entry.kind != EntryKind::Dir => {}
-                    Ok(_) => {
-                        skip(&mut report, from, "Die Quelle hat ihren Typ geändert", job);
-                        continue;
-                    }
-                    Err(e) => {
-                        skip(&mut report, from, &format!("Quelle nicht lesbar: {e}"), job);
-                        continue;
-                    }
-                }
-                let part = if *replace {
-                    let Some(expected) = expected_target else {
-                        skip(
-                            &mut report,
-                            to,
-                            "Kein Versionsnachweis für das Ziel im Plan",
-                            job,
-                        );
-                        continue;
-                    };
-                    if let Err(reason) = verify(to.path(), expected) {
-                        skip(&mut report, to, &reason, job);
-                        continue;
-                    }
-                    let (Ok(source_entry), Ok(target_entry)) =
-                        (src_vfs.stat(from), dst_vfs.stat(to))
-                    else {
-                        skip(&mut report, to, "Quelle oder Ziel nicht lesbar", job);
-                        continue;
-                    };
-                    let answer = overwrite.resolve(&Conflict {
-                        source: source_entry,
-                        destination: target_entry,
-                        source_path: from.clone(),
-                        destination_path: to.clone(),
-                    });
-                    match answer {
-                        Resolution::Skip | Resolution::SkipAll => {
-                            report.skipped.push(from.clone());
-                            job.emit(ProgressEvent::ItemSkipped(from.clone()));
-                            continue;
-                        }
-                        Resolution::Cancel => {
-                            report.cancelled = true;
-                            break;
-                        }
-                        // The target is not touched: the copy picks a free name.
-                        Resolution::KeepBoth | Resolution::KeepBothAll => ops::copy(
-                            src_vfs,
-                            std::slice::from_ref(from),
-                            dst_vfs,
-                            &parent,
-                            Some(&KeepBoth),
-                            job,
-                        ),
-                        Resolution::Overwrite | Resolution::OverwriteAll => {
-                            replace_by_exchange(
-                                src_vfs,
-                                dst_vfs,
-                                from,
-                                to,
-                                &parent,
-                                expected,
-                                job,
-                                &mut report,
-                            );
-                            continue;
-                        }
-                    }
-                } else {
-                    match std::fs::symlink_metadata(to.path()) {
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => {
-                            skip(&mut report, to, &e.to_string(), job);
-                            continue;
-                        }
-                        Ok(_) => {
-                            skip(&mut report, to, "Am Ziel liegt inzwischen etwas", job);
-                            continue;
-                        }
-                    }
-                    ops::copy(
-                        src_vfs,
-                        std::slice::from_ref(from),
-                        dst_vfs,
-                        &parent,
-                        Some(&skip_all),
-                        job,
-                    )
-                };
-                merge(&mut report, part);
             }
             SyncAction::Trash { path, expected } => {
-                if !dst_vfs.is_local() {
-                    skip(&mut report, path, "Das Ziel ist nicht prüfbar", job);
-                    continue;
-                }
-                if let Err(reason) = verify(path.path(), expected) {
-                    skip(&mut report, path, &reason, job);
-                    continue;
-                }
-                if expected.kind == EntryKind::Dir {
-                    remove_empty_dir(path, &mut report, job);
-                    continue;
-                }
-                match dst_vfs.trash(path) {
-                    Ok(()) => {
-                        job.emit(ProgressEvent::ItemDone(path.clone()));
-                        report.done.push(path.clone());
-                    }
-                    Err(error) => {
-                        job.emit(ProgressEvent::ItemFailed(path.clone()));
-                        report.failed.push((path.clone(), error));
-                    }
-                }
+                run_trash(&env, path, expected, &mut report)
             }
         }
         if report.cancelled {
@@ -1111,6 +1009,205 @@ pub fn run_sync(
         }
     }
     report
+}
+
+/// What the actions of `run_sync` share.
+#[derive(Clone, Copy)]
+struct SyncEnv<'a> {
+    src_vfs: &'a dyn Vfs,
+    dst_vfs: &'a dyn Vfs,
+    job: &'a JobHandle,
+    skip_all: &'a SkipConflicts,
+    overwrite: &'a PlannedOverwrite<'a>,
+}
+
+fn run_make_dir(env: &SyncEnv<'_>, path: &VPath, report: &mut OpReport) {
+    let SyncEnv { dst_vfs, job, .. } = *env;
+    if !dst_vfs.is_local() {
+        skip(report, path, "Das Ziel ist nicht prüfbar", job);
+        return;
+    }
+    match std::fs::symlink_metadata(path.path()) {
+        Ok(meta) if meta.is_dir() => report.done.push(path.clone()),
+        Ok(_) => skip(
+            report,
+            path,
+            "Am Ziel liegt inzwischen etwas anderes",
+            job,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match dst_vfs.mkdir(path) {
+                Ok(()) => {
+                    job.emit(ProgressEvent::ItemDone(path.clone()));
+                    report.done.push(path.clone());
+                }
+                Err(error) => {
+                    job.emit(ProgressEvent::ItemFailed(path.clone()));
+                    report.failed.push((path.clone(), error));
+                }
+            }
+        }
+        Err(e) => skip(report, path, &e.to_string(), job),
+    }
+
+}
+
+/// Returns true when the whole run must stop (the user cancelled at a conflict).
+fn run_copy(
+    env: &SyncEnv<'_>,
+    (from, to): (&VPath, &VPath),
+    source_kind: EntryKind,
+    replace: bool,
+    expected_target: Option<&TargetVersion>,
+    report: &mut OpReport,
+) -> bool {
+    let SyncEnv {
+        src_vfs,
+        dst_vfs,
+        job,
+        skip_all,
+        overwrite,
+    } = *env;
+    if !dst_vfs.is_local() {
+        skip(report, to, "Das Ziel ist nicht prüfbar", job);
+        return false;
+    }
+    let Some(parent) = to.parent() else {
+        skip(report, to, "Ungültiges Ziel", job);
+        return false;
+    };
+    if from.path().file_name() != to.path().file_name() {
+        skip(
+            report,
+            to,
+            "Quell- und Zielname passen nicht zusammen",
+            job,
+        );
+        return false;
+    }
+    // Never hand a folder to the copy: it would copy a whole tree that is
+    // not itemised in the plan.
+    match src_vfs.stat(from) {
+        Ok(entry) if entry.kind == source_kind && entry.kind != EntryKind::Dir => {}
+        Ok(_) => {
+            skip(report, from, "Die Quelle hat ihren Typ geändert", job);
+            return false;
+        }
+        Err(e) => {
+            skip(report, from, &format!("Quelle nicht lesbar: {e}"), job);
+            return false;
+        }
+    }
+    let part = if replace {
+        let Some(expected) = expected_target else {
+            skip(
+                report,
+                to,
+                "Kein Versionsnachweis für das Ziel im Plan",
+                job,
+            );
+            return false;
+        };
+        if let Err(reason) = verify(to.path(), expected) {
+            skip(report, to, &reason, job);
+            return false;
+        }
+        let (Ok(source_entry), Ok(target_entry)) =
+            (src_vfs.stat(from), dst_vfs.stat(to))
+        else {
+            skip(report, to, "Quelle oder Ziel nicht lesbar", job);
+            return false;
+        };
+        let answer = overwrite.resolve(&Conflict {
+            source: source_entry,
+            destination: target_entry,
+            source_path: from.clone(),
+            destination_path: to.clone(),
+        });
+        match answer {
+            Resolution::Skip | Resolution::SkipAll => {
+                report.skipped.push(from.clone());
+                job.emit(ProgressEvent::ItemSkipped(from.clone()));
+                return false;
+            }
+            Resolution::Cancel => {
+                report.cancelled = true;
+                return true;
+            }
+            // The target is not touched: the copy picks a free name.
+            Resolution::KeepBoth | Resolution::KeepBothAll => ops::copy(
+                src_vfs,
+                std::slice::from_ref(from),
+                dst_vfs,
+                &parent,
+                Some(&KeepBoth),
+                job,
+            ),
+            Resolution::Overwrite | Resolution::OverwriteAll => {
+                replace_by_exchange(
+                    src_vfs,
+                    dst_vfs,
+                    from,
+                    to,
+                    &parent,
+                    expected,
+                    job,
+                    report,
+                );
+                return false;
+            }
+        }
+    } else {
+        match std::fs::symlink_metadata(to.path()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                skip(report, to, &e.to_string(), job);
+                return false;
+            }
+            Ok(_) => {
+                skip(report, to, "Am Ziel liegt inzwischen etwas", job);
+                return false;
+            }
+        }
+        ops::copy(
+            src_vfs,
+            std::slice::from_ref(from),
+            dst_vfs,
+            &parent,
+            Some(skip_all),
+            job,
+        )
+    };
+    merge(report, part);
+
+    false
+}
+
+fn run_trash(env: &SyncEnv<'_>, path: &VPath, expected: &TargetVersion, report: &mut OpReport) {
+    let SyncEnv { dst_vfs, job, .. } = *env;
+    if !dst_vfs.is_local() {
+        skip(report, path, "Das Ziel ist nicht prüfbar", job);
+        return;
+    }
+    if let Err(reason) = verify(path.path(), expected) {
+        skip(report, path, &reason, job);
+        return;
+    }
+    if expected.kind == EntryKind::Dir {
+        remove_empty_dir(path, report, job);
+        return;
+    }
+    match dst_vfs.trash(path) {
+        Ok(()) => {
+            job.emit(ProgressEvent::ItemDone(path.clone()));
+            report.done.push(path.clone());
+        }
+        Err(error) => {
+            job.emit(ProgressEvent::ItemFailed(path.clone()));
+            report.failed.push((path.clone(), error));
+        }
+    }
+
 }
 
 #[cfg(test)]
