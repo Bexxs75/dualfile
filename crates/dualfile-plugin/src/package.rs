@@ -108,6 +108,7 @@ impl ExeCheck {
                 )
             };
             if n < 0 {
+                // SAFETY: __errno_location returns the valid thread-local errno pointer.
                 if unsafe { *libc::__errno_location() } == libc::EINTR {
                     continue;
                 }

@@ -67,6 +67,10 @@ unsafe impl Sync for ChildSetup {}
 impl ChildSetup {
     /// Child side: limits, parent-death signal, no_new_privs, descriptor hygiene, sandbox,
     /// exec. Returns only on failure (an errno value for the spawn error pipe).
+    ///
+    /// # Safety
+    /// Only call this in the forked child before exec: it uses async-signal-safe calls only
+    /// and must not run in the parent process.
     unsafe fn run(&mut self) -> i32 {
         for (resource, value) in self.limits {
             let limit = libc::rlimit {

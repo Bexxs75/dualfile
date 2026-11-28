@@ -116,6 +116,7 @@ pub fn discover(table: &str, data: &Path) -> crate::Result<Vec<PathBuf>> {
 /// Like [`discover`], but also names owned directories that were refused because group or
 /// others may write to them (they stay untouched; the caller tells the user).
 pub fn discover_report(table: &str, data: &Path) -> crate::Result<Discovery> {
+    // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
     let mut found = Discovery::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -226,6 +227,7 @@ fn purge_with_table(
     if !safe_path(path, &points(table)) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
+    // SAFETY: geteuid has no preconditions and cannot fail.
     let (root, files, info) = open_trash(path, unsafe { libc::geteuid() })?;
     let root_device = device(&root)?;
     same_device(&files, root_device)?;

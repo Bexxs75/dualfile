@@ -947,6 +947,7 @@ fn device_owned(device: &str) -> bool {
         .run_keyed(
             path.to_string_lossy().into_owned(),
             Duration::from_millis(100),
+            // SAFETY: geteuid has no preconditions and cannot fail.
             move || std::fs::metadata(path).is_ok_and(|m| m.uid() == unsafe { libc::geteuid() }),
         )
         .unwrap_or(false)
@@ -981,9 +982,12 @@ fn current_user_mounts() -> Vec<String> {
 fn current_user_mounts_inner() -> Vec<String> {
     // util-linux stores mounting-user ownership in utab (not kernel mountinfo).
     // Resolve the account locally without trusting USER or emitting it in diagnostics.
+    // SAFETY: passwd is a plain C struct of integers and pointers; all-zero is a valid value.
     let mut record: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result = std::ptr::null_mut();
     let mut buffer = vec![0u8; 16384];
+    // SAFETY: `record`, `buffer` and `result` are live, exclusively borrowed locals; the length
+    // passed is the real size of `buffer`. geteuid has no preconditions.
     let status = unsafe {
         libc::getpwuid_r(
             libc::geteuid(),
@@ -996,6 +1000,8 @@ fn current_user_mounts_inner() -> Vec<String> {
     if status != 0 || result.is_null() || record.pw_name.is_null() {
         return Vec::new();
     }
+    // SAFETY: getpwuid_r succeeded and pw_name was checked non-null above; it points into
+    // `buffer`, which outlives this borrow, and is NUL-terminated.
     let user = unsafe { std::ffi::CStr::from_ptr(record.pw_name) }.to_string_lossy();
     mounting_user_targets(
         &bounded_read("/run/mount/utab".into(), 256 * 1024).unwrap_or_default(),
