@@ -515,9 +515,9 @@ impl WatchDiff {
     }
 }
 
-/// poll is only a wake-up source. Discovery itself has its own workers and deadline.
-pub fn start(app: tauri::AppHandle, state: Arc<Places>) {
-    let restored = places_pool::metadata()
+/// The sidebar width saved in settings.json (`Some(0.0)` without a file), read under a deadline.
+fn read_restored_sidebar() -> Option<f64> {
+    places_pool::metadata()
         .run_keyed(
             "settings-restore".into(),
             Duration::from_millis(300),
@@ -535,7 +535,12 @@ pub fn start(app: tauri::AppHandle, state: Arc<Places>) {
                 }
             },
         )
-        .flatten();
+        .flatten()
+}
+
+/// poll is only a wake-up source. Discovery itself has its own workers and deadline.
+pub fn start(app: tauri::AppHandle, state: Arc<Places>) {
+    let restored = read_restored_sidebar();
     *state
         .restored_sidebar
         .lock()
@@ -566,40 +571,7 @@ pub fn start(app: tauri::AppHandle, state: Arc<Places>) {
         let watch_tx = tx.clone();
         let device_watch_lost = Arc::new(AtomicBool::new(true));
         let watch_lost = device_watch_lost.clone();
-        let watcher = places_pool::metadata()
-            .run(Duration::from_millis(300), move || {
-                let event_lost = watch_lost.clone();
-                let mut watcher =
-                    notify_debouncer_mini::notify::recommended_watcher(move |event| {
-                        let (changed, lost) = watch_event(&event);
-                        if lost {
-                            event_lost.store(true, Ordering::Release);
-                        }
-                        if changed {
-                            let _ = watch_tx.try_send(());
-                        }
-                    })
-                    .ok()?;
-                let _ = watcher.watch(std::path::Path::new("/etc"), RecursiveMode::NonRecursive);
-                // Missing folders (no Dolphin, no GTK) are fine: the visible-sidebar poll
-                // still picks up bookmark changes within a few seconds.
-                for file in bookmark_files() {
-                    if let Some(folder) = file.parent() {
-                        let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
-                    }
-                }
-                rearm_device_watch(&watch_lost, || {
-                    watcher
-                        .watch(
-                            std::path::Path::new(DEVICE_WATCH),
-                            RecursiveMode::NonRecursive,
-                        )
-                        .is_ok()
-                });
-                Some(watcher)
-            })
-            .flatten()
-            .map(|w| Arc::new(Mutex::new(w)));
+        let watcher = start_watcher(watch_tx, watch_lost);
         let mut last_device_watch = Instant::now();
         while !state.stop.load(Ordering::Relaxed) {
             let mut changed = rx.try_recv().is_ok();
@@ -680,6 +652,49 @@ pub fn start(app: tauri::AppHandle, state: Arc<Places>) {
             }
         }
     });
+}
+
+/// Watches /etc, the bookmark folders and the device folder; `None` when the watcher cannot
+/// be created within the deadline.
+fn start_watcher(
+    watch_tx: std::sync::mpsc::SyncSender<()>,
+    watch_lost: Arc<AtomicBool>,
+) -> Option<Arc<Mutex<notify_debouncer_mini::notify::RecommendedWatcher>>> {
+    use notify_debouncer_mini::notify::{RecursiveMode, Watcher};
+    places_pool::metadata()
+        .run(Duration::from_millis(300), move || {
+            let event_lost = watch_lost.clone();
+            let mut watcher =
+                notify_debouncer_mini::notify::recommended_watcher(move |event| {
+                    let (changed, lost) = watch_event(&event);
+                    if lost {
+                        event_lost.store(true, Ordering::Release);
+                    }
+                    if changed {
+                        let _ = watch_tx.try_send(());
+                    }
+                })
+                .ok()?;
+            let _ = watcher.watch(std::path::Path::new("/etc"), RecursiveMode::NonRecursive);
+            // Missing folders (no Dolphin, no GTK) are fine: the visible-sidebar poll
+            // still picks up bookmark changes within a few seconds.
+            for file in bookmark_files() {
+                if let Some(folder) = file.parent() {
+                    let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+                }
+            }
+            rearm_device_watch(&watch_lost, || {
+                watcher
+                    .watch(
+                        std::path::Path::new(DEVICE_WATCH),
+                        RecursiveMode::NonRecursive,
+                    )
+                    .is_ok()
+            });
+            Some(watcher)
+        })
+        .flatten()
+        .map(|w| Arc::new(Mutex::new(w)))
 }
 
 fn poll_due(visible: bool, elapsed: Duration) -> bool {
