@@ -3,6 +3,7 @@ use crate::connection_editor::{
     append_appearance, only_label, open_child, sanitize_title, Appearance,
 };
 use crate::convert::{SettingsDto, UiError};
+#[cfg(test)]
 use dualfile_core::poison::MutexExt;
 use dualfile_core::settings::WindowSize;
 use serde::{Deserialize, Serialize};
