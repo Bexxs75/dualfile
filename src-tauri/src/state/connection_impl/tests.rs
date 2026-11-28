@@ -1,7 +1,6 @@
 use super::super::{lock, AppState, EventSink};
 use crate::connections::{
-    AuthDto, ConnectOutcomeDto, ConnectionProfileDto, RemoteParts, SecretStoreDto,
-    TrustDecisionDto,
+    AuthDto, ConnectOutcomeDto, ConnectionProfileDto, RemoteParts, SecretStoreDto, TrustDecisionDto,
 };
 use crate::convert::{CoreEventDto, DeletePlanInput, UiError};
 use dualfile_core::connections::{ConnectionProtocol, ConnectionTls, SshTransport};
@@ -48,12 +47,8 @@ impl dualfile_remote::manager::Connector for PausingConnector {
         password: &dualfile_remote::secret::Secret,
         verifier: Arc<dyn dualfile_remote::trust::CertVerifier>,
     ) -> dualfile_remote::error::TResult<Self::Transport> {
-        let result = dualfile_remote::manager::Connector::connect(
-            &self.inner,
-            params,
-            password,
-            verifier,
-        );
+        let result =
+            dualfile_remote::manager::Connector::connect(&self.inner, params, password, verifier);
         if let Some(hook) = &self.after_connect {
             hook();
         }
@@ -409,8 +404,7 @@ impl Fx {
         self.state.connection_save(d).unwrap().profile.id
     }
     fn settings_text(&self) -> String {
-        std::fs::read_to_string(self.root.path().join("config/settings.json"))
-            .unwrap_or_default()
+        std::fs::read_to_string(self.root.path().join("config/settings.json")).unwrap_or_default()
     }
     /// FTPS profile, connected (trust given).
     fn connect_ftps(&self) -> (String, String) {

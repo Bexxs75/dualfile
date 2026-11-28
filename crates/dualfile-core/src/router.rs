@@ -15,9 +15,9 @@
 //! on an unknown or removed connection gives `Error::Disconnected` and never falls back to
 //! another back end.
 
-use crate::poison::{MutexExt, RwLockExt};
 use crate::archive::{ArchiveLimits, ArchiveVfs, Budget, PackerBinding, Source};
 use crate::error::{from_io, Error, Result};
+use crate::poison::{MutexExt, RwLockExt};
 use crate::vfs::{is_valid_connection_id, EntryKind, LocalVfs, Scheme, VPath, Vfs};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -143,7 +143,9 @@ impl VfsRouter {
 
     /// Removes the packer of plugin `id`; archives of its formats can no longer be opened.
     pub fn unregister_packer(&self, id: &str) {
-        self.packers.write_unpoisoned().retain(|other| other.id != id);
+        self.packers
+            .write_unpoisoned()
+            .retain(|other| other.id != id);
         self.clear_cache();
     }
 

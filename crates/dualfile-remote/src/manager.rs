@@ -6,7 +6,6 @@
 //! closure of the session so a lost control connection can be replaced); it never appears in
 //! an error, a `Debug` output or a returned value.
 
-use dualfile_core::poison::MutexExt;
 use crate::error::{TResult, TransportError};
 use crate::ftpvfs::{FtpConfig, FtpVfs, Opener};
 use crate::profile::{ConnectParams, FtpProfile, SftpConnectParams, SftpProfile, TlsMode};
@@ -15,6 +14,7 @@ use crate::sftp_transport::SftpTransport;
 use crate::sftpvfs::{SftpConfig, SftpVfs};
 use crate::transport::FtpTransport;
 use crate::trust::{AttemptVerifier, CertVerifier, ConfirmTrust, PinKey, PinStore, Protocol};
+use dualfile_core::poison::MutexExt;
 use dualfile_core::vfs::{VPath, Vfs};
 use dualfile_core::VfsRouter;
 use std::collections::BTreeMap;

@@ -1,9 +1,9 @@
-use dualfile_core::poison::MutexExt;
 use super::*;
 use crate::{
     similar_space::*,
     space::{gone, invalid, KeepChoice, ScanProgress, TrashResultDto},
 };
+use dualfile_core::poison::MutexExt;
 use dualfile_core::similar;
 impl AppState {
     pub fn similar_start(

@@ -485,7 +485,9 @@ pub fn plan_sync_with_job(
         }
     }
 
-    plan_removals(&mut plan, removals, &children, target, mode, incomplete, job)?;
+    plan_removals(
+        &mut plan, removals, &children, target, mode, incomplete, job,
+    )?;
     plan.recount();
     Ok(plan)
 }
@@ -535,16 +537,14 @@ fn plan_replacement(
     }
     let to = join_rel(target, rel)?;
     match capture(to.path(), true, Some(hash_budget)) {
-        Ok(version) if version.kind == EntryKind::File => {
-            plan.actions.push(SyncAction::Copy {
-                from: join_rel(source, rel)?,
-                to,
-                source_kind: EntryKind::File,
-                size: src.size,
-                overwrite: true,
-                expected_target: Some(version),
-            })
-        }
+        Ok(version) if version.kind == EntryKind::File => plan.actions.push(SyncAction::Copy {
+            from: join_rel(source, rel)?,
+            to,
+            source_kind: EntryKind::File,
+            size: src.size,
+            overwrite: true,
+            expected_target: Some(version),
+        }),
         Ok(_) => note(plan, rel, "Das Ziel ist keine Datei mehr"),
         Err(reason) => note(
             plan,
@@ -1000,9 +1000,7 @@ pub fn run_sync(
                     break;
                 }
             }
-            SyncAction::Trash { path, expected } => {
-                run_trash(&env, path, expected, &mut report)
-            }
+            SyncAction::Trash { path, expected } => run_trash(&env, path, expected, &mut report),
         }
         if report.cancelled {
             break;
@@ -1029,27 +1027,19 @@ fn run_make_dir(env: &SyncEnv<'_>, path: &VPath, report: &mut OpReport) {
     }
     match std::fs::symlink_metadata(path.path()) {
         Ok(meta) if meta.is_dir() => report.done.push(path.clone()),
-        Ok(_) => skip(
-            report,
-            path,
-            "Am Ziel liegt inzwischen etwas anderes",
-            job,
-        ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            match dst_vfs.mkdir(path) {
-                Ok(()) => {
-                    job.emit(ProgressEvent::ItemDone(path.clone()));
-                    report.done.push(path.clone());
-                }
-                Err(error) => {
-                    job.emit(ProgressEvent::ItemFailed(path.clone()));
-                    report.failed.push((path.clone(), error));
-                }
+        Ok(_) => skip(report, path, "Am Ziel liegt inzwischen etwas anderes", job),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match dst_vfs.mkdir(path) {
+            Ok(()) => {
+                job.emit(ProgressEvent::ItemDone(path.clone()));
+                report.done.push(path.clone());
             }
-        }
+            Err(error) => {
+                job.emit(ProgressEvent::ItemFailed(path.clone()));
+                report.failed.push((path.clone(), error));
+            }
+        },
         Err(e) => skip(report, path, &e.to_string(), job),
     }
-
 }
 
 /// Returns true when the whole run must stop (the user cancelled at a conflict).
@@ -1077,12 +1067,7 @@ fn run_copy(
         return false;
     };
     if from.path().file_name() != to.path().file_name() {
-        skip(
-            report,
-            to,
-            "Quell- und Zielname passen nicht zusammen",
-            job,
-        );
+        skip(report, to, "Quell- und Zielname passen nicht zusammen", job);
         return false;
     }
     // Never hand a folder to the copy: it would copy a whole tree that is
@@ -1112,9 +1097,7 @@ fn run_copy(
             skip(report, to, &reason, job);
             return false;
         }
-        let (Ok(source_entry), Ok(target_entry)) =
-            (src_vfs.stat(from), dst_vfs.stat(to))
-        else {
+        let (Ok(source_entry), Ok(target_entry)) = (src_vfs.stat(from), dst_vfs.stat(to)) else {
             skip(report, to, "Quelle oder Ziel nicht lesbar", job);
             return false;
         };
@@ -1144,16 +1127,7 @@ fn run_copy(
                 job,
             ),
             Resolution::Overwrite | Resolution::OverwriteAll => {
-                replace_by_exchange(
-                    src_vfs,
-                    dst_vfs,
-                    from,
-                    to,
-                    &parent,
-                    expected,
-                    job,
-                    report,
-                );
+                replace_by_exchange(src_vfs, dst_vfs, from, to, &parent, expected, job, report);
                 return false;
             }
         }
@@ -1207,7 +1181,6 @@ fn run_trash(env: &SyncEnv<'_>, path: &VPath, expected: &TargetVersion, report: 
             report.failed.push((path.clone(), error));
         }
     }
-
 }
 
 #[cfg(test)]

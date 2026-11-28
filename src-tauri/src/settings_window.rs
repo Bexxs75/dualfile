@@ -1,9 +1,9 @@
 //! Least-privilege settings relay. Cache, session, sink and delivery share one lock.
-use dualfile_core::poison::MutexExt;
 use crate::connection_editor::{
     append_appearance, only_label, open_child, sanitize_title, Appearance,
 };
 use crate::convert::{SettingsDto, UiError};
+use dualfile_core::poison::MutexExt;
 use dualfile_core::settings::WindowSize;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

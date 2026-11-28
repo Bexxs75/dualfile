@@ -1,7 +1,6 @@
 //! Application state and the logic behind every command. No Tauri types in here: the
 //! commands module only forwards, so everything is testable with a channel as event sink.
 
-use dualfile_core::poison::MutexExt;
 use crate::compare::{CompareStore, SyncStore};
 use crate::conflict::{BridgeResolver, ConflictBridge, JobIdCell};
 use crate::connections::{ConnectionState, RemoteParts};
@@ -26,6 +25,7 @@ use dualfile_core::jobs::{JobEvent, JobManager, JobSink, JobState, JobStatus};
 use dualfile_core::lister;
 use dualfile_core::multirename;
 use dualfile_core::ops::{self, JobHandle, OpReport};
+use dualfile_core::poison::MutexExt;
 use dualfile_core::settings;
 use dualfile_core::vfs::{EntryKind, LocalVfs, Scheme, VPath, Vfs};
 use dualfile_core::VfsRouter;

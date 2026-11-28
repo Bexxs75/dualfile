@@ -13,12 +13,12 @@
 //!   appear under their name only after the server confirmed the whole file;
 //! - names from listings are checked (`names`); marked entries are shown but never usable.
 
-use dualfile_core::poison::MutexExt;
 use crate::error::{TResult, TransportError};
 use crate::listing::{parse_list_unix, parse_mlsd, ListedEntry};
 use crate::names::{display_name, problems};
 use crate::secret::Secret;
 use crate::transport::{Features, FtpTransport, Limits, StoreMode, Timeouts};
+use dualfile_core::poison::MutexExt;
 use dualfile_core::resume::{
     classify_meta, decide_resume, meta_name, part_name, Ownership, PartMeta, ResumableWrite,
     ResumeDecision, SourceIdentity,

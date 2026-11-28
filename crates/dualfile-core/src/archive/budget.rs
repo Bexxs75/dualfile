@@ -1,8 +1,8 @@
 //! Cost accounting: budgets, the counting reader and the error mapping of I/O failures.
 
-use crate::poison::MutexExt;
 use super::index::ArchiveLimits;
 use crate::error::{from_io, Error};
+use crate::poison::MutexExt;
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;

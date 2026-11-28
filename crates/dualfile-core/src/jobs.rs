@@ -6,9 +6,9 @@
 //! Ereignisse je Auftrag: `Queued`, `Started`, `Progress*`, `Finished`; ein
 //! vor dem Start abgebrochener Auftrag erzeugt kein `Started`.
 
-use crate::poison::{CondvarExt, MutexExt};
 use crate::error::Error;
 use crate::ops::{JobControl, JobHandle, OpReport, ProgressEvent, ProgressSink};
+use crate::poison::{CondvarExt, MutexExt};
 use crate::vfs::VPath;
 use std::collections::HashMap;
 use std::collections::VecDeque;

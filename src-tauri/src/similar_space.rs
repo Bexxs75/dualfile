@@ -1,9 +1,9 @@
 //! Similar-image DTOs and selection checks. No filesystem mutations here.
-use dualfile_core::poison::MutexExt;
 use crate::{
     convert::UiError,
     space::{gone, invalid, KeepChoice, ScanProgress, SkippedDto, Slot},
 };
+use dualfile_core::poison::MutexExt;
 use dualfile_core::similar::{suggest_keep_similar, SimilarEntry, SimilarKeepRule, SimilarResult};
 use serde::{Deserialize, Serialize};
 use std::{

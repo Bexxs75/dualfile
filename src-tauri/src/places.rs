@@ -664,17 +664,16 @@ fn start_watcher(
     places_pool::metadata()
         .run(Duration::from_millis(300), move || {
             let event_lost = watch_lost.clone();
-            let mut watcher =
-                notify_debouncer_mini::notify::recommended_watcher(move |event| {
-                    let (changed, lost) = watch_event(&event);
-                    if lost {
-                        event_lost.store(true, Ordering::Release);
-                    }
-                    if changed {
-                        let _ = watch_tx.try_send(());
-                    }
-                })
-                .ok()?;
+            let mut watcher = notify_debouncer_mini::notify::recommended_watcher(move |event| {
+                let (changed, lost) = watch_event(&event);
+                if lost {
+                    event_lost.store(true, Ordering::Release);
+                }
+                if changed {
+                    let _ = watch_tx.try_send(());
+                }
+            })
+            .ok()?;
             let _ = watcher.watch(std::path::Path::new("/etc"), RecursiveMode::NonRecursive);
             // Missing folders (no Dolphin, no GTK) are fine: the visible-sidebar poll
             // still picks up bookmark changes within a few seconds.

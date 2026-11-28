@@ -644,7 +644,7 @@ pub async fn release_open() -> Result<(), String> {
             "https://github.com/Bexxs75/dualfile/releases/latest",
         ))
         .status()
-            .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
         if status.success() {
             Ok(())
         } else {

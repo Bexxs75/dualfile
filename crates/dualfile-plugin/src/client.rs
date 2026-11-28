@@ -2,13 +2,13 @@
 //! verified package that must match what the user confirmed), keeps one session, serializes
 //! the requests, and switches the plugin off when it keeps failing.
 
-use dualfile_core::poison::MutexExt;
 use crate::error::{PluginError, PluginResult};
 use crate::host::Session;
 use crate::manifest::{Kind, Manifest};
 use crate::package::{verify_package, PinnedState};
 use crate::protocol::{self, FsCapabilities, PackerEntry, PluginEntry, Preview};
 use crate::runtime::PluginRuntime;
+use dualfile_core::poison::MutexExt;
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

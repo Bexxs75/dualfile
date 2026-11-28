@@ -684,8 +684,7 @@ fn copied_relative_link_target_is_unchanged() {
     let src = tempfile::tempdir().unwrap();
     let dst = tempfile::tempdir().unwrap();
     fs::create_dir(src.path().join("tree")).unwrap();
-    std::os::unix::fs::symlink("../dualfile-no-such-target", src.path().join("tree/link"))
-        .unwrap();
+    std::os::unix::fs::symlink("../dualfile-no-such-target", src.path().join("tree/link")).unwrap();
     let report = copy(
         &LocalVfs,
         &[VPath::local(src.path().join("tree/link")).unwrap()],

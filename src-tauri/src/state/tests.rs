@@ -1484,8 +1484,7 @@ fn a_cancelled_pack_job_leaves_no_archive_and_no_staging_file() {
 
 #[test]
 fn watching_an_archive_location_watches_the_folder_of_its_archive_file() {
-    let nested =
-        dualfile_core::parse_ipc_path("archive:archive:/a/b/o.zip%21/in.tar!/x").unwrap();
+    let nested = dualfile_core::parse_ipc_path("archive:archive:/a/b/o.zip%21/in.tar!/x").unwrap();
     assert_eq!(watch_target(&nested), PathBuf::from("/a/b"));
     assert_eq!(
         watch_target(&VPath::local("/a/b").unwrap()),

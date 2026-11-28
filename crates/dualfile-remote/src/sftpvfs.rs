@@ -19,7 +19,6 @@
 //!   it replacing is refused (`Unsupported`), the original is never deleted first;
 //! - names from listings are checked (`names`); marked entries are shown but never usable.
 
-use dualfile_core::poison::MutexExt;
 use crate::error::{SftpStatus, TResult, TransportError};
 use crate::ftpvfs::{entry_from, join_wire, wire, Opener};
 use crate::listing::ListedEntry;
@@ -29,6 +28,7 @@ use crate::sftp_transport::{
     OpenWrite, RawAttrs, RawEntry, RawKind, SftpFeatures, SftpHandle, SftpTransport,
 };
 use crate::transport::{Limits, Timeouts};
+use dualfile_core::poison::MutexExt;
 use dualfile_core::resume::{
     classify_meta, decide_resume, meta_name, part_name, Ownership, PartMeta, ResumableWrite,
     ResumeDecision, SourceIdentity,

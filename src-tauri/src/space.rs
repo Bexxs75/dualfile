@@ -1,6 +1,6 @@
 //! Bounded scan sessions. Closing a running session cannot resurrect its result.
-use dualfile_core::poison::MutexExt;
 use crate::convert::UiError;
+use dualfile_core::poison::MutexExt;
 use dualfile_core::{
     dupes::{suggest_keep, DupeResult, KeepRule},
     usage::{UsageNode, UsageResult, UsageTotals},

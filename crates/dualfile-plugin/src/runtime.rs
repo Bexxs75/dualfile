@@ -1,9 +1,9 @@
 //! Settings shared by all plugin processes of the program: limits, time limits, the cap on
 //! concurrently running plugin processes and the policy for plugins that keep failing.
 
-use dualfile_core::poison::MutexExt;
 use crate::error::{PluginError, PluginResult};
 use crate::host::ResourceLimits;
+use dualfile_core::poison::MutexExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};

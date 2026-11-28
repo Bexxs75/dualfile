@@ -15,11 +15,11 @@ mod sevenz;
 mod tarfmt;
 mod zipfmt;
 
+use crate::poison::MutexExt;
 pub(crate) use budget::{corrupt, map_io, BudgetSlot, ReadCtx, MSG_CORRUPT};
 pub use budget::{Budget, RarConfig};
 pub use external::{ExternalEntry, ExternalPacker, PackerBinding};
 pub use index::ArchiveLimits;
-use crate::poison::MutexExt;
 use index::{Flag, IndexBuilder, Loc, Node};
 pub use pack::{can_write as can_pack, pack};
 

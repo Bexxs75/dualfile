@@ -53,6 +53,7 @@ impl CondvarExt for Condvar {
         guard: MutexGuard<'a, T>,
         dur: Duration,
     ) -> (MutexGuard<'a, T>, std::sync::WaitTimeoutResult) {
-        self.wait_timeout(guard, dur).unwrap_or_else(|e| e.into_inner())
+        self.wait_timeout(guard, dur)
+            .unwrap_or_else(|e| e.into_inner())
     }
 }

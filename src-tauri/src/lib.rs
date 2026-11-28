@@ -86,8 +86,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Arc::new(settings_window::SettingsRelay::default()));
     // Title bar / task bar icon (X11 and XWayland; Wayland desktops take
     // it from the start-menu entry that matches the application id).
-    if let (Some(window), Some(icon)) =
-        (app.get_webview_window("main"), app.default_window_icon())
+    if let (Some(window), Some(icon)) = (app.get_webview_window("main"), app.default_window_icon())
     {
         let _ = window.set_icon(icon.clone());
     }
@@ -135,10 +134,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() == settings_window::SETTINGS_LABEL {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            settings_window::request_close(
-                window.app_handle(),
-                settings_window::AfterClose::None,
-            );
+            settings_window::request_close(window.app_handle(), settings_window::AfterClose::None);
         }
         return;
     }
@@ -160,10 +156,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             .get_webview_window(settings_window::SETTINGS_LABEL)
             .is_some()
         {
-            settings_window::request_close(
-                window.app_handle(),
-                settings_window::AfterClose::Main,
-            );
+            settings_window::request_close(window.app_handle(), settings_window::AfterClose::Main);
             api.prevent_close();
             return;
         }
@@ -198,24 +191,38 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 }
 
 fn on_run_event(handle: &tauri::AppHandle, event: RunEvent) {
-    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == settings_window::SETTINGS_LABEL) {
-        handle.state::<Arc<settings_window::SettingsRelay>>().destroyed(handle);
+    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == settings_window::SETTINGS_LABEL)
+    {
+        handle
+            .state::<Arc<settings_window::SettingsRelay>>()
+            .destroyed(handle);
     }
     // An editor window alone would keep the process alive after the main window is gone.
-    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
+    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main")
+    {
         connection_editor::mark_main_closing();
         connection_editor::destroy_children(handle);
     }
-    if matches!(&event, RunEvent::Exit) || matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
-        if let Some(manager) = handle.try_state::<Arc<terminal::TerminalManager>>() { manager.shutdown(); }
+    if matches!(&event, RunEvent::Exit)
+        || matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main")
+    {
+        if let Some(manager) = handle.try_state::<Arc<terminal::TerminalManager>>() {
+            manager.shutdown();
+        }
     }
     #[cfg(unix)]
-    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") || matches!(&event, RunEvent::Exit) {
-        if let Some(bridge) = handle.try_state::<Arc<ssh_prompt::SshPromptBridge>>() { bridge.close(); }
+    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main")
+        || matches!(&event, RunEvent::Exit)
+    {
+        if let Some(bridge) = handle.try_state::<Arc<ssh_prompt::SshPromptBridge>>() {
+            bridge.close();
+        }
     }
     if let RunEvent::Exit = event {
         handle.state::<Arc<places::Places>>().stop();
-        if CONFIRMED_CLOSE.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        if CONFIRMED_CLOSE.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         // Jobs get cancelled and clean up their temporary files; do not wait forever.
         if let Some(state) = handle.try_state::<Arc<AppState>>() {
             let state = Arc::clone(state.inner());

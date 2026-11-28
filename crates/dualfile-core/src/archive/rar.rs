@@ -3,13 +3,13 @@
 //! parsing (`--`), an empty temporary working folder, a cleaned environment and no stdin.
 //! A helper that shows no progress for `RarConfig::timeout` is killed.
 
-use crate::poison::MutexExt;
 use super::budget::{limit, map_io, Counted, ReadCtx, Stats, MSG_ENCRYPTED};
 use super::index::{ArchiveLimits, IndexBuilder, Loc, RawEntry, RawKind};
 use super::zipfmt::{days_from_civil, unix_time};
 use super::{RarConfig, Source};
 use crate::error::{Error, Result};
 use crate::helpers::{self, HelperEnv, HelperKind};
+use crate::poison::MutexExt;
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

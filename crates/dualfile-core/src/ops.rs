@@ -1,6 +1,6 @@
-use crate::poison::{CondvarExt, MutexExt};
 use crate::error::{Error, Result};
 use crate::names::{keep_both_name, validate_name};
+use crate::poison::{CondvarExt, MutexExt};
 use crate::resume::SourceIdentity;
 use crate::vfs::{Entry, EntryKind, ReplaceMode, Scheme, VPath, Vfs, WriteFinish, WriteMode};
 use sha2::{Digest, Sha256};
@@ -1084,15 +1084,12 @@ fn copy_dir(
                         report,
                         &sp,
                         Error::InvalidPath(
-                            "Der Quelleneintrag wurde während des Kopierens ausgetauscht"
-                                .into(),
+                            "Der Quelleneintrag wurde während des Kopierens ausgetauscht".into(),
                         ),
                         job,
                     );
                 }
-                Ok(_) => {
-                    copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0)
-                }
+                Ok(_) => copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0),
                 Err(_) => {
                     copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0)
                 }
@@ -1205,13 +1202,12 @@ fn copy_file(
     };
     let hashing = job.verify == VerifyMode::Sha256;
     let mut digest = Sha256::new();
-    let mut input =
-        match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
-            Ok(v) => v,
-            Err(e) => {
-                return Err((src.clone(), e));
-            }
-        };
+    let mut input = match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err((src.clone(), e));
+        }
+    };
     // A non-local source (a server or plugin) could advertise one size and then stream an
     // arbitrarily long body, filling the destination through the staging file before the
     // post-copy size check runs. Cap the reader at the advertised length plus one byte: the

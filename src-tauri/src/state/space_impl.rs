@@ -1,6 +1,6 @@
-use dualfile_core::poison::MutexExt;
 use super::*;
 use crate::space::*;
+use dualfile_core::poison::MutexExt;
 use dualfile_core::{dupes, usage};
 
 impl AppState {

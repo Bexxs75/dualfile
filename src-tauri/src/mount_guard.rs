@@ -1,6 +1,6 @@
 //! Atomic admission of jobs and unmounts. Paths and mount identities never enter IPC.
-use dualfile_core::poison::{CondvarExt, MutexExt};
 use crate::convert::UiError;
+use dualfile_core::poison::{CondvarExt, MutexExt};
 use dualfile_core::{
     places_pool,
     vfs::{Scheme, VPath},
