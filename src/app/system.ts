@@ -57,6 +57,7 @@ export function createSystemController(api: SystemApi, getSettings: () => Settin
   let statusSequence: Promise<unknown> = Promise.resolve();
   function queued<T>(task: () => Promise<T>): Promise<T> {
     const result = statusSequence.then(task);
+    // Only keeps the queue alive; the caller still gets the rejection through `result`.
     statusSequence = result.catch(() => {});
     return result;
   }
@@ -70,8 +71,10 @@ export function createSystemController(api: SystemApi, getSettings: () => Settin
     try {
       const autostart = await api.autostartSet(mode);
       if (state.status) set({ status: { ...state.status, autostart, autostartError: null } });
+      // Best effort: the write itself succeeded, so a failed refresh must not turn it into an error.
       else await reload().catch(() => {});
     } catch (error) {
+      // Best effort: the original write error is rethrown below and is the one that gets reported.
       await reload().catch(() => {});
       throw error;
     }
