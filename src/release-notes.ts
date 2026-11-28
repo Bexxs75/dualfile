@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.4.10": {
+    date: "2026-11-28",
+    de: {
+      new: [],
+      improved: ["Aufräum-Version nach einer Code-Prüfung, ohne neue Funktionen: Ein Thread-Absturz legt Aufträge, Verbindungen und Vertrauensprüfung nicht mehr dauerhaft lahm. Das Öffnen eines Release-Links bereinigt jetzt wie die anderen Stellen die AppImage-Umgebung. Sehr lange Programmteile (Kopieren, Verbinden, Abgleich, Start) sind in kleinere Schritte zerlegt. Seitenleiste, Ort-Dialoge und Befehlspalette zeichnen sich seltener neu, der Terminal-Teiler hinterlässt beim Schließen während des Ziehens keinen Listener mehr, und der Vorschau-Code für den Browser steckt nicht mehr im Programm (rund 90 kB kleiner). Das Verhalten bleibt unverändert."],
+      fixed: [],
+    },
+    en: {
+      new: [],
+      improved: ["Clean-up release after a code audit, with no new features: a thread crash no longer disables jobs, connections and trust checks for good. Opening a release link now cleans the AppImage environment like the other places do. Very long routines (copy, connect, compare, start-up) are split into smaller steps. The sidebar, place dialogs and command palette redraw less often, the terminal divider leaves no listener behind when closed while dragging, and the browser preview code is no longer shipped in the program (about 90 kB smaller). Behaviour is unchanged."],
+      fixed: [],
+    },
+  },
   "0.4.9": {
     date: "2026-11-27",
     de: {

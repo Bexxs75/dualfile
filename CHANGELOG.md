@@ -5,6 +5,12 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-11-28
+
+### Changed
+
+- Code quality release without new features: internal clean-up after a code audit. A lock that a crashed worker thread left behind no longer takes down job handling, connections and trust checks with it. Opening a release link now cleans the AppImage environment like the other places that start the system opener. The very long copy, connect, sync and start-up routines are split into smaller steps, and the unit tests moved into their own files. In the interface, the sidebar, place dialogs and command palette redraw less often, the terminal divider no longer leaves a listener behind when it is closed while dragging, and the browser preview code is no longer shipped inside the program (about 90 kB smaller). Behaviour is unchanged.
+
 ## [0.4.9] - 2026-11-27
 
 ### Added
