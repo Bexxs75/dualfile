@@ -199,26 +199,25 @@ impl SettingsRelay {
     }
 }
 
+const SETTINGS_TABS: [&str; 11] = [
+    "allgemein",
+    "darstellung",
+    "dateiliste",
+    "seitenleiste",
+    "terminal",
+    "kopieren",
+    "tastatur",
+    "info",
+    "appearance",
+    "system",
+    "keyboard",
+];
+
 pub(crate) fn settings_query(
     tab: Option<&str>,
     appearance: &Appearance,
 ) -> Result<String, UiError> {
-    if tab.is_some_and(|t| {
-        ![
-            "allgemein",
-            "darstellung",
-            "dateiliste",
-            "seitenleiste",
-            "terminal",
-            "kopieren",
-            "tastatur",
-            "info",
-            "appearance",
-            "system",
-            "keyboard",
-        ]
-        .contains(&t)
-    }) {
+    if tab.is_some_and(|t| !SETTINGS_TABS.contains(&t)) {
         return Err(invalid());
     }
     let mut url = tauri::Url::parse("http://localhost/?view=settings").map_err(|_| invalid())?;
