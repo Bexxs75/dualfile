@@ -640,15 +640,10 @@ pub fn update_cancel() -> Result<bool, String> {
 #[tauri::command]
 pub async fn release_open() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut command = std::process::Command::new("xdg-open");
-        dualfile_core::appenv::clean_env(
-            std::env::vars_os(),
-            std::env::var_os("APPDIR").as_deref(),
-        )
-        .apply(&mut command);
-        let status = command
-            .arg("https://github.com/Bexxs75/dualfile/releases/latest")
-            .status()
+        let status = crate::state::xdg_open_command(std::path::Path::new(
+            "https://github.com/Bexxs75/dualfile/releases/latest",
+        ))
+        .status()
             .map_err(|e| e.to_string())?;
         if status.success() {
             Ok(())
