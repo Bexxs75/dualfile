@@ -567,18 +567,75 @@ impl AppState {
             provided
         };
         let key = secret_key(profile_id);
-        let secret = provided
-            .clone()
+        let secret = self.connect_secret(&profile, &key, provided.as_ref());
+        let result = self.connect_dispatch(&profile, secret, confirm, &pins)?;
+        log_connect_result(&profile, &result);
+        // Keychain access can prompt too, so it also stays outside settings_lock.
+        let kind = self.remember_secret(&profile, &key, provided.as_ref(), &result);
+        let _settings_guard = lock(&self.connections.settings_lock);
+        let unchanged = self
+            .profile(profile_id)
+            .is_ok_and(|current| current == profile)
+            && pin_snapshot
+                == pin_key.as_ref().map(|key| {
+                    (
+                        self.connections.pins.get(key),
+                        self.connections.pins.generation(key),
+                    )
+                });
+        if !unchanged {
+            drop(_settings_guard);
+            if let Ok(info) = result {
+                self.connections.backend.disconnect(&info.id);
+            }
+            return Err(invalid(
+                "Verbindungsprofil oder Vertrauen wurde während des Verbindungsaufbaus geändert",
+            ));
+        }
+        match result {
+            Ok(info) => {
+                let id = info.id.clone();
+                let outcome = self.connected(&profile, info, kind, &pins);
+                drop(_settings_guard);
+                if outcome.is_err() {
+                    self.connections.backend.disconnect(&id);
+                }
+                outcome
+            }
+            Err(error) => self.connect_failed(profile_id, &profile, error, provided),
+        }
+    }
+
+    /// The secret to connect with: the one just provided, else the stored one (only while the
+    /// profile is set to keep one), else empty.
+    fn connect_secret(
+        &self,
+        profile: &ConnectionProfile,
+        key: &str,
+        provided: Option<&Secret>,
+    ) -> Secret {
+        provided
+            .cloned()
             // a stored secret is only used while the profile is set to keep one
             .or_else(|| {
                 profile
                     .save_secret
-                    .then(|| self.connections.vault.get(&key))
+                    .then(|| self.connections.vault.get(key))
                     .flatten()
             })
-            .unwrap_or_else(|| Secret::new(""));
+            .unwrap_or_else(|| Secret::new(""))
+    }
+
+    /// Start the transport for the profile's protocol.
+    fn connect_dispatch(
+        &self,
+        profile: &ConnectionProfile,
+        secret: Secret,
+        confirm: std::sync::Arc<DecisionConfirm>,
+        pins: &std::sync::Arc<SessionPins>,
+    ) -> Result<Result<ConnectionInfo, ConnectError>, UiError> {
         let confirm: std::sync::Arc<dyn dualfile_remote::trust::ConfirmTrust> = confirm;
-        let result = match profile.protocol {
+        Ok(match profile.protocol {
             ConnectionProtocol::System => {
                 return Err(invalid(
                     "System-Einbindung verwendet keinen nativen Transport",
@@ -627,69 +684,38 @@ impl AppState {
                 pins.clone(),
             ),
             ConnectionProtocol::Sftp => self.connections.backend.connect_sftp(
-                sftp_profile(&profile),
+                sftp_profile(profile),
                 secret,
                 confirm,
                 pins.clone(),
             ),
             _ => self.connections.backend.connect_ftp(
-                ftp_profile(&profile),
+                ftp_profile(profile),
                 secret,
                 confirm,
                 pins.clone(),
             ),
-        };
-        match &result {
-            Ok(_) => log::info!("{}", crate::diagnostics::connection_line(&profile, None)),
-            // Asking the user to trust a key is a step of the dialog, not a failure.
-            Err(error) if error.trust_error().is_some() => {}
-            Err(error) => log::error!(
-                "{}",
-                crate::diagnostics::connection_line(&profile, Some(&connect_error(error)))
-            ),
-        }
-        // Keychain access can prompt too, so it also stays outside settings_lock.
-        let kind = if result.is_ok() && profile.transport != SshTransport::Openssh {
-            match provided.as_ref() {
+        })
+    }
+
+    /// Remember a freshly confirmed secret (or look up where it is kept) after a successful
+    /// connect.
+    fn remember_secret(
+        &self,
+        profile: &ConnectionProfile,
+        key: &str,
+        provided: Option<&Secret>,
+        result: &Result<ConnectionInfo, ConnectError>,
+    ) -> Option<StoreKind> {
+        if result.is_ok() && profile.transport != SshTransport::Openssh {
+            match provided {
                 Some(secret) if profile.save_secret => {
-                    Some(self.connections.vault.set(&key, secret))
+                    Some(self.connections.vault.set(key, secret))
                 }
-                _ => self.connections.vault.kind(&key, profile.save_secret),
+                _ => self.connections.vault.kind(key, profile.save_secret),
             }
         } else {
             None
-        };
-        let _settings_guard = lock(&self.connections.settings_lock);
-        let unchanged = self
-            .profile(profile_id)
-            .is_ok_and(|current| current == profile)
-            && pin_snapshot
-                == pin_key.as_ref().map(|key| {
-                    (
-                        self.connections.pins.get(key),
-                        self.connections.pins.generation(key),
-                    )
-                });
-        if !unchanged {
-            drop(_settings_guard);
-            if let Ok(info) = result {
-                self.connections.backend.disconnect(&info.id);
-            }
-            return Err(invalid(
-                "Verbindungsprofil oder Vertrauen wurde während des Verbindungsaufbaus geändert",
-            ));
-        }
-        match result {
-            Ok(info) => {
-                let id = info.id.clone();
-                let outcome = self.connected(&profile, info, kind, &pins);
-                drop(_settings_guard);
-                if outcome.is_err() {
-                    self.connections.backend.disconnect(&id);
-                }
-                outcome
-            }
-            Err(error) => self.connect_failed(profile_id, &profile, error, provided),
         }
     }
 
@@ -867,6 +893,18 @@ impl AppState {
                 .as_deref()
                 .ok_or_else(|| invalid("System-URL fehlt"))?,
         )
+    }
+}
+
+fn log_connect_result(profile: &ConnectionProfile, result: &Result<ConnectionInfo, ConnectError>) {
+    match result {
+        Ok(_) => log::info!("{}", crate::diagnostics::connection_line(profile, None)),
+        // Asking the user to trust a key is a step of the dialog, not a failure.
+        Err(error) if error.trust_error().is_some() => {}
+        Err(error) => log::error!(
+            "{}",
+            crate::diagnostics::connection_line(profile, Some(&connect_error(error)))
+        ),
     }
 }
 
