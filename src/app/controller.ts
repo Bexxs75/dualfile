@@ -6,7 +6,7 @@ import { formatJobPresentation } from "../state/jobPresentation";
 // Verbindet Zustand, Zustandsmodule und die API: alle Abläufe, die etwas anstoßen (Laden, Kopieren,
 // Löschen …). Komponenten rufen nur diese Methoden und lesen den Zustand.
 import { CoreError, type DualfileApi, type NativeDropEvent } from "../ipc/api";
-import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, RenameItem, Resolution, Settings, TrashEntry } from "../ipc/types";
+import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, RenameItem, Resolution, Settings } from "../ipc/types";
 import { createTranslator, errorKey, resolveLanguage, type Language, type TranslationKey, type TranslationParams } from "../i18n";
 import type { Command } from "../state/keymap";
 import { bookmarkNumber } from "../state/keymap";
@@ -24,14 +24,15 @@ import {
   type OperationPlan,
   type PaneSnapshot,
 } from "../state/operations";
-import { currentRemotePath, parseRemotePath, archiveHostFolder, archiveRootOf, baseName, isArchiveName, isArchivePath, isTrashPath, TRASH_PATH, joinPath, normalizePath, parentPath } from "../state/paths";
+import { currentRemotePath, parseRemotePath, archiveHostFolder, archiveRootOf, baseName, isArchiveName, isArchivePath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
 import { suggestPackBase } from "../state/pack";
 import * as sel from "../state/selection";
 import { formatSort, toggleSort, visibleSort, type SortKey } from "../state/sort";
 import * as tabs from "../state/tabs";
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
-import { accentPresets } from "../themes/tokens";
+import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
+import { createTrashFeature } from "./trash";
 import type { Store } from "./store";
 import {
   type Dialog,
@@ -1141,89 +1142,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  function togglePin(w: WinIdx = get().active): void {
-    const path = activeTabOf(get(), w).path;
-    const bookmarks = get().settings.bookmarks;
-    if (bookmarkOps.isPinned(bookmarks, path)) return updateSettings((s) => ({ ...s, bookmarks: bookmarkOps.unpin(s.bookmarks, path) }));
-    const color = accentPresets[bookmarks.length % accentPresets.length];
-    const result = bookmarkOps.pin(bookmarks, path, path === "/" ? "/" : undefined, color);
-    if (result.ok) updateSettings((s) => ({ ...s, bookmarks: result.bookmarks }));
-  }
+  const { togglePin, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark } = createBookmarksFeature({ get, updateSettings, navigateTo });
 
-  async function openBookmark(path: string): Promise<void> {
-    await navigateTo(get().active, path);
-  }
-
-  function openBookmarkNumber(n: number): void {
-    const bookmark = bookmarkOps.byShortcut(get().settings.bookmarks, n);
-    if (bookmark) void openBookmark(bookmark.path);
-  }
-
-  /** Liefert einen Fehlerschlüssel oder null. */
-  function editBookmark(path: string, change: { name?: string; color?: string }): TranslationKey | null {
-    let bookmarks = get().settings.bookmarks;
-    for (const step of [
-      change.name === undefined ? null : () => bookmarkOps.rename(bookmarks, path, change.name ?? ""),
-      change.color === undefined ? null : () => bookmarkOps.setColor(bookmarks, path, change.color ?? ""),
-    ]) {
-      if (!step) continue;
-      const result = step();
-      if (!result.ok) return result.error === "invalidColor" ? "bookmarks.invalidColor" : "error.name.empty";
-      bookmarks = result.bookmarks;
-    }
-    updateSettings((s) => ({ ...s, bookmarks }));
-    return null;
-  }
   // ---------------------------------------------------------------- Papierkorb-Ansicht
 
-  /** Tells open trash views to reload their list. */
-  const trashChanged = (): void => { document.dispatchEvent(new CustomEvent("dualfile:trash-changed")); };
-  /** Opens (or selects) the trash view tab in window `w`. */
-  function openTrash(w: WinIdx): void {
-    dispatch({ type: "active", w });
-    const index = get().windows[w].tabs.findIndex(t => isTrashPath(t.path));
-    if (index >= 0) return selectTab(w, index);
-    dispatch({
-      type: "window", w, listing: { path: TRASH_PATH, entries: [] },
-      update: win => { const opened = tabs.newTab(win); return { ...opened, tabs: opened.tabs.map((t, i) => i === opened.activeTab ? tabs.createTab(TRASH_PATH) : t) }; },
-    });
-  }
-  async function openSystemTrash(): Promise<void> {
-    try { await api.trashOpenSystem(); } catch { toast(tr("sidebar.trashUnavailable"), "error"); }
-  }
-  async function trashRestore(items: readonly TrashEntry[]): Promise<void> {
-    if (!items.length) return;
-    try {
-      await api.trashRestore(items.map(item => item.id));
-      toast(items.length === 1 ? tr("trash.restoredOne", { name: items[0]!.name, where: items[0]!.originalParent }) : tr("trash.restoredMany", { count: items.length }));
-    } catch (error) {
-      if (error instanceof CoreError && error.kind === "exists") toast(tr("trash.restoreExists", { count: items.length, name: items[0]!.name }), "error");
-      else fail(error);
-    }
-    trashChanged();
-    void refreshPlaces();
-  }
-  function askTrashPurge(items: readonly TrashEntry[]): void {
-    if (items.length) dispatch({ type: "dialog", dialog: { kind: "trashPurge", items: items.map(({ id, name }) => ({ id, name })) } });
-  }
-  async function confirmTrashPurge(): Promise<void> {
-    const dialog = get().dialog;
-    if (dialog?.kind !== "trashPurge") return;
-    dispatch({ type: "dialog", dialog: null });
-    try {
-      toast(tr("trash.purged", { count: await api.trashPurge(dialog.items.map(item => item.id)) }));
-    } catch (error) { fail(error); }
-    trashChanged();
-    void refreshPlaces();
-  }
-  /** Shows the original folder of a trashed item in the other pane. */
-  const openTrashOriginal = (w: WinIdx, item: TrashEntry): void => void navigateTo(otherWindow(w), item.originalParent, item.name);
-  const unpinBookmark = (path: string): void =>
-    updateSettings((s) => ({ ...s, bookmarks: bookmarkOps.unpin(s.bookmarks, path) }));
-  function moveBookmark(from: number, to: number): void {
-    const result = bookmarkOps.move(get().settings.bookmarks, from, to);
-    if (result.ok) updateSettings((s) => ({ ...s, bookmarks: result.bookmarks }));
-  }
+  const { trashChanged, openTrash, openSystemTrash, trashRestore, askTrashPurge, confirmTrashPurge, openTrashOriginal } = createTrashFeature({
+    api, get, dispatch, tr, toast, fail, selectTab: (w, index) => selectTab(w, index), refreshPlaces, navigateTo,
+  });
 
   // ---------------------------------------------------------------- Lister und Schnellansicht
 

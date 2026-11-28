@@ -15,9 +15,9 @@ export function PlaceConfirmDialog({ dialog }: { dialog: Extract<Dialog, { kind:
 }
 
 export function PlacePropertiesDialog({ placeKey }: { placeKey: string }) {
-  const state = useAppState(s => s), controller = useController(), tr = useT();
-  const place = buildPlaces(state.places, state.connections, state.settings, state.home, true).flatMap(s => s.entries).find(e => e.key === placeKey);
-  const drive = state.places?.drives.find(d => d.path === place?.path);
+  const places = useAppState(s => s.places), connections = useAppState(s => s.connections), settings = useAppState(s => s.settings), home = useAppState(s => s.home), controller = useController(), tr = useT();
+  const place = buildPlaces(places, connections, settings, home, true).flatMap(s => s.entries).find(e => e.key === placeKey);
+  const drive = places?.drives.find(d => d.path === place?.path);
   const [space, setSpace] = useState(place?.space);
   const [busy, setBusy] = useState(false);
   const [measured, setMeasured] = useState(false);

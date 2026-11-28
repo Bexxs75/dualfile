@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import type { Language, TranslationKey, TranslationParams } from "../i18n";
 import { createTranslator, resolveLanguage } from "../i18n";
 import type { AppRuntime } from "./runtime";
@@ -31,5 +31,5 @@ export function useLanguage(): Language {
 
 export function useT(): (key: TranslationKey, params?: TranslationParams) => string {
   const language = useLanguage();
-  return createTranslator(language);
+  return useMemo(() => createTranslator(language), [language]);
 }

@@ -22,17 +22,26 @@ export function TerminalPanel({ api, cwd }: { api: DualfileApi; cwd: string }) {
   const clamp = (h: number) => Math.max(100, Math.min(h, Math.min(800, Math.round(window.innerHeight * 0.8))));
   const height = clamp(dragHeight ?? settingsHeight ?? 260);
   const persist = (terminalHeight: number) => controller.updateSettings(s => ({ ...s, terminalHeight }));
+  const dragCleanup = useRef<(() => void) | null>(null);
+  // A drag still in progress when the panel unmounts must not leave window listeners behind.
+  useEffect(() => () => dragCleanup.current?.(), []);
   const onDown = (e: React.PointerEvent) => {
     e.preventDefault();
+    dragCleanup.current?.();
     const startY = e.clientY, start = height;
     const move = (ev: PointerEvent) => setDragHeight(clamp(start - (ev.clientY - startY)));
-    const up = (ev: PointerEvent) => {
+    const stop = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      dragCleanup.current = null;
+    };
+    const up = (ev: PointerEvent) => {
+      stop();
       const final = clamp(start - (ev.clientY - startY));
       setDragHeight(null);
       persist(final);
     };
+    dragCleanup.current = stop;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };

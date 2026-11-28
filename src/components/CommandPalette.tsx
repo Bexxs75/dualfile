@@ -8,7 +8,8 @@ import { Shortcut } from "./Shortcut";
 
 export function CommandPalette({ commands, recent, onRun, onClose }: { commands: PaletteCommand[]; recent: string[]; onRun: (id: string) => void; onClose: () => void }) {
   const tr = useT();
-  const state = useAppState(s => s);
+  const enabledKey = useAppState(s => commands.map(c => c.enabled(s) ? "1" : "0").join(""));
+  const enabledOf = new Map(commands.map((c, i) => [c, enabledKey[i] === "1"]));
   const { store } = useRuntime();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
@@ -56,7 +57,7 @@ export function CommandPalette({ commands, recent, onRun, onClose }: { commands:
       <div ref={list} id={`${id}-list`} className="palette-list" role="listbox" aria-label={tr("palette.title")}>
         {groups.filter(g => g.entries.length).map(group => <div role="group" aria-label={group.name} key={group.name}>
           <div className="palette-heading" aria-hidden="true">{group.name}</div>
-          {group.entries.map(({ command, hits }) => <div key={command.id} id={optionId(command)} role="option" aria-selected={current?.command.id === command.id} aria-disabled={!command.enabled(state)} className="palette-option" onMouseDown={e => e.preventDefault()} onMouseMove={() => setIndex(entries.findIndex(m => m.command.id === command.id))} onClick={() => run(command)}>
+          {group.entries.map(({ command, hits }) => <div key={command.id} id={optionId(command)} role="option" aria-selected={current?.command.id === command.id} aria-disabled={!enabledOf.get(command)} className="palette-option" onMouseDown={e => e.preventDefault()} onMouseMove={() => setIndex(entries.findIndex(m => m.command.id === command.id))} onClick={() => run(command)}>
             <Icon name={command.icon} /><span>{Array.from(command.title).map((char, i) => hits.has(i) ? <mark key={i}>{char}</mark> : char)}</span><Shortcut spec={command.shortcut} />
           </div>)}
         </div>)}

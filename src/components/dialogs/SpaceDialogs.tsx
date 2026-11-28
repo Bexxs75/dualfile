@@ -6,6 +6,23 @@ import { parentPath, baseName } from "../../state/paths";
 import { Modal } from "../Modal";
 import { useDialogFocus } from "./useDialogFocus";
 const terminal = (s: string) => ["done", "failed", "cancelled"].includes(s);
+/** Runs `step` now and every 150 ms while it resolves to true; the returned cleanup stops the loop (step gets `dead()` to check). */
+function startPolling(step: (dead: () => boolean) => Promise<boolean>, onError: (e: unknown) => void): () => void {
+  let dead = false,
+    timer: ReturnType<typeof setTimeout>;
+  const poll = async () => {
+    try {
+      if (await step(() => dead)) timer = setTimeout(() => void poll(), 150);
+    } catch (e) {
+      if (!dead) onError(e);
+    }
+  };
+  void poll();
+  return () => {
+    dead = true;
+    clearTimeout(timer);
+  };
+}
 /** Polling also reconciles terminal events emitted before the start command resolves. */
 export function useScan(kind: "usage" | "dupes" | "similar") {
   const {
@@ -164,30 +181,19 @@ export function UsageDialog({
   };
   useEffect(() => {
     if (scan.id === null) return;
-    let dead = false,
-      timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const p = await api.usageNode(scan.id!, nodePath);
-        const status = (await api.jobs()).find(j => j.id === scan.id);
-        if (dead || !scan.isCurrent(scan.id!)) return;
-        setPage(p);
-        const done = p.ready || !!status && terminal(status.state);
-        scan.setRunning(!done);
-        if (status?.state === "failed" || status?.state === "cancelled") scan.setError(tr(status.state === "cancelled" ? "space.cancelled" : "space.failed"));
-        if (!done) timer = setTimeout(() => void poll(), 150);
-      } catch (e) {
-        if (!dead) {
-          scan.setRunning(false);
-          scan.setError(String(e));
-        }
-      }
-    };
-    void poll();
-    return () => {
-      dead = true;
-      clearTimeout(timer);
-    };
+    return startPolling(async dead => {
+      const p = await api.usageNode(scan.id!, nodePath);
+      const status = (await api.jobs()).find(j => j.id === scan.id);
+      if (dead() || !scan.isCurrent(scan.id!)) return false;
+      setPage(p);
+      const done = p.ready || !!status && terminal(status.state);
+      scan.setRunning(!done);
+      if (status?.state === "failed" || status?.state === "cancelled") scan.setError(tr(status.state === "cancelled" ? "space.cancelled" : "space.failed"));
+      return !done;
+    }, e => {
+      scan.setRunning(false);
+      scan.setError(String(e));
+    });
   }, [api, scan.id, nodePath, language]);
   const descend = (entry: UsageEntry) => {
     if (entry.totals.directories > 0) {
@@ -313,42 +319,31 @@ export function DupesDialog({
   };
   useEffect(() => {
     if (scan.id === null) return;
-    let dead = false,
-      timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const p = await api.dupesPage(scan.id!, 0, 50);
-        const status = (await api.jobs()).find(j => j.id === scan.id);
-        if (dead || !scan.isCurrent(scan.id!)) return;
-        if (p.cancelled || status?.state === "failed" || status?.state === "cancelled") {
-          setPage(null);
-          setChoices([]);
-          scan.setRunning(false);
-          scan.setError(tr(status?.state === "failed" ? "space.failed" : "dupes.cancelled"));
-          return;
-        }
-        setPage(p);
-        const done = p.ready && (!status || status.state === "done");
-        scan.setRunning(!done);
-        if (done) {
-          const c = await api.dupesSuggest(scan.id!, rule, root);
-          if (!dead && scan.isCurrent(scan.id!)) setChoices(c);
-        }
-        if (!done) timer = setTimeout(() => void poll(), 150);
-      } catch (e) {
-        if (!dead) {
-          setPage(null);
-          setChoices([]);
-          scan.setError(String(e));
-          scan.setRunning(false);
-        }
+    return startPolling(async dead => {
+      const p = await api.dupesPage(scan.id!, 0, 50);
+      const status = (await api.jobs()).find(j => j.id === scan.id);
+      if (dead() || !scan.isCurrent(scan.id!)) return false;
+      if (p.cancelled || status?.state === "failed" || status?.state === "cancelled") {
+        setPage(null);
+        setChoices([]);
+        scan.setRunning(false);
+        scan.setError(tr(status?.state === "failed" ? "space.failed" : "dupes.cancelled"));
+        return false;
       }
-    };
-    void poll();
-    return () => {
-      dead = true;
-      clearTimeout(timer);
-    };
+      setPage(p);
+      const done = p.ready && (!status || status.state === "done");
+      scan.setRunning(!done);
+      if (done) {
+        const c = await api.dupesSuggest(scan.id!, rule, root);
+        if (!dead() && scan.isCurrent(scan.id!)) setChoices(c);
+      }
+      return !done;
+    }, e => {
+      setPage(null);
+      setChoices([]);
+      scan.setError(String(e));
+      scan.setRunning(false);
+    });
     // Rule changes are applied explicitly to avoid resetting pages or user choices.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, scan.id, language]);

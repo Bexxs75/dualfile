@@ -72,7 +72,12 @@ export function SidebarLayout({ children }: { children: ReactNode }) {
 }
 
 export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; width: number }) {
-  const state = useAppState(s => s), controller = useController(), tr = useT();
+  const state = {
+    places: useAppState(s => s.places), connections: useAppState(s => s.connections), settings: useAppState(s => s.settings), home: useAppState(s => s.home),
+    drag: useAppState(s => s.drag), active: useAppState(s => s.active), sidebarFocus: useAppState(s => s.sidebarFocus), placesAnnouncement: useAppState(s => s.placesAnnouncement),
+  };
+  const leftPath = useAppState(s => activeTabOf(s, 0).path), rightPath = useAppState(s => activeTabOf(s, 1).path);
+  const controller = useController(), tr = useT();
   const [bookmarkDrag, setBookmarkDrag] = useState<number | null>(null);
   const [dropKey, setDropKey] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
@@ -88,7 +93,7 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
   const typeahead = useRef({ text: "", at: 0 });
   const sections = buildPlaces(state.places, state.connections, state.settings, state.home, showHidden);
   const entries = sections.flatMap(s => s.entries);
-  const left = activePlace(entries, activeTabOf(state, 0).path), right = activePlace(entries, activeTabOf(state, 1).path);
+  const left = activePlace(entries, leftPath), right = activePlace(entries, rightPath);
   const collapsed = state.settings.sidebarCollapsed ?? [];
   const rows = sections.flatMap(s => [{ key: s.id, section: s.id, entry: null as Place | null }, ...(!collapsed.includes(s.id) || popover === s.id ? s.entries.map(entry => ({ key: entry.key, section: s.id, entry })) : [])]);
   const focusKey = rows.some(r => r.key === state.sidebarFocus) ? state.sidebarFocus! : rows[0]!.key;
