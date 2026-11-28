@@ -915,310 +915,32 @@ fn copy_one_inner(
         None => return Ok(()),
     };
     let existing = dv.stat(&target).ok();
-    if entry_kind == EntryKind::Dir {
-        // The handle stays open until this directory is finished; children are opened
-        // relative to it.
-        #[cfg(target_os = "linux")]
-        let handle = match origin {
-            Origin::Handle { dir, name } => match open_directory_at(dir, name, src) {
-                Ok(handle) => Some(handle),
-                Err(error) => {
-                    return Err((src.clone(), error));
-                }
-            },
-            Origin::Vfs(_) => None,
-        };
-        let created_dir = existing.is_none();
-        if created_dir {
-            if let Err(e) = dv.mkdir(&target) {
-                return Err((target.clone(), e));
-            }
-        }
-        let list_result: Result<Vec<SourceChild>> = {
-            #[cfg(target_os = "linux")]
-            let from_handle = handle.as_ref().map(|handle| list_handle(handle, src));
-            #[cfg(not(target_os = "linux"))]
-            let from_handle: Option<Result<Vec<SourceChild>>> = None;
-            match from_handle {
-                Some(result) => result,
-                None => sv.list(src).map(|entries| {
-                    entries
-                        .into_iter()
-                        .map(|child| SourceChild {
-                            os_name: child.name.clone().into(),
-                            name: child.name,
-                            kind: Some(child.kind),
-                            error: child.error,
-                        })
-                        .collect()
-                }),
-            }
-        };
-        let mut children = match list_result {
-            Ok(v) => v,
-            Err(e) => {
-                return Err((src.clone(), e));
-            }
-        };
-        children.sort_by(|left, right| left.name.cmp(&right.name));
-        for child in children {
-            if let Some(message) = child.error {
-                let error = Error::InvalidPath(message);
-                let Some(errors) = job.error_resolver.as_ref() else {
-                    failed(report, src, error, job);
-                    continue;
-                };
-                let path = join(src, &child.name).map_err(|e| (src.clone(), e))?;
-                match errors.resolve(&path, &error) {
-                    ErrorDecision::Skip => {
-                        failed(report, &path, error, job);
-                        continue;
-                    }
-                    ErrorDecision::Abort => {
-                        job.cancel();
-                        report.cancelled = true;
-                        return Ok(());
-                    }
-                    // Re-read this child's metadata below; a failed listing must not
-                    // permanently hide a file whose permissions have since been fixed.
-                    ErrorDecision::Retry => {}
-                }
-            }
-            #[cfg(target_os = "linux")]
-            let child_origin = match handle.as_ref() {
-                Some(handle) => Origin::Handle {
-                    dir: std::os::fd::AsFd::as_fd(handle),
-                    name: std::path::Path::new(&child.os_name),
-                },
-                None => Origin::Vfs(std::marker::PhantomData),
-            };
-            #[cfg(not(target_os = "linux"))]
-            let child_origin = Origin::Vfs(std::marker::PhantomData);
-            match (join(src, &child.name), join(&target, &child.name)) {
-                (Ok(sp), Ok(dp)) => match origin_stat(child_origin, sv, &sp) {
-                    Ok(SrcMeta { kind: current, .. })
-                        if child.kind.is_some_and(|kind| kind != current) =>
-                    {
-                        failed(
-                            report,
-                            &sp,
-                            Error::InvalidPath(
-                                "Der Quelleneintrag wurde während des Kopierens ausgetauscht"
-                                    .into(),
-                            ),
-                            job,
-                        );
-                    }
-                    Ok(_) => {
-                        copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0)
-                    }
-                    Err(_) => {
-                        copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0)
-                    }
-                },
-                (Err(e), _) | (_, Err(e)) => failed(report, src, e, job),
-            }
-            if job.checkpoint() {
-                report.cancelled = true;
-                return Ok(());
-            }
-        }
-        // Only after the content: creating children changes the folder time, and a
-        // read-only folder would block them. A merged, already existing destination
-        // folder keeps its own time and mode.
-        if created_dir {
-            preserve_metadata(dv, &target, source_mode, source_modified, report);
-        }
+    let env = CopyEnv {
+        sv,
+        dv,
+        resolver,
+        job,
+    };
+    let item = CopyItem {
+        origin,
+        src,
+        dest,
+        target: &target,
+        replace,
+        size: entry_size,
+        mode: source_mode,
+        modified: source_modified,
+        retries,
+    };
+    let completed = if entry_kind == EntryKind::Dir {
+        copy_dir(&env, &item, existing.is_none(), report)?
     } else if entry_kind == EntryKind::Symlink {
-        let link = match origin_read_link(origin, sv, src) {
-            Ok(v) => v,
-            Err(e) => {
-                return Err((src.clone(), e));
-            }
-        };
-        if !sv.is_local() && !archive_link_is_safe(&link) {
-            // Never create a link from an archive that could point out of the copied tree.
-            report.skipped.push(src.clone());
-            report.warnings.push((
-                src.clone(),
-                "Verknüpfung aus dem Archiv übersprungen: das Ziel ist nicht sicher relativ".into(),
-            ));
-            job.emit(ProgressEvent::ItemSkipped(src.clone()));
-            return Ok(());
-        }
-        if replace {
-            return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
-        }
-        if let Err(e) = dv.create_symlink(&link, &target) {
-            return Err((target.clone(), e));
-        }
+        copy_symlink(&env, &item, report)?
     } else {
-        let mode = if replace {
-            WriteMode::Replace
-        } else {
-            WriteMode::NoReplace
-        };
-        // A server target keeps a partial file that a later copy of the same unchanged source
-        // continues; everything else (local, and replacing) is written the plain way.
-        let resumed = if !replace && dv.remote_endpoint().is_some() {
-            let identity = SourceIdentity::new(src, entry_size, source_modified);
-            match dv.create_write_resumable(&target, identity) {
-                Ok(resumable) => Some(resumable),
-                Err(Error::Unsupported(_)) => None,
-                Err(e) => {
-                    return Err((target.clone(), e));
-                }
-            }
-        } else {
-            None
-        };
-        let (mut output, start): (Box<dyn WriteFinish>, u64) = match resumed {
-            Some(resumable) => (resumable.writer, resumable.existing_len),
-            None => match dv.create_write(&target, mode) {
-                Ok(v) => (v, 0),
-                Err(e) => {
-                    return Err((target.clone(), e));
-                }
-            },
-        };
-        let hashing = job.verify == VerifyMode::Sha256;
-        let mut digest = Sha256::new();
-        let mut input =
-            match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
-                Ok(v) => v,
-                Err(e) => {
-                    return Err((src.clone(), e));
-                }
-            };
-        // A non-local source (a server or plugin) could advertise one size and then stream an
-        // arbitrarily long body, filling the destination through the staging file before the
-        // post-copy size check runs. Cap the reader at the advertised length plus one byte: the
-        // staging file can never exceed the advertised size, and the `copied != entry_size` check
-        // below still rejects both over- and under-delivery.
-        if !sv.is_local() {
-            let remaining = if hashing {
-                entry_size
-            } else {
-                entry_size.saturating_sub(start)
-            };
-            input = Box::new(input.take(remaining.saturating_add(1)));
-        }
-        let mut buf = vec![0u8; 1024 * 1024];
-        let mut copied = if hashing { 0 } else { start };
-        loop {
-            if job.checkpoint() {
-                report.cancelled = true;
-                return Ok(());
-            }
-            match input.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if hashing {
-                        digest.update(&buf[..n]);
-                    }
-                    let skip = start.saturating_sub(copied).min(n as u64) as usize;
-                    if let Err(e) = output.write_all(&buf[skip..n]) {
-                        return Err((
-                            target.clone(),
-                            crate::error::from_io("Datei schreiben", target.path(), e),
-                        ));
-                    }
-                    copied += n as u64;
-                    job.emit(ProgressEvent::BytesCopied {
-                        path: src.clone(),
-                        bytes: copied,
-                        total_bytes: if hashing {
-                            entry_size.saturating_mul(2)
-                        } else {
-                            entry_size
-                        },
-                    });
-                }
-                Err(e) => {
-                    return Err((
-                        src.clone(),
-                        crate::error::from_io("Datei lesen", src.path(), e),
-                    ));
-                }
-            }
-        }
-        let verify = !(sv.is_local() && dv.is_local());
-        // A source that is not a plain local file must deliver exactly the size it reported
-        // (a move deletes the source afterwards); checked before the copy becomes visible.
-        if !sv.is_local() && copied != entry_size {
-            return Err((src.clone(), Error::SizeMismatch(src.path().to_path_buf())));
-        }
-        if let Err(e) = output.commit() {
-            drop(output);
-            if matches!(e, Error::Exists(_)) && retries < 5 {
-                copy_one_attempt(
-                    sv,
-                    origin,
-                    src,
-                    dv,
-                    dest,
-                    resolver,
-                    job,
-                    report,
-                    retries + 1,
-                );
-            } else {
-                return Err((target.clone(), e));
-            }
-            return Ok(());
-        }
-        if verify && !hashing {
-            match dv.stat(&target) {
-                Ok(written) if written.size == copied => {}
-                Ok(_) => {
-                    return Err((
-                        target.clone(),
-                        Error::SizeMismatch(target.path().to_path_buf()),
-                    ));
-                }
-                Err(e) => {
-                    return Err((target.clone(), e));
-                }
-            }
-        }
-        if hashing {
-            let result = (|| -> Result<()> {
-                let mut reader = dv.open_read(&target)?;
-                let mut actual = Sha256::new();
-                let mut checked = 0;
-                loop {
-                    if job.checkpoint() {
-                        return Err(Error::Cancelled);
-                    }
-                    let n = reader
-                        .read(&mut buf)
-                        .map_err(|e| crate::error::from_io("Prüfsumme lesen", target.path(), e))?;
-                    if n == 0 {
-                        break;
-                    }
-                    actual.update(&buf[..n]);
-                    checked += n as u64;
-                    job.emit(ProgressEvent::BytesCopied {
-                        path: src.clone(),
-                        bytes: copied.saturating_add(checked),
-                        total_bytes: copied.saturating_mul(2),
-                    });
-                }
-                if digest.finalize() != actual.finalize() {
-                    return Err(Error::VerifyFailed);
-                }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                if matches!(e, Error::Cancelled) {
-                    report.cancelled = true;
-                } else {
-                    return Err((target.clone(), e));
-                }
-                return Ok(());
-            }
-        }
-        preserve_metadata(dv, &target, source_mode, source_modified, report);
+        copy_file(&env, &item, report)?
+    };
+    if !completed {
+        return Ok(());
     }
     report.replaced |= replace;
     if existing.is_none() {
@@ -1227,6 +949,400 @@ fn copy_one_inner(
     report.done.push(src.clone());
     job.emit(ProgressEvent::ItemDone(src.clone()));
     Ok(())
+}
+
+/// What the per-kind copy phases of `copy_one_inner` share.
+#[derive(Clone, Copy)]
+struct CopyEnv<'a> {
+    sv: &'a dyn Vfs,
+    dv: &'a dyn Vfs,
+    resolver: Option<&'a dyn ConflictResolver>,
+    job: &'a JobHandle,
+}
+
+/// The item being copied, after its source was stat'ed and its destination decided.
+#[derive(Clone, Copy)]
+struct CopyItem<'a> {
+    origin: Origin<'a>,
+    src: &'a VPath,
+    dest: &'a VPath,
+    target: &'a VPath,
+    replace: bool,
+    size: u64,
+    mode: Option<u32>,
+    modified: Option<std::time::SystemTime>,
+    retries: u8,
+}
+
+/// Directory phase of `copy_one_inner`. `Ok(false)` means the item ended early (cancelled or
+/// handled) and must not be recorded as done.
+fn copy_dir(
+    env: &CopyEnv<'_>,
+    item: &CopyItem<'_>,
+    created_dir: bool,
+    report: &mut OpReport,
+) -> std::result::Result<bool, (VPath, Error)> {
+    let CopyEnv {
+        sv,
+        dv,
+        resolver,
+        job,
+    } = *env;
+    let CopyItem {
+        origin,
+        src,
+        target,
+        mode: source_mode,
+        modified: source_modified,
+        ..
+    } = *item;
+    #[cfg(not(target_os = "linux"))]
+    let _ = origin;
+    // The handle stays open until this directory is finished; children are opened
+    // relative to it.
+    #[cfg(target_os = "linux")]
+    let handle = match origin {
+        Origin::Handle { dir, name } => match open_directory_at(dir, name, src) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                return Err((src.clone(), error));
+            }
+        },
+        Origin::Vfs(_) => None,
+    };
+    if created_dir {
+        if let Err(e) = dv.mkdir(&target) {
+            return Err((target.clone(), e));
+        }
+    }
+    let list_result: Result<Vec<SourceChild>> = {
+        #[cfg(target_os = "linux")]
+        let from_handle = handle.as_ref().map(|handle| list_handle(handle, src));
+        #[cfg(not(target_os = "linux"))]
+        let from_handle: Option<Result<Vec<SourceChild>>> = None;
+        match from_handle {
+            Some(result) => result,
+            None => sv.list(src).map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|child| SourceChild {
+                        os_name: child.name.clone().into(),
+                        name: child.name,
+                        kind: Some(child.kind),
+                        error: child.error,
+                    })
+                    .collect()
+            }),
+        }
+    };
+    let mut children = match list_result {
+        Ok(v) => v,
+        Err(e) => {
+            return Err((src.clone(), e));
+        }
+    };
+    children.sort_by(|left, right| left.name.cmp(&right.name));
+    for child in children {
+        if let Some(message) = child.error {
+            let error = Error::InvalidPath(message);
+            let Some(errors) = job.error_resolver.as_ref() else {
+                failed(report, src, error, job);
+                continue;
+            };
+            let path = join(src, &child.name).map_err(|e| (src.clone(), e))?;
+            match errors.resolve(&path, &error) {
+                ErrorDecision::Skip => {
+                    failed(report, &path, error, job);
+                    continue;
+                }
+                ErrorDecision::Abort => {
+                    job.cancel();
+                    report.cancelled = true;
+                    return Ok(false);
+                }
+                // Re-read this child's metadata below; a failed listing must not
+                // permanently hide a file whose permissions have since been fixed.
+                ErrorDecision::Retry => {}
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let child_origin = match handle.as_ref() {
+            Some(handle) => Origin::Handle {
+                dir: std::os::fd::AsFd::as_fd(handle),
+                name: std::path::Path::new(&child.os_name),
+            },
+            None => Origin::Vfs(std::marker::PhantomData),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let child_origin = Origin::Vfs(std::marker::PhantomData);
+        match (join(src, &child.name), join(&target, &child.name)) {
+            (Ok(sp), Ok(dp)) => match origin_stat(child_origin, sv, &sp) {
+                Ok(SrcMeta { kind: current, .. })
+                    if child.kind.is_some_and(|kind| kind != current) =>
+                {
+                    failed(
+                        report,
+                        &sp,
+                        Error::InvalidPath(
+                            "Der Quelleneintrag wurde während des Kopierens ausgetauscht"
+                                .into(),
+                        ),
+                        job,
+                    );
+                }
+                Ok(_) => {
+                    copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0)
+                }
+                Err(_) => {
+                    copy_one_attempt(sv, child_origin, &sp, dv, &dp, resolver, job, report, 0)
+                }
+            },
+            (Err(e), _) | (_, Err(e)) => failed(report, src, e, job),
+        }
+        if job.checkpoint() {
+            report.cancelled = true;
+            return Ok(false);
+        }
+    }
+    // Only after the content: creating children changes the folder time, and a
+    // read-only folder would block them. A merged, already existing destination
+    // folder keeps its own time and mode.
+    if created_dir {
+        preserve_metadata(dv, &target, source_mode, source_modified, report);
+    }
+    Ok(true)
+}
+
+/// Symlink phase of `copy_one_inner`.
+fn copy_symlink(
+    env: &CopyEnv<'_>,
+    item: &CopyItem<'_>,
+    report: &mut OpReport,
+) -> std::result::Result<bool, (VPath, Error)> {
+    let CopyEnv { sv, dv, job, .. } = *env;
+    let CopyItem {
+        origin,
+        src,
+        target,
+        replace,
+        ..
+    } = *item;
+    let link = match origin_read_link(origin, sv, src) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err((src.clone(), e));
+        }
+    };
+    if !sv.is_local() && !archive_link_is_safe(&link) {
+        // Never create a link from an archive that could point out of the copied tree.
+        report.skipped.push(src.clone());
+        report.warnings.push((
+            src.clone(),
+            "Verknüpfung aus dem Archiv übersprungen: das Ziel ist nicht sicher relativ".into(),
+        ));
+        job.emit(ProgressEvent::ItemSkipped(src.clone()));
+        return Ok(false);
+    }
+    if replace {
+        return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
+    }
+    if let Err(e) = dv.create_symlink(&link, &target) {
+        return Err((target.clone(), e));
+    }
+    Ok(true)
+}
+
+/// Regular-file phase of `copy_one_inner`.
+fn copy_file(
+    env: &CopyEnv<'_>,
+    item: &CopyItem<'_>,
+    report: &mut OpReport,
+) -> std::result::Result<bool, (VPath, Error)> {
+    let CopyEnv {
+        sv,
+        dv,
+        resolver,
+        job,
+    } = *env;
+    let CopyItem {
+        origin,
+        src,
+        dest,
+        target,
+        replace,
+        size: entry_size,
+        mode: source_mode,
+        modified: source_modified,
+        retries,
+    } = *item;
+    let mode = if replace {
+        WriteMode::Replace
+    } else {
+        WriteMode::NoReplace
+    };
+    // A server target keeps a partial file that a later copy of the same unchanged source
+    // continues; everything else (local, and replacing) is written the plain way.
+    let resumed = if !replace && dv.remote_endpoint().is_some() {
+        let identity = SourceIdentity::new(src, entry_size, source_modified);
+        match dv.create_write_resumable(&target, identity) {
+            Ok(resumable) => Some(resumable),
+            Err(Error::Unsupported(_)) => None,
+            Err(e) => {
+                return Err((target.clone(), e));
+            }
+        }
+    } else {
+        None
+    };
+    let (mut output, start): (Box<dyn WriteFinish>, u64) = match resumed {
+        Some(resumable) => (resumable.writer, resumable.existing_len),
+        None => match dv.create_write(&target, mode) {
+            Ok(v) => (v, 0),
+            Err(e) => {
+                return Err((target.clone(), e));
+            }
+        },
+    };
+    let hashing = job.verify == VerifyMode::Sha256;
+    let mut digest = Sha256::new();
+    let mut input =
+        match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
+            Ok(v) => v,
+            Err(e) => {
+                return Err((src.clone(), e));
+            }
+        };
+    // A non-local source (a server or plugin) could advertise one size and then stream an
+    // arbitrarily long body, filling the destination through the staging file before the
+    // post-copy size check runs. Cap the reader at the advertised length plus one byte: the
+    // staging file can never exceed the advertised size, and the `copied != entry_size` check
+    // below still rejects both over- and under-delivery.
+    if !sv.is_local() {
+        let remaining = if hashing {
+            entry_size
+        } else {
+            entry_size.saturating_sub(start)
+        };
+        input = Box::new(input.take(remaining.saturating_add(1)));
+    }
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut copied = if hashing { 0 } else { start };
+    loop {
+        if job.checkpoint() {
+            report.cancelled = true;
+            return Ok(false);
+        }
+        match input.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if hashing {
+                    digest.update(&buf[..n]);
+                }
+                let skip = start.saturating_sub(copied).min(n as u64) as usize;
+                if let Err(e) = output.write_all(&buf[skip..n]) {
+                    return Err((
+                        target.clone(),
+                        crate::error::from_io("Datei schreiben", target.path(), e),
+                    ));
+                }
+                copied += n as u64;
+                job.emit(ProgressEvent::BytesCopied {
+                    path: src.clone(),
+                    bytes: copied,
+                    total_bytes: if hashing {
+                        entry_size.saturating_mul(2)
+                    } else {
+                        entry_size
+                    },
+                });
+            }
+            Err(e) => {
+                return Err((
+                    src.clone(),
+                    crate::error::from_io("Datei lesen", src.path(), e),
+                ));
+            }
+        }
+    }
+    let verify = !(sv.is_local() && dv.is_local());
+    // A source that is not a plain local file must deliver exactly the size it reported
+    // (a move deletes the source afterwards); checked before the copy becomes visible.
+    if !sv.is_local() && copied != entry_size {
+        return Err((src.clone(), Error::SizeMismatch(src.path().to_path_buf())));
+    }
+    if let Err(e) = output.commit() {
+        drop(output);
+        if matches!(e, Error::Exists(_)) && retries < 5 {
+            copy_one_attempt(
+                sv,
+                origin,
+                src,
+                dv,
+                dest,
+                resolver,
+                job,
+                report,
+                retries + 1,
+            );
+        } else {
+            return Err((target.clone(), e));
+        }
+        return Ok(false);
+    }
+    if verify && !hashing {
+        match dv.stat(&target) {
+            Ok(written) if written.size == copied => {}
+            Ok(_) => {
+                return Err((
+                    target.clone(),
+                    Error::SizeMismatch(target.path().to_path_buf()),
+                ));
+            }
+            Err(e) => {
+                return Err((target.clone(), e));
+            }
+        }
+    }
+    if hashing {
+        let result = (|| -> Result<()> {
+            let mut reader = dv.open_read(&target)?;
+            let mut actual = Sha256::new();
+            let mut checked = 0;
+            loop {
+                if job.checkpoint() {
+                    return Err(Error::Cancelled);
+                }
+                let n = reader
+                    .read(&mut buf)
+                    .map_err(|e| crate::error::from_io("Prüfsumme lesen", target.path(), e))?;
+                if n == 0 {
+                    break;
+                }
+                actual.update(&buf[..n]);
+                checked += n as u64;
+                job.emit(ProgressEvent::BytesCopied {
+                    path: src.clone(),
+                    bytes: copied.saturating_add(checked),
+                    total_bytes: copied.saturating_mul(2),
+                });
+            }
+            if digest.finalize() != actual.finalize() {
+                return Err(Error::VerifyFailed);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            if matches!(e, Error::Cancelled) {
+                report.cancelled = true;
+            } else {
+                return Err((target.clone(), e));
+            }
+            return Ok(false);
+        }
+    }
+    preserve_metadata(dv, &target, source_mode, source_modified, report);
+
+    Ok(true)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
