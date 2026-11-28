@@ -1011,7 +1011,7 @@ fn copy_dir(
         Origin::Vfs(_) => None,
     };
     if created_dir {
-        if let Err(e) = dv.mkdir(&target) {
+        if let Err(e) = dv.mkdir(target) {
             return Err((target.clone(), e));
         }
     }
@@ -1075,7 +1075,7 @@ fn copy_dir(
         };
         #[cfg(not(target_os = "linux"))]
         let child_origin = Origin::Vfs(std::marker::PhantomData);
-        match (join(src, &child.name), join(&target, &child.name)) {
+        match (join(src, &child.name), join(target, &child.name)) {
             (Ok(sp), Ok(dp)) => match origin_stat(child_origin, sv, &sp) {
                 Ok(SrcMeta { kind: current, .. })
                     if child.kind.is_some_and(|kind| kind != current) =>
@@ -1105,7 +1105,7 @@ fn copy_dir(
     // read-only folder would block them. A merged, already existing destination
     // folder keeps its own time and mode.
     if created_dir {
-        preserve_metadata(dv, &target, source_mode, source_modified, report);
+        preserve_metadata(dv, target, source_mode, source_modified, report);
     }
     Ok(true)
 }
@@ -1143,7 +1143,7 @@ fn copy_symlink(
     if replace {
         return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
     }
-    if let Err(e) = dv.create_symlink(&link, &target) {
+    if let Err(e) = dv.create_symlink(&link, target) {
         return Err((target.clone(), e));
     }
     Ok(true)
@@ -1181,7 +1181,7 @@ fn copy_file(
     // continues; everything else (local, and replacing) is written the plain way.
     let resumed = if !replace && dv.remote_endpoint().is_some() {
         let identity = SourceIdentity::new(src, entry_size, source_modified);
-        match dv.create_write_resumable(&target, identity) {
+        match dv.create_write_resumable(target, identity) {
             Ok(resumable) => Some(resumable),
             Err(Error::Unsupported(_)) => None,
             Err(e) => {
@@ -1193,7 +1193,7 @@ fn copy_file(
     };
     let (mut output, start): (Box<dyn WriteFinish>, u64) = match resumed {
         Some(resumable) => (resumable.writer, resumable.existing_len),
-        None => match dv.create_write(&target, mode) {
+        None => match dv.create_write(target, mode) {
             Ok(v) => (v, 0),
             Err(e) => {
                 return Err((target.clone(), e));
@@ -1286,7 +1286,7 @@ fn copy_file(
         return Ok(false);
     }
     if verify && !hashing {
-        match dv.stat(&target) {
+        match dv.stat(target) {
             Ok(written) if written.size == copied => {}
             Ok(_) => {
                 return Err((
@@ -1301,7 +1301,7 @@ fn copy_file(
     }
     if hashing {
         let result = (|| -> Result<()> {
-            let mut reader = dv.open_read(&target)?;
+            let mut reader = dv.open_read(target)?;
             let mut actual = Sha256::new();
             let mut checked = 0;
             loop {
@@ -1336,7 +1336,7 @@ fn copy_file(
             return Ok(false);
         }
     }
-    preserve_metadata(dv, &target, source_mode, source_modified, report);
+    preserve_metadata(dv, target, source_mode, source_modified, report);
 
     Ok(true)
 }
