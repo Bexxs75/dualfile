@@ -10,6 +10,7 @@
 //!   connection offers an exception. A pin is only replaced by an explicit, separate step
 //!   (`PinStore::remove` through "reset trust" in the profile).
 
+use dualfile_core::poison::MutexExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -146,17 +147,17 @@ impl MemoryPins {
 
 impl PinStore for MemoryPins {
     fn generation(&self, key: &PinKey) -> u64 {
-        *self.1.lock().unwrap().get(key).unwrap_or(&0)
+        *self.1.lock_unpoisoned().get(key).unwrap_or(&0)
     }
     fn get(&self, key: &PinKey) -> Option<Pin> {
-        self.0.lock().unwrap().get(key).cloned()
+        self.0.lock_unpoisoned().get(key).cloned()
     }
     fn set(&self, pin: Pin) {
-        self.0.lock().unwrap().insert(pin.key(), pin);
+        self.0.lock_unpoisoned().insert(pin.key(), pin);
     }
     fn remove(&self, key: &PinKey) -> Option<Pin> {
-        *self.1.lock().unwrap().entry(key.clone()).or_default() += 1;
-        self.0.lock().unwrap().remove(key)
+        *self.1.lock_unpoisoned().entry(key.clone()).or_default() += 1;
+        self.0.lock_unpoisoned().remove(key)
     }
 }
 
@@ -221,7 +222,7 @@ impl AttemptVerifier {
     }
 
     pub(crate) fn finish(&self) {
-        self.initial.lock().unwrap().take();
+        self.initial.lock_unpoisoned().take();
     }
 }
 
@@ -231,14 +232,13 @@ impl CertVerifier for AttemptVerifier {
         key: &PinKey,
         observation: &CertObservation,
     ) -> Result<TrustOutcome, TrustError> {
-        let initial = self.initial.lock().unwrap();
+        let initial = self.initial.lock_unpoisoned();
         if let Some(initial) = initial.as_ref() {
             let generation = self.retained.pins.generation(key);
             let outcome = initial.verify(key, observation)?;
             if outcome == TrustOutcome::TrustedOnce {
                 self.once
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .insert(key.clone(), (observation.clone(), generation));
             }
             return Ok(outcome);
@@ -246,7 +246,7 @@ impl CertVerifier for AttemptVerifier {
         let result = self.retained.verify(key, observation);
         // Persisted conflicts and invalid chains always win over session trust.
         if result.is_ok() || matches!(result, Err(TrustError::NotConfirmed(_))) {
-            if let Some((confirmed, generation)) = self.once.lock().unwrap().get(key) {
+            if let Some((confirmed, generation)) = self.once.lock_unpoisoned().get(key) {
                 if *generation == self.retained.pins.generation(key) {
                     if confirmed.sha256 != observation.sha256
                         || confirmed.key_type != observation.key_type

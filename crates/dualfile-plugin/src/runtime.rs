@@ -1,6 +1,7 @@
 //! Settings shared by all plugin processes of the program: limits, time limits, the cap on
 //! concurrently running plugin processes and the policy for plugins that keep failing.
 
+use dualfile_core::poison::MutexExt;
 use crate::error::{PluginError, PluginResult};
 use crate::host::ResourceLimits;
 use std::path::PathBuf;
@@ -100,7 +101,7 @@ impl PluginRuntime {
             let _ = reply.send(job());
         });
         {
-            let mut spawner = self.spawner.lock().unwrap();
+            let mut spawner = self.spawner.lock_unpoisoned();
             if spawner.is_none() {
                 let (sender, receiver) = channel::<Job>();
                 std::thread::Builder::new()

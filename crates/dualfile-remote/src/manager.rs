@@ -6,6 +6,7 @@
 //! closure of the session so a lost control connection can be replaced); it never appears in
 //! an error, a `Debug` output or a returned value.
 
+use dualfile_core::poison::MutexExt;
 use crate::error::{TResult, TransportError};
 use crate::ftpvfs::{FtpConfig, FtpVfs, Opener};
 use crate::profile::{ConnectParams, FtpProfile, SftpConnectParams, SftpProfile, TlsMode};
@@ -437,7 +438,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
     }
 
     fn reserve(&self) -> Result<(), ConnectError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         if state.sessions.len() + state.pending >= self.cfg.max_connections {
             return Err(ConnectError::TooManyConnections);
         }
@@ -449,7 +450,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
         &self,
         outcome: Result<Opened, ConnectError>,
     ) -> Result<ConnectionInfo, ConnectError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         state.pending -= 1;
         let (info, vfs) = outcome?;
         state.sessions.insert(
@@ -571,7 +572,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
     }
 
     fn next_id(&self) -> String {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         state.counter += 1;
         // the time part keeps an id from a previous run from being reused by accident
         let stamp = std::time::SystemTime::now()
@@ -583,7 +584,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
 
     /// Closes a session: its locations are disconnected at once.
     pub fn disconnect(&self, id: &str) -> bool {
-        let session = self.state.lock().unwrap().sessions.remove(id);
+        let session = self.state.lock_unpoisoned().sessions.remove(id);
         // the router entry goes first: nothing new can reach the back end afterwards
         self.router.unregister(id);
         match session {
@@ -598,8 +599,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
     pub fn disconnect_all(&self) {
         let ids: Vec<String> = self
             .state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .sessions
             .keys()
             .cloned()
@@ -611,8 +611,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
 
     pub fn connections(&self) -> Vec<ConnectionInfo> {
         self.state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .sessions
             .values()
             .map(|s| s.info.clone())
@@ -622,8 +621,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
     pub fn is_live(&self, id: &str) -> bool {
         let vfs = self
             .state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .sessions
             .get(id)
             .map(|s| s.vfs.clone());
@@ -631,7 +629,7 @@ impl<C: Connector, S: SftpConnector> ConnectionManager<C, S> {
     }
 
     pub fn is_connected(&self, id: &str) -> bool {
-        self.state.lock().unwrap().sessions.contains_key(id)
+        self.state.lock_unpoisoned().sessions.contains_key(id)
     }
 
     pub fn router(&self) -> &Arc<VfsRouter> {

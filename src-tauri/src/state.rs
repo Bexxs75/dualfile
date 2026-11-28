@@ -1,6 +1,7 @@
 //! Application state and the logic behind every command. No Tauri types in here: the
 //! commands module only forwards, so everything is testable with a channel as event sink.
 
+use dualfile_core::poison::MutexExt;
 use crate::compare::{CompareStore, SyncStore};
 use crate::conflict::{BridgeResolver, ConflictBridge, JobIdCell};
 use crate::connections::{ConnectionState, RemoteParts};
@@ -1496,7 +1497,7 @@ impl AppState {
             // Keep the copy (the opened program may still have it open), bounded by a total budget:
             // the oldest copies are dropped (their files removed) once the budget is exceeded.
             {
-                let mut kept = self.open_temp.lock().unwrap();
+                let mut kept = self.open_temp.lock_unpoisoned();
                 kept.push((dir, bytes));
                 let mut total: u64 = kept.iter().map(|(_, b)| *b).sum();
                 while total > OPEN_TEMP_BUDGET && kept.len() > 1 {
@@ -1680,7 +1681,7 @@ impl AppState {
             let _ = self.jobs.wait(id);
         }
         // Remove the temp copies of remotely opened files (dropping each TempDir deletes it).
-        self.open_temp.lock().unwrap().clear();
+        self.open_temp.lock_unpoisoned().clear();
         self.close_connections();
         self.close_plugins();
     }

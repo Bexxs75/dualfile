@@ -1,3 +1,4 @@
+use dualfile_core::poison::MutexExt;
 use super::*;
 use crate::space::*;
 use dualfile_core::{dupes, usage};
@@ -29,7 +30,7 @@ impl AppState {
                             job,
                             &mut |p| {
                                 job.scan_progress(p.entries_seen, p.bytes);
-                                slot.lock().unwrap().progress = ScanProgress {
+                                slot.lock_unpoisoned().progress = ScanProgress {
                                     stage: "size".into(),
                                     entries: p.entries_seen,
                                     bytes: p.bytes,
@@ -37,7 +38,7 @@ impl AppState {
                                 };
                             },
                         );
-                        let mut slot = slot.lock().unwrap();
+                        let mut slot = slot.lock_unpoisoned();
                         slot.seconds = slot.started.elapsed().as_secs_f64();
                         let mut report = OpReport::default();
                         match result {
@@ -63,7 +64,7 @@ impl AppState {
         let path = node_path
             .map(|p| crate::validate::scan_path(p, &self.home))
             .transpose()?;
-        usage_page(&self.usage.get(id)?.lock().unwrap(), path.as_deref())
+        usage_page(&self.usage.get(id)?.lock_unpoisoned(), path.as_deref())
     }
     pub fn usage_close(&self, id: u64) -> Result<(), UiError> {
         self.usage.close(id)?;
@@ -99,7 +100,7 @@ impl AppState {
                             job,
                             &mut |p| {
                                 job.scan_progress(p.done, p.bytes_read);
-                                slot.lock().unwrap().progress = ScanProgress {
+                                slot.lock_unpoisoned().progress = ScanProgress {
                                     stage: match p.stage {
                                         dupes::DupeStage::Size => "size",
                                         dupes::DupeStage::PartialHash => "partialHash",
@@ -112,7 +113,7 @@ impl AppState {
                                 };
                             },
                         );
-                        let mut slot = slot.lock().unwrap();
+                        let mut slot = slot.lock_unpoisoned();
                         slot.seconds = slot.started.elapsed().as_secs_f64();
                         let mut report = OpReport::default();
                         match result {
@@ -140,7 +141,7 @@ impl AppState {
         offset: usize,
         limit: usize,
     ) -> Result<DupesPageDto, UiError> {
-        dupes_page(&self.dupes.get(id)?.lock().unwrap(), offset, limit)
+        dupes_page(&self.dupes.get(id)?.lock_unpoisoned(), offset, limit)
     }
     pub fn dupes_close(&self, id: u64) -> Result<(), UiError> {
         self.dupes.close(id)?;
@@ -155,7 +156,7 @@ impl AppState {
     ) -> Result<Vec<KeepSuggestionDto>, UiError> {
         let folder = crate::validate::scan_path(folder, &self.home)?;
         let slot = self.dupes.get(id)?;
-        let slot = slot.lock().unwrap();
+        let slot = slot.lock_unpoisoned();
         Ok(suggestions(
             slot.result.as_ref().ok_or_else(gone)?,
             rule,
@@ -168,7 +169,7 @@ impl AppState {
         choices: Vec<KeepChoice>,
     ) -> Result<TrashResultDto, UiError> {
         let slot = self.dupes.get(id)?;
-        let mut held = slot.lock().unwrap();
+        let mut held = slot.lock_unpoisoned();
         if held.result.as_ref().ok_or_else(gone)?.cancelled {
             return Err(crate::space::invalid());
         }
@@ -215,7 +216,7 @@ impl AppState {
                         });
                     recorder.record(recorder.journal.record_trash(&report.done));
                     // Consume the snapshot after use. UI rescans after the job completes.
-                    slot.lock().unwrap().result = None;
+                    slot.lock_unpoisoned().result = None;
                     report.cancelled |= job.is_cancelled();
                     report
                 })

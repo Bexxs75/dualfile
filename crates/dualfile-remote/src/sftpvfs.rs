@@ -19,6 +19,7 @@
 //!   it replacing is refused (`Unsupported`), the original is never deleted first;
 //! - names from listings are checked (`names`); marked entries are shown but never usable.
 
+use dualfile_core::poison::MutexExt;
 use crate::error::{SftpStatus, TResult, TransportError};
 use crate::ftpvfs::{entry_from, join_wire, wire, Opener};
 use crate::listing::ListedEntry;
@@ -188,7 +189,7 @@ impl<T: SftpTransport> Shared<T> {
         mut op: impl FnMut(&mut T, &SftpFeatures) -> TResult<R>,
     ) -> std::result::Result<(R, u64), ControlError> {
         self.check_open().map_err(ControlError::Core)?;
-        let mut control = self.control.lock().unwrap();
+        let mut control = self.control.lock_unpoisoned();
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -508,14 +509,14 @@ impl<T: SftpTransport> SftpVfs<T> {
     /// Closes the connection: later calls give `Error::Disconnected`.
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        if let Some(mut transport) = self.shared.control.lock().unwrap().transport.take() {
+        if let Some(mut transport) = self.shared.control.lock_unpoisoned().transport.take() {
             transport.quit();
         }
     }
 
     /// Whether the last transport operation left a usable control connection.
     pub fn is_live(&self) -> bool {
-        !self.is_closed() && self.shared.control.lock().unwrap().transport.is_some()
+        !self.is_closed() && self.shared.control.lock_unpoisoned().transport.is_some()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -524,7 +525,7 @@ impl<T: SftpTransport> SftpVfs<T> {
 
     /// Number of connections made so far (for the reconnect budget).
     pub fn connects(&self) -> u32 {
-        self.shared.control.lock().unwrap().connects
+        self.shared.control.lock_unpoisoned().connects
     }
 
     /// The server's start folder (`realpath(".")`), for profiles without a start folder.

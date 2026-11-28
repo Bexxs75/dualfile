@@ -13,6 +13,7 @@
 //!   appear under their name only after the server confirmed the whole file;
 //! - names from listings are checked (`names`); marked entries are shown but never usable.
 
+use dualfile_core::poison::MutexExt;
 use crate::error::{TResult, TransportError};
 use crate::listing::{parse_list_unix, parse_mlsd, ListedEntry};
 use crate::names::{display_name, problems};
@@ -121,7 +122,7 @@ impl<T: FtpTransport> Shared<T> {
     }
 
     fn invalidate(&self) {
-        self.cache.lock().unwrap().clear();
+        self.cache.lock_unpoisoned().clear();
     }
 
     /// Runs `op` on the control connection. A lost connection is replaced within the
@@ -134,7 +135,7 @@ impl<T: FtpTransport> Shared<T> {
         mut op: impl FnMut(&mut T, &Features) -> TResult<R>,
     ) -> std::result::Result<R, ControlError> {
         self.check_open().map_err(ControlError::Core)?;
-        let mut control = self.control.lock().unwrap();
+        let mut control = self.control.lock_unpoisoned();
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -216,7 +217,7 @@ impl<T: FtpTransport> Shared<T> {
         self.check_open()?;
         let slot = self.take_transfer_slot()?;
         loop {
-            let pooled = self.idle.lock().unwrap().pop();
+            let pooled = self.idle.lock_unpoisoned().pop();
             match pooled {
                 Some(mut transport) => {
                     if transport.noop().is_ok() {
@@ -237,7 +238,7 @@ impl<T: FtpTransport> Shared<T> {
             return;
         }
         if transport.noop().is_ok() {
-            let mut idle = self.idle.lock().unwrap();
+            let mut idle = self.idle.lock_unpoisoned();
             if idle.len() < self.cfg.max_idle {
                 idle.push(transport);
             }
@@ -466,10 +467,10 @@ impl<T: FtpTransport> FtpVfs<T> {
     /// Closes the connection: later calls give `Error::Disconnected`; connections are dropped.
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
-        if let Some(mut transport) = self.shared.control.lock().unwrap().transport.take() {
+        if let Some(mut transport) = self.shared.control.lock_unpoisoned().transport.take() {
             transport.quit();
         }
-        for mut transport in self.shared.idle.lock().unwrap().drain(..) {
+        for mut transport in self.shared.idle.lock_unpoisoned().drain(..) {
             transport.quit();
         }
         self.shared.invalidate();
@@ -477,7 +478,7 @@ impl<T: FtpTransport> FtpVfs<T> {
 
     /// Whether the last transport operation left a usable control connection.
     pub fn is_live(&self) -> bool {
-        !self.is_closed() && self.shared.control.lock().unwrap().transport.is_some()
+        !self.is_closed() && self.shared.control.lock_unpoisoned().transport.is_some()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -486,7 +487,7 @@ impl<T: FtpTransport> FtpVfs<T> {
 
     /// Number of control connections made so far (for the reconnect budget).
     pub fn connects(&self) -> u32 {
-        self.shared.control.lock().unwrap().connects
+        self.shared.control.lock_unpoisoned().connects
     }
 
     fn own(&self, path: &VPath) -> Result<()> {
@@ -502,7 +503,7 @@ impl<T: FtpTransport> FtpVfs<T> {
         let key = wire(dir)?;
         let ttl = self.shared.cfg.cache_ttl;
         if !fresh && !ttl.is_zero() {
-            if let Some(cached) = self.shared.cache.lock().unwrap().get(&key) {
+            if let Some(cached) = self.shared.cache.lock_unpoisoned().get(&key) {
                 if cached.at.elapsed() < ttl {
                     return Ok(cached.entries.clone());
                 }
@@ -521,7 +522,7 @@ impl<T: FtpTransport> FtpVfs<T> {
                 .collect(),
         );
         // the raw names are needed for lookups; keep marked names out of the cache lookup
-        self.shared.cache.lock().unwrap().insert(
+        self.shared.cache.lock_unpoisoned().insert(
             key,
             Cached {
                 at: Instant::now(),
@@ -563,7 +564,7 @@ impl<T: FtpTransport> FtpVfs<T> {
             let key = wire(&parent)?;
             let ttl = self.shared.cfg.cache_ttl;
             if !ttl.is_zero() {
-                if let Some(cached) = self.shared.cache.lock().unwrap().get(&key) {
+                if let Some(cached) = self.shared.cache.lock_unpoisoned().get(&key) {
                     if cached.at.elapsed() < ttl {
                         return Ok(cached.entries.iter().find(|e| e.name == name).cloned());
                     }

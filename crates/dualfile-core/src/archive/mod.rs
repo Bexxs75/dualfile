@@ -19,6 +19,7 @@ pub(crate) use budget::{corrupt, map_io, BudgetSlot, ReadCtx, MSG_CORRUPT};
 pub use budget::{Budget, RarConfig};
 pub use external::{ExternalEntry, ExternalPacker, PackerBinding};
 pub use index::ArchiveLimits;
+use crate::poison::MutexExt;
 use index::{Flag, IndexBuilder, Loc, Node};
 pub use pack::{can_write as can_pack, pack};
 
@@ -351,8 +352,8 @@ impl ArchiveVfs {
     /// Replaces the cost budget of the current job (a copy or a search); the default is
     /// `limits.job_bytes` without a time limit. Open read cursors are dropped.
     pub fn set_job_budget(&self, budget: Budget) {
-        *self.job.lock().unwrap() = budget;
-        *self.cursor.lock().unwrap() = None;
+        *self.job.lock_unpoisoned() = budget;
+        *self.cursor.lock_unpoisoned() = None;
     }
     /// Starts a fresh cost budget with the default job limits.
     pub fn reset_job_budget(&self) {
@@ -360,7 +361,7 @@ impl ArchiveVfs {
     }
     /// Actually decompressed bytes and elapsed time of the current job.
     pub fn cost(&self) -> (u64, Duration) {
-        let job = self.job.lock().unwrap().clone();
+        let job = self.job.lock_unpoisoned().clone();
         (job.used_bytes(), job.elapsed())
     }
 
@@ -448,7 +449,7 @@ impl ArchiveVfs {
 
     fn open_stream(&self, index: usize, slot: &BudgetSlot) -> Result<Box<dyn Read + Send>> {
         let ctx = ReadCtx {
-            job: self.job.lock().unwrap().clone(),
+            job: self.job.lock_unpoisoned().clone(),
             op: slot.clone(),
             limits: self.limits.clone(),
         };
@@ -504,7 +505,7 @@ impl Vfs for ArchiveVfs {
         let path = p.path();
         let op = Budget::read_op(self.limits.read_bytes, self.limits.read_time);
         let reusable = {
-            let mut guard = self.cursor.lock().unwrap();
+            let mut guard = self.cursor.lock_unpoisoned();
             match guard.take() {
                 Some(cursor) if cursor.entry == index && cursor.pos <= offset => Some(cursor),
                 _ => None,
@@ -550,7 +551,7 @@ impl Vfs for ArchiveVfs {
             out.extend_from_slice(&buffer[..n]);
             cursor.pos += n as u64;
         }
-        *self.cursor.lock().unwrap() = Some(cursor);
+        *self.cursor.lock_unpoisoned() = Some(cursor);
         Ok(out)
     }
 

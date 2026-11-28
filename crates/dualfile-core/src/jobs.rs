@@ -6,6 +6,7 @@
 //! Ereignisse je Auftrag: `Queued`, `Started`, `Progress*`, `Finished`; ein
 //! vor dem Start abgebrochener Auftrag erzeugt kein `Started`.
 
+use crate::poison::{CondvarExt, MutexExt};
 use crate::error::Error;
 use crate::ops::{JobControl, JobHandle, OpReport, ProgressEvent, ProgressSink};
 use crate::vfs::VPath;
@@ -164,12 +165,12 @@ impl JobManager {
             }),
             changed: Condvar::new(),
         });
-        self.state.jobs.lock().unwrap().insert(id, inner.clone());
+        self.state.jobs.lock_unpoisoned().insert(id, inner.clone());
         // `Queued` muss vor jedem möglichen `Started` ausgeliefert sein.
         self.state.sink.event(JobEvent::Queued(id));
         {
-            let mut sched = self.state.sched.lock().unwrap();
-            if !terminal(inner.slot.lock().unwrap().status.state) {
+            let mut sched = self.state.sched.lock_unpoisoned();
+            if !terminal(inner.slot.lock_unpoisoned().status.state) {
                 sched.queue.push_back((id, inner));
             }
             positions(&sched);
@@ -180,8 +181,8 @@ impl JobManager {
     }
 
     pub fn status(&self, id: JobId) -> Option<JobStatus> {
-        let inner = self.state.jobs.lock().unwrap().get(&id).cloned()?;
-        let status = inner.slot.lock().unwrap().status.clone();
+        let inner = self.state.jobs.lock_unpoisoned().get(&id).cloned()?;
+        let status = inner.slot.lock_unpoisoned().status.clone();
         Some(status)
     }
 
@@ -190,14 +191,13 @@ impl JobManager {
         let jobs: Vec<_> = self
             .state
             .jobs
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .iter()
             .map(|(id, j)| (*id, j.clone()))
             .collect();
         let mut out: Vec<_> = jobs
             .into_iter()
-            .map(|(id, j)| (id, j.slot.lock().unwrap().status.clone()))
+            .map(|(id, j)| (id, j.slot.lock_unpoisoned().status.clone()))
             .collect();
         out.sort_by_key(|(id, _)| *id);
         out
@@ -206,7 +206,7 @@ impl JobManager {
     /// Bricht ab. Wartende Aufträge werden ohne Start `Cancelled`, laufende
     /// bekommen das Abbruch-Token. `false`: unbekannte Nummer.
     pub fn cancel(&self, id: JobId) -> bool {
-        let Some(inner) = self.state.jobs.lock().unwrap().get(&id).cloned() else {
+        let Some(inner) = self.state.jobs.lock_unpoisoned().get(&id).cloned() else {
             return false;
         };
         cancel_inner(&self.state, id, &inner);
@@ -220,7 +220,7 @@ impl JobManager {
         self.set_pause(id, false)
     }
     fn set_pause(&self, id: JobId, paused: bool) -> bool {
-        let Some(inner) = self.state.jobs.lock().unwrap().get(&id).cloned() else {
+        let Some(inner) = self.state.jobs.lock_unpoisoned().get(&id).cloned() else {
             return false;
         };
         change_pause(&self.state, id, &inner, paused);
@@ -229,10 +229,10 @@ impl JobManager {
 
     /// Blockiert, bis der Auftrag beendet und `Finished` ausgeliefert ist.
     pub fn wait(&self, id: JobId) -> Option<JobStatus> {
-        let inner = self.state.jobs.lock().unwrap().get(&id).cloned()?;
-        let mut slot = inner.slot.lock().unwrap();
+        let inner = self.state.jobs.lock_unpoisoned().get(&id).cloned()?;
+        let mut slot = inner.slot.lock_unpoisoned();
         while !slot.finished {
-            slot = inner.changed.wait(slot).unwrap();
+            slot = inner.changed.wait_unpoisoned(slot);
         }
         Some(slot.status.clone())
     }
@@ -247,14 +247,14 @@ fn terminal(state: JobState) -> bool {
 
 fn positions(sched: &Sched) {
     for (index, (_, inner)) in sched.queue.iter().enumerate() {
-        inner.slot.lock().unwrap().status.queue_position = Some(index + 1);
+        inner.slot.lock_unpoisoned().status.queue_position = Some(index + 1);
     }
 }
 
 fn cancel_inner(state: &Arc<State>, id: JobId, inner: &Arc<Inner>) {
     let cancelled_queued = {
-        let mut sched = state.sched.lock().unwrap();
-        let mut slot = inner.slot.lock().unwrap();
+        let mut sched = state.sched.lock_unpoisoned();
+        let mut slot = inner.slot.lock_unpoisoned();
         if terminal(slot.status.state) {
             return;
         }
@@ -283,8 +283,8 @@ fn cancel_inner(state: &Arc<State>, id: JobId, inner: &Arc<Inner>) {
 
 fn change_pause(state: &Arc<State>, id: JobId, inner: &Arc<Inner>, paused: bool) {
     let snapshot = {
-        let mut sched = state.sched.lock().unwrap();
-        let mut slot = inner.slot.lock().unwrap();
+        let mut sched = state.sched.lock_unpoisoned();
+        let mut slot = inner.slot.lock_unpoisoned();
         if terminal(slot.status.state) || slot.paused == paused {
             return;
         }
@@ -307,7 +307,7 @@ fn change_pause(state: &Arc<State>, id: JobId, inner: &Arc<Inner>, paused: bool)
         slot.status.eta_seconds = None;
         drop(slot);
         positions(&sched);
-        inner.slot.lock().unwrap().status.clone()
+        inner.slot.lock_unpoisoned().status.clone()
     };
     state.sink.event(JobEvent::Progress(id, snapshot));
     schedule(state);
@@ -339,7 +339,7 @@ impl JobControl for ManagedControl {
         }
     }
     fn is_paused(&self) -> bool {
-        self.inner.slot.lock().unwrap().paused
+        self.inner.slot.lock_unpoisoned().paused
     }
     fn checkpoint(&self) -> bool {
         let Some(state) = self.state.upgrade() else {
@@ -347,8 +347,8 @@ impl JobControl for ManagedControl {
         };
         loop {
             let snapshot = {
-                let mut sched = state.sched.lock().unwrap();
-                let mut slot = self.inner.slot.lock().unwrap();
+                let mut sched = state.sched.lock_unpoisoned();
+                let mut slot = self.inner.slot.lock_unpoisoned();
                 if slot.paused && slot.active && !self.is_cancelled() {
                     slot.active = false;
                     slot.status.state = JobState::Paused;
@@ -363,9 +363,9 @@ impl JobControl for ManagedControl {
                 state.sink.event(JobEvent::Progress(self.id, snapshot));
                 schedule(&state);
             }
-            let mut slot = self.inner.slot.lock().unwrap();
+            let mut slot = self.inner.slot.lock_unpoisoned();
             while !slot.active && !self.is_cancelled() && !terminal(slot.status.state) {
-                slot = self.inner.changed.wait(slot).unwrap();
+                slot = self.inner.changed.wait_unpoisoned(slot);
             }
             if self.is_cancelled() || terminal(slot.status.state) {
                 return self.is_cancelled();
@@ -379,7 +379,7 @@ impl JobControl for ManagedControl {
 }
 
 fn mark_finished(inner: &Inner) {
-    inner.slot.lock().unwrap().finished = true;
+    inner.slot.lock_unpoisoned().finished = true;
     inner.changed.notify_all();
 }
 
@@ -390,8 +390,7 @@ impl Drop for JobManager {
         let all: Vec<_> = self
             .state
             .jobs
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .iter()
             .map(|(id, j)| (*id, j.clone()))
             .collect();
@@ -399,7 +398,7 @@ impl Drop for JobManager {
             cancel_inner(&self.state, id, &inner);
         }
         loop {
-            let next = self.state.threads.lock().unwrap().pop();
+            let next = self.state.threads.lock_unpoisoned().pop();
             match next {
                 Some(t) => {
                     let _ = t.join();
@@ -424,7 +423,7 @@ struct Bridge {
 impl ProgressSink for Bridge {
     fn event(&self, e: ProgressEvent) {
         let snapshot = {
-            let mut slot = self.inner.slot.lock().unwrap();
+            let mut slot = self.inner.slot.lock_unpoisoned();
             let s = &mut slot.status;
             match e {
                 ProgressEvent::ScanProgress { entries, bytes } => {
@@ -438,7 +437,7 @@ impl ProgressSink for Bridge {
                     bytes,
                     total_bytes,
                 } => {
-                    let mut cur = self.current.lock().unwrap();
+                    let mut cur = self.current.lock_unpoisoned();
                     match cur.as_mut() {
                         Some((p, last)) if *p == path && bytes >= *last => {
                             s.bytes_done += bytes - *last;
@@ -455,8 +454,7 @@ impl ProgressSink for Bridge {
                     s.bytes_per_second = s.bytes_done as f64 / elapsed.max(0.001);
                     s.eta_seconds =
                         self.rate
-                            .lock()
-                            .unwrap()
+                            .lock_unpoisoned()
                             .update(elapsed, s.bytes_done, s.bytes_total);
                 }
                 ProgressEvent::ItemDone(_) => s.files_done += 1,
@@ -500,14 +498,14 @@ impl Rate {
 fn schedule(state: &Arc<State>) {
     loop {
         let picked = {
-            let mut sched = state.sched.lock().unwrap();
+            let mut sched = state.sched.lock_unpoisoned();
             if sched.active >= state.limit {
                 return;
             }
             // The first queued job in a lane owns its ordering, even when paused.
             let mut seen = std::collections::HashSet::new();
             let index = sched.queue.iter().position(|(id, inner)| {
-                let slot = inner.slot.lock().unwrap();
+                let slot = inner.slot.lock_unpoisoned();
                 if let Some(lane) = &slot.status.lane {
                     if sched.lanes.get(lane).is_some_and(|owner| owner != id) {
                         return false;
@@ -524,7 +522,7 @@ fn schedule(state: &Arc<State>) {
                 return;
             };
             let (id, inner) = sched.queue.remove(index).unwrap();
-            let mut slot = inner.slot.lock().unwrap();
+            let mut slot = inner.slot.lock_unpoisoned();
             sched.active += 1;
             if let Some(lane) = &slot.status.lane {
                 sched.lanes.insert(lane.clone(), id);
@@ -567,7 +565,7 @@ fn schedule(state: &Arc<State>) {
         let (id, inner, handle, work) = picked;
         let s = state.clone();
         let t = std::thread::spawn(move || run_job(s, id, inner, handle, work));
-        state.threads.lock().unwrap().push(t);
+        state.threads.lock_unpoisoned().push(t);
     }
 }
 
@@ -605,8 +603,8 @@ fn run_job(state: Arc<State>, id: JobId, inner: Arc<Inner>, handle: JobHandle, w
         JobState::Done
     };
     {
-        let mut sched = state.sched.lock().unwrap();
-        let mut slot = inner.slot.lock().unwrap();
+        let mut sched = state.sched.lock_unpoisoned();
+        let mut slot = inner.slot.lock_unpoisoned();
         slot.status.state = final_state;
         slot.status.eta_seconds = None;
         slot.status.queue_position = None;

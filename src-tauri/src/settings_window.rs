@@ -1,4 +1,5 @@
 //! Least-privilege settings relay. Cache, session, sink and delivery share one lock.
+use dualfile_core::poison::MutexExt;
 use crate::connection_editor::{
     append_appearance, only_label, open_child, sanitize_title, Appearance,
 };
@@ -194,7 +195,7 @@ impl SettingsRelay {
     }
     #[cfg(test)]
     fn detach(&self) {
-        self.state.lock().unwrap().take_destroyed();
+        self.state.lock_unpoisoned().take_destroyed();
     }
 }
 

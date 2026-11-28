@@ -2,6 +2,7 @@
 //! verified package that must match what the user confirmed), keeps one session, serializes
 //! the requests, and switches the plugin off when it keeps failing.
 
+use dualfile_core::poison::MutexExt;
 use crate::error::{PluginError, PluginResult};
 use crate::host::Session;
 use crate::manifest::{Kind, Manifest};
@@ -104,7 +105,7 @@ impl PluginClient {
     }
 
     pub fn health(&self) -> Health {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         let running = state.session.as_mut().is_some_and(Session::is_alive);
         Health {
             failures: state.failures,
@@ -115,7 +116,7 @@ impl PluginClient {
 
     /// Sets the function that is told when the plugin switches itself off (see `DisabledHook`).
     pub fn set_disabled_hook(&self, hook: DisabledHook) {
-        self.state.lock().unwrap().on_disabled = Some(hook);
+        self.state.lock_unpoisoned().on_disabled = Some(hook);
     }
 
     /// Starts the process now (verified package, sandbox, first exchange) if it is not running;
@@ -127,7 +128,7 @@ impl PluginClient {
 
     /// Re-enables a plugin that was switched off (the user's decision).
     pub fn reset_health(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         state.failures = 0;
         state.last_failure = None;
         state.disabled = false;
@@ -135,7 +136,7 @@ impl PluginClient {
 
     /// Ends the process (if any); the next request starts a new one.
     pub fn shutdown(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         state.generation += 1;
         if let Some(session) = state.session.take() {
             session.close();
@@ -145,12 +146,12 @@ impl PluginClient {
     /// Number of the current session; changes whenever the process was replaced (open write
     /// handles of an older session are gone).
     pub fn generation(&self) -> u64 {
-        self.state.lock().unwrap().generation
+        self.state.lock_unpoisoned().generation
     }
 
     /// The cleaned standard-error text of the running process, for a diagnosis view.
     pub fn diagnostic(&self) -> String {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock_unpoisoned();
         state
             .session
             .as_ref()
@@ -201,7 +202,7 @@ impl PluginClient {
                 ));
             }
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_unpoisoned();
         if state.disabled {
             return Err(PluginError::Disabled);
         }
@@ -296,8 +297,7 @@ impl PluginClient {
     #[doc(hidden)]
     pub fn pid(&self) -> Option<u32> {
         self.state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .session
             .as_ref()
             .map(Session::pid)
@@ -306,8 +306,7 @@ impl PluginClient {
     #[doc(hidden)]
     pub fn is_sandboxed(&self) -> Option<bool> {
         self.state
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .session
             .as_ref()
             .map(Session::is_sandboxed)
@@ -318,13 +317,13 @@ impl PluginClient {
     /// What the plugin's file system can do; the plugin's claim is cut down by the manifest
     /// (`write` only if the manifest allows it).
     pub fn fs_capabilities(&self) -> PluginResult<FsCapabilities> {
-        if let Some(caps) = self.state.lock().unwrap().caps {
+        if let Some(caps) = self.state.lock_unpoisoned().caps {
             return Ok(caps);
         }
         let result = self.call(Kind::Filesystem, "fs.capabilities", json!({}))?;
         let mut caps = protocol::parse_capabilities(&result)?;
         caps.write &= self.manifest.write;
-        self.state.lock().unwrap().caps = Some(caps);
+        self.state.lock_unpoisoned().caps = Some(caps);
         Ok(caps)
     }
 

@@ -15,6 +15,7 @@
 //! on an unknown or removed connection gives `Error::Disconnected` and never falls back to
 //! another back end.
 
+use crate::poison::{MutexExt, RwLockExt};
 use crate::archive::{ArchiveLimits, ArchiveVfs, Budget, PackerBinding, Source};
 use crate::error::{from_io, Error, Result};
 use crate::vfs::{is_valid_connection_id, EntryKind, LocalVfs, Scheme, VPath, Vfs};
@@ -84,7 +85,7 @@ impl VfsRouter {
                 ))
             }
         }
-        let mut remote = self.remote.write().unwrap();
+        let mut remote = self.remote.write_unpoisoned();
         if remote.contains_key(id) {
             return Err(Error::InvalidInput(
                 "Die Verbindungskennung ist schon vergeben",
@@ -108,7 +109,7 @@ impl VfsRouter {
                 ))
             }
         }
-        let mut plugins = self.plugins.write().unwrap();
+        let mut plugins = self.plugins.write_unpoisoned();
         if plugins.contains_key(id) {
             return Err(Error::InvalidInput("Das Plugin ist schon angemeldet"));
         }
@@ -120,7 +121,7 @@ impl VfsRouter {
     /// packer already serves is refused (the first registration stays), and so is a second
     /// registration of the same plugin. Cached archives are dropped (their format may change).
     pub fn register_packer(&self, binding: PackerBinding) -> Result<()> {
-        let mut packers = self.packers.write().unwrap();
+        let mut packers = self.packers.write_unpoisoned();
         if packers.iter().any(|other| other.id == binding.id) {
             return Err(Error::InvalidInput("Das Plugin ist schon angemeldet"));
         }
@@ -142,28 +143,28 @@ impl VfsRouter {
 
     /// Removes the packer of plugin `id`; archives of its formats can no longer be opened.
     pub fn unregister_packer(&self, id: &str) {
-        self.packers.write().unwrap().retain(|other| other.id != id);
+        self.packers.write_unpoisoned().retain(|other| other.id != id);
         self.clear_cache();
     }
 
     fn clear_cache(&self) {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock_unpoisoned();
         cache.entries.clear();
         cache.order.clear();
     }
 
     /// Removes a plugin; later accesses to its locations give `Error::Disconnected`.
     pub fn unregister_plugin(&self, id: &str) -> Option<Arc<dyn Vfs>> {
-        self.plugins.write().unwrap().remove(id)
+        self.plugins.write_unpoisoned().remove(id)
     }
 
     pub fn has_plugin(&self, id: &str) -> bool {
-        self.plugins.read().unwrap().contains_key(id)
+        self.plugins.read_unpoisoned().contains_key(id)
     }
 
     /// Ids of all registered plugins, sorted.
     pub fn plugin_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.plugins.read().unwrap().keys().cloned().collect();
+        let mut ids: Vec<String> = self.plugins.read_unpoisoned().keys().cloned().collect();
         ids.sort();
         ids
     }
@@ -171,16 +172,16 @@ impl VfsRouter {
     /// Removes a connection; later accesses to its locations give `Error::Disconnected`.
     /// Returns the removed back end.
     pub fn unregister(&self, id: &str) -> Option<Arc<dyn Vfs>> {
-        self.remote.write().unwrap().remove(id)
+        self.remote.write_unpoisoned().remove(id)
     }
 
     pub fn has_remote(&self, id: &str) -> bool {
-        self.remote.read().unwrap().contains_key(id)
+        self.remote.read_unpoisoned().contains_key(id)
     }
 
     /// Ids of all registered connections, sorted.
     pub fn remote_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.remote.read().unwrap().keys().cloned().collect();
+        let mut ids: Vec<String> = self.remote.read_unpoisoned().keys().cloned().collect();
         ids.sort();
         ids
     }
@@ -199,8 +200,7 @@ impl VfsRouter {
                 let id = path.conn_id().ok_or(Error::Disconnected)?;
                 let vfs = self
                     .plugins
-                    .read()
-                    .unwrap()
+                    .read_unpoisoned()
                     .get(id)
                     .cloned()
                     .ok_or(Error::Disconnected)?;
@@ -213,8 +213,7 @@ impl VfsRouter {
                 let id = path.conn_id().ok_or(Error::Disconnected)?;
                 let vfs = self
                     .remote
-                    .read()
-                    .unwrap()
+                    .read_unpoisoned()
                     .get(id)
                     .cloned()
                     .ok_or(Error::Disconnected)?;
@@ -231,7 +230,7 @@ impl VfsRouter {
 
     /// Drops the cached archive at `file` (and everything nested in it).
     pub fn forget(&self, file: &VPath) {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock_unpoisoned();
         let doomed: Vec<VPath> = cache
             .entries
             .keys()
@@ -279,7 +278,7 @@ impl VfsRouter {
         budget: &Budget,
     ) -> Result<(Arc<ArchiveVfs>, Signature)> {
         let signature = self.signature(file, budget)?;
-        if let Some(cached) = self.cache.lock().unwrap().entries.get(file) {
+        if let Some(cached) = self.cache.lock_unpoisoned().entries.get(file) {
             if cached.signature == signature {
                 return Ok((cached.vfs.clone(), signature));
             }
@@ -291,7 +290,7 @@ impl VfsRouter {
                 Source::Memory(Arc::new(self.read_nested(&parent, file, budget)?))
             }
         };
-        let packers = self.packers.read().unwrap().clone();
+        let packers = self.packers.read_unpoisoned().clone();
         let vfs = Arc::new(ArchiveVfs::open_with(
             file.clone(),
             source,
@@ -299,7 +298,7 @@ impl VfsRouter {
             budget.clone(),
             &packers,
         )?);
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock_unpoisoned();
         if cache.entries.remove(file).is_some() {
             cache.order.retain(|other| other != file);
         }

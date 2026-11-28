@@ -1,4 +1,5 @@
 //! Bounded scan sessions. Closing a running session cannot resurrect its result.
+use dualfile_core::poison::MutexExt;
 use crate::convert::UiError;
 use dualfile_core::{
     dupes::{suggest_keep, DupeResult, KeepRule},
@@ -62,7 +63,7 @@ impl<T> ScanStore<T> {
         &self,
         submit: impl FnOnce(Arc<Mutex<Slot<T>>>) -> Result<u64, UiError>,
     ) -> Result<u64, UiError> {
-        let mut slots = self.slots.lock().unwrap();
+        let mut slots = self.slots.lock_unpoisoned();
         if slots.len() >= 2 {
             return Err(UiError::new(
                 "invalidInput",
@@ -76,18 +77,16 @@ impl<T> ScanStore<T> {
     }
     pub fn get(&self, id: u64) -> Result<Arc<Mutex<Slot<T>>>, UiError> {
         self.slots
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .get(&id)
             .cloned()
             .ok_or_else(gone)
     }
     pub fn close(&self, id: u64) -> Result<(), UiError> {
         self.slots
-            .lock()
-            .unwrap()
+            .lock_unpoisoned()
             .remove(&id)
-            .map(|slot| slot.lock().unwrap().thumbnail_cancel.cancel())
+            .map(|slot| slot.lock_unpoisoned().thumbnail_cancel.cancel())
             .ok_or_else(gone)
     }
 }

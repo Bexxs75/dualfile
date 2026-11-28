@@ -3,6 +3,7 @@
 //! parsing (`--`), an empty temporary working folder, a cleaned environment and no stdin.
 //! A helper that shows no progress for `RarConfig::timeout` is killed.
 
+use crate::poison::MutexExt;
 use super::budget::{limit, map_io, Counted, ReadCtx, Stats, MSG_ENCRYPTED};
 use super::index::{ArchiveLimits, IndexBuilder, Loc, RawEntry, RawKind};
 use super::zipfmt::{days_from_civil, unix_time};
@@ -119,7 +120,7 @@ impl Drop for WorkDir {
 }
 
 fn kill_tree(child: &Mutex<Child>) {
-    let mut child = child.lock().unwrap();
+    let mut child = child.lock_unpoisoned();
     #[cfg(unix)]
     if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
         // The helper runs in its own process group: also stops anything it started.
@@ -183,8 +184,7 @@ impl Process {
                     return;
                 }
                 let silent = waiting
-                    .lock()
-                    .unwrap()
+                    .lock_unpoisoned()
                     .is_some_and(|t| t.elapsed() >= timeout);
                 if silent {
                     timed_out.store(true, Ordering::Relaxed);
@@ -216,7 +216,7 @@ impl Process {
         // The output is closed; the program should end now. Do not wait longer than the timeout.
         let deadline = Instant::now() + self.timeout;
         let status = loop {
-            if let Some(status) = self.child.lock().unwrap().try_wait()? {
+            if let Some(status) = self.child.lock_unpoisoned().try_wait()? {
                 break status;
             }
             if Instant::now() >= deadline {
@@ -235,9 +235,9 @@ impl Process {
 
 impl Read for Process {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        *self.waiting_since.lock().unwrap() = Some(Instant::now());
+        *self.waiting_since.lock_unpoisoned() = Some(Instant::now());
         let result = self.stdout.read(buf);
-        *self.waiting_since.lock().unwrap() = None;
+        *self.waiting_since.lock_unpoisoned() = None;
         match result {
             Ok(0) if !buf.is_empty() => self.check_exit().map(|()| 0),
             other => other,
@@ -249,7 +249,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         self.finished.store(true, Ordering::Relaxed);
         kill_tree(&self.child);
-        let _ = self.child.lock().unwrap().wait();
+        let _ = self.child.lock_unpoisoned().wait();
     }
 }
 

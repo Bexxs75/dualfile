@@ -11,6 +11,7 @@ pub mod lister;
 pub mod mediatags;
 pub mod multirename;
 pub mod names;
+pub mod poison;
 pub mod ops;
 pub mod plugins;
 pub mod resume;

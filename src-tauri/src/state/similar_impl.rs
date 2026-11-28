@@ -1,3 +1,4 @@
+use dualfile_core::poison::MutexExt;
 use super::*;
 use crate::{
     similar_space::*,
@@ -49,7 +50,7 @@ impl AppState {
                             job,
                             &mut |p| {
                                 job.scan_progress(p.done, p.bytes_read);
-                                slot.lock().unwrap().progress = ScanProgress {
+                                slot.lock_unpoisoned().progress = ScanProgress {
                                     stage: match p.stage {
                                         similar::SimilarStage::Scan => "scan",
                                         similar::SimilarStage::Hash => "hash",
@@ -62,7 +63,7 @@ impl AppState {
                                 };
                             },
                         );
-                        let mut slot = slot.lock().unwrap();
+                        let mut slot = slot.lock_unpoisoned();
                         slot.seconds = slot.started.elapsed().as_secs_f64();
                         let mut report = OpReport::default();
                         match result {
@@ -90,7 +91,7 @@ impl AppState {
         offset: usize,
         limit: usize,
     ) -> Result<SimilarPageDto, UiError> {
-        page(&self.similar.get(id)?.lock().unwrap(), offset, limit)
+        page(&self.similar.get(id)?.lock_unpoisoned(), offset, limit)
     }
     pub fn similar_close(&self, id: u64) -> Result<(), UiError> {
         self.similar.close(id)?;
@@ -104,7 +105,7 @@ impl AppState {
         rule: SimilarRuleDto,
     ) -> Result<Vec<KeepChoice>, UiError> {
         let slot = self.similar.get(id)?;
-        let slot = slot.lock().unwrap();
+        let slot = slot.lock_unpoisoned();
         Ok(suggest(slot.result.as_ref().ok_or_else(gone)?, rule))
     }
     pub fn similar_thumbnail(
@@ -115,7 +116,7 @@ impl AppState {
     ) -> Result<ThumbnailDto, UiError> {
         let slot = self.similar.get(id)?;
         let (entry, cancel) = {
-            let held = slot.lock().unwrap();
+            let held = slot.lock_unpoisoned();
             let e = held
                 .result
                 .as_ref()
@@ -156,7 +157,7 @@ impl AppState {
         choices: Vec<TrashChoice>,
     ) -> Result<TrashResultDto, UiError> {
         let slot = self.similar.get(id)?;
-        let mut held = slot.lock().unwrap();
+        let mut held = slot.lock_unpoisoned();
         if held.result.as_ref().ok_or_else(gone)?.cancelled {
             return Err(crate::space::invalid());
         }

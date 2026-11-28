@@ -1,5 +1,6 @@
 //! Cost accounting: budgets, the counting reader and the error mapping of I/O failures.
 
+use crate::poison::MutexExt;
 use super::index::ArchiveLimits;
 use crate::error::{from_io, Error};
 use std::ffi::OsString;
@@ -118,11 +119,11 @@ impl Budget {
         self.0.used.load(Ordering::Relaxed)
     }
     pub fn elapsed(&self) -> Duration {
-        self.0.start.lock().unwrap().elapsed()
+        self.0.start.lock_unpoisoned().elapsed()
     }
     /// Restarts clock and counter.
     pub fn reset(&self) {
-        *self.0.start.lock().unwrap() = Instant::now();
+        *self.0.start.lock_unpoisoned() = Instant::now();
         self.0.used.store(0, Ordering::Relaxed);
     }
 
@@ -157,10 +158,10 @@ impl BudgetSlot {
         Self::new(Budget::unlimited())
     }
     pub(crate) fn set(&self, budget: Budget) {
-        *self.0.lock().unwrap() = budget;
+        *self.0.lock_unpoisoned() = budget;
     }
     fn current(&self) -> Budget {
-        self.0.lock().unwrap().clone()
+        self.0.lock_unpoisoned().clone()
     }
 }
 

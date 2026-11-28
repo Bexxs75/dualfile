@@ -1,3 +1,4 @@
+use crate::poison::{CondvarExt, MutexExt};
 use crate::error::{Error, Result};
 use crate::names::{keep_both_name, validate_name};
 use crate::resume::SourceIdentity;
@@ -45,7 +46,7 @@ struct LocalControl {
 }
 impl JobControl for LocalControl {
     fn cancel(&self) {
-        let _guard = self.paused.lock().unwrap();
+        let _guard = self.paused.lock_unpoisoned();
         self.cancelled.store(true, Ordering::SeqCst);
         self.changed.notify_all();
     }
@@ -53,19 +54,19 @@ impl JobControl for LocalControl {
         self.cancelled.load(Ordering::SeqCst)
     }
     fn pause(&self) {
-        *self.paused.lock().unwrap() = true;
+        *self.paused.lock_unpoisoned() = true;
     }
     fn resume(&self) {
-        *self.paused.lock().unwrap() = false;
+        *self.paused.lock_unpoisoned() = false;
         self.changed.notify_all();
     }
     fn is_paused(&self) -> bool {
-        *self.paused.lock().unwrap()
+        *self.paused.lock_unpoisoned()
     }
     fn checkpoint(&self) -> bool {
-        let mut paused = self.paused.lock().unwrap();
+        let mut paused = self.paused.lock_unpoisoned();
         while *paused && !self.is_cancelled() {
-            paused = self.changed.wait(paused).unwrap();
+            paused = self.changed.wait_unpoisoned(paused);
         }
         self.is_cancelled()
     }
@@ -776,7 +777,7 @@ impl<'a> RememberAll<'a> {
 }
 impl ConflictResolver for RememberAll<'_> {
     fn resolve(&self, conflict: &Conflict) -> Resolution {
-        let mut remembered = self.remembered.lock().unwrap();
+        let mut remembered = self.remembered.lock_unpoisoned();
         if let Some(choice) = *remembered {
             return choice;
         }

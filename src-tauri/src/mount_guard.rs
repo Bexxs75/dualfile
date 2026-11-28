@@ -1,4 +1,5 @@
 //! Atomic admission of jobs and unmounts. Paths and mount identities never enter IPC.
+use dualfile_core::poison::{CondvarExt, MutexExt};
 use crate::convert::UiError;
 use dualfile_core::{
     places_pool,
@@ -29,7 +30,7 @@ pub struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut claims = self.registry.0.lock().unwrap();
+        let mut claims = self.registry.0.lock_unpoisoned();
         if self.unmount {
             if let Some(points) = claims.unmounts.remove(&self.id) {
                 claims.generation += 1;
@@ -48,7 +49,7 @@ impl Drop for Lease {
 impl Lease {
     fn resolve(self, paths: Vec<PathBuf>) -> Result<Self, UiError> {
         {
-            let mut c = self.registry.0.lock().unwrap();
+            let mut c = self.registry.0.lock_unpoisoned();
             // An unmount racing alias resolution invalidates admission, even if its
             // helper has already exited. Never queue a write onto the underlying directory.
             if c.changed.iter().any(|(m, generation)| {
@@ -74,7 +75,7 @@ pub fn busy() -> UiError {
 }
 impl Registry {
     pub fn job(self: &Arc<Self>, paths: Vec<PathBuf>) -> Result<Lease, UiError> {
-        let mut c = self.0.lock().unwrap();
+        let mut c = self.0.lock_unpoisoned();
         if c.unmounts
             .values()
             .flatten()
@@ -106,7 +107,7 @@ impl Registry {
         timeout: Duration,
     ) -> Result<Lease, UiError> {
         let deadline = Instant::now() + timeout;
-        let mut c = self.0.lock().unwrap();
+        let mut c = self.0.lock_unpoisoned();
         loop {
             if c.jobs
                 .values()
@@ -127,7 +128,7 @@ impl Registry {
             if remaining.is_zero() {
                 return Err(busy());
             }
-            c = self.1.wait_timeout(c, remaining).unwrap().0;
+            c = self.1.wait_timeout_unpoisoned(c, remaining).0;
         }
         c.next += 1;
         let id = c.next;

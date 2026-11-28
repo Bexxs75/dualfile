@@ -1,4 +1,5 @@
 //! Similar-image DTOs and selection checks. No filesystem mutations here.
+use dualfile_core::poison::MutexExt;
 use crate::{
     convert::UiError,
     space::{gone, invalid, KeepChoice, ScanProgress, SkippedDto, Slot},
@@ -225,7 +226,7 @@ pub struct ThumbnailGate {
 pub struct Permit<'a>(&'a ThumbnailGate);
 impl ThumbnailGate {
     pub fn acquire(&self, job: &dualfile_core::ops::JobHandle) -> Result<Permit<'_>, UiError> {
-        let mut active = self.active.lock().unwrap();
+        let mut active = self.active.lock_unpoisoned();
         loop {
             if job.is_cancelled() {
                 return Err(gone());
@@ -244,7 +245,7 @@ impl ThumbnailGate {
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *self.0.active.lock().unwrap() -= 1;
+        *self.0.active.lock_unpoisoned() -= 1;
         self.0.wake.notify_one();
     }
 }
