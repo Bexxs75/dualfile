@@ -7,6 +7,8 @@ import { createTauriApi } from "./tauri";
  * so bleibt der Browser-Entwurf (`npm run dev`) ohne Kern nutzbar.
  */
 export function createApi(host: object = window): DualfileApi {
+  // Produktionsbau (ohne VITE_DEMO): immer die echte API; der Zweig darunter entfällt dort samt Mock im Bundle.
+  if (import.meta.env.PROD && !import.meta.env.VITE_DEMO) return createTauriApi();
   if ("__TAURI_INTERNALS__" in host) return createTauriApi();
   const api = createMockApi({ samples: true });
   let editor: Window | null = null;
