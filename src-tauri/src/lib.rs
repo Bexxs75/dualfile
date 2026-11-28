@@ -76,6 +76,159 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Window setup that needs the running app: state, sidebar, tray and the first window.
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    diagnostics::log_start();
+    window_state::initialize_backend();
+    let places = Arc::new(places::Places::default());
+    places::start(app.handle().clone(), places.clone());
+    app.manage(places);
+    app.manage(Arc::new(settings_window::SettingsRelay::default()));
+    // Title bar / task bar icon (X11 and XWayland; Wayland desktops take
+    // it from the start-menu entry that matches the application id).
+    if let (Some(window), Some(icon)) =
+        (app.get_webview_window("main"), app.default_window_icon())
+    {
+        let _ = window.set_icon(icon.clone());
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_title(&format!("Dualfile {}", app.package_info().version));
+    }
+    let sink = Arc::new(TauriSink(app.handle().clone()));
+    #[cfg(unix)]
+    let state = {
+        let bridge = Arc::new(ssh_prompt::SshPromptBridge::new(app.handle().clone()));
+        app.manage(bridge.clone());
+        AppState::with_remote(
+            sink,
+            home_dir(),
+            dualfile_core::settings::config_dir(),
+            connections::RemoteParts::production_with_prompt(Some(bridge)),
+        )
+    };
+    #[cfg(not(unix))]
+    let state = AppState::new(sink, home_dir(), dualfile_core::settings::config_dir());
+    let settings = state.load_settings().settings;
+    state
+        .discovery
+        .set_enabled(settings.sidebar_discovery, &TauriSink(app.handle().clone()));
+    if let Some(window) = app.get_webview_window("main") {
+        // Before the window is shown: GTK applies the position when it maps the window.
+        window_state::restore(&window);
+        system::show_at_start(
+            &window,
+            autostart::minimized_requested(std::env::args_os()),
+            settings.tray_enabled,
+        );
+    }
+    state
+        .discovery
+        .start(Arc::new(TauriSink(app.handle().clone())));
+    app.manage(Arc::new(state));
+    app.manage(Arc::new(terminal::TerminalManager::default()));
+    #[cfg(target_os = "linux")]
+    system::watch_minimize(app.handle())?;
+    Ok(())
+}
+
+fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() == settings_window::SETTINGS_LABEL {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            settings_window::request_close(
+                window.app_handle(),
+                settings_window::AfterClose::None,
+            );
+        }
+        return;
+    }
+    if window.label() != "main" {
+        return;
+    }
+    if let tauri::WindowEvent::Moved(position) = event {
+        window_state::track(window.app_handle(), *position);
+    }
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        // Here the window is still shown, whether it then closes or hides to the tray.
+        window_state::save(window.app_handle());
+        if *system::INSTALLING.read().unwrap_or_else(|e| e.into_inner()) {
+            api.prevent_close();
+            return;
+        }
+        if window
+            .app_handle()
+            .get_webview_window(settings_window::SETTINGS_LABEL)
+            .is_some()
+        {
+            settings_window::request_close(
+                window.app_handle(),
+                settings_window::AfterClose::Main,
+            );
+            api.prevent_close();
+            return;
+        }
+        let count = window
+            .try_state::<Arc<AppState>>()
+            .map_or(0, |state| state.active_jobs_count());
+        use std::sync::atomic::Ordering;
+        match close::decide(
+            count,
+            CONFIRMED_CLOSE.load(Ordering::SeqCst),
+            close::SAVING.load(Ordering::SeqCst),
+            close::READY.load(Ordering::SeqCst),
+            system::tray_usable(window.app_handle())
+                && !system::QUIT_REQUESTED.load(Ordering::SeqCst),
+        ) {
+            close::Decision::Allow => connection_editor::mark_main_closing(),
+            close::Decision::Hide => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            close::Decision::Confirm => {
+                api.prevent_close();
+                let _ = window.emit(CORE_EVENT, CoreEventDto::CloseRequested { count });
+            }
+            close::Decision::Wait => api.prevent_close(),
+            close::Decision::Save => {
+                api.prevent_close();
+                close::begin(window);
+            }
+        }
+    }
+}
+
+fn on_run_event(handle: &tauri::AppHandle, event: RunEvent) {
+    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == settings_window::SETTINGS_LABEL) {
+        handle.state::<Arc<settings_window::SettingsRelay>>().destroyed(handle);
+    }
+    // An editor window alone would keep the process alive after the main window is gone.
+    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
+        connection_editor::mark_main_closing();
+        connection_editor::destroy_children(handle);
+    }
+    if matches!(&event, RunEvent::Exit) || matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
+        if let Some(manager) = handle.try_state::<Arc<terminal::TerminalManager>>() { manager.shutdown(); }
+    }
+    #[cfg(unix)]
+    if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") || matches!(&event, RunEvent::Exit) {
+        if let Some(bridge) = handle.try_state::<Arc<ssh_prompt::SshPromptBridge>>() { bridge.close(); }
+    }
+    if let RunEvent::Exit = event {
+        handle.state::<Arc<places::Places>>().stop();
+        if CONFIRMED_CLOSE.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        // Jobs get cancelled and clean up their temporary files; do not wait forever.
+        if let Some(state) = handle.try_state::<Arc<AppState>>() {
+            let state = Arc::clone(state.inner());
+            let (done, finished) = mpsc::channel();
+            std::thread::spawn(move || {
+                state.shutdown();
+                let _ = done.send(());
+            });
+            let _ = finished.recv_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
 pub fn run() {
     // Wayland application id = start-menu entry name, so the compositor finds the
     // entry (and its icon) for the title bar as well as the task bar.
@@ -100,124 +253,8 @@ pub fn run() {
     let builder = builder.plugin(app_id_migration::plugin());
     let app = builder
         .plugin(window_state::plugin())
-        .setup(|app| {
-            diagnostics::log_start();
-            window_state::initialize_backend();
-            let places = Arc::new(places::Places::default());
-            places::start(app.handle().clone(), places.clone());
-            app.manage(places);
-            app.manage(Arc::new(settings_window::SettingsRelay::default()));
-            // Title bar / task bar icon (X11 and XWayland; Wayland desktops take
-            // it from the start-menu entry that matches the application id).
-            if let (Some(window), Some(icon)) =
-                (app.get_webview_window("main"), app.default_window_icon())
-            {
-                let _ = window.set_icon(icon.clone());
-            }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title(&format!("Dualfile {}", app.package_info().version));
-            }
-            let sink = Arc::new(TauriSink(app.handle().clone()));
-            #[cfg(unix)]
-            let state = {
-                let bridge = Arc::new(ssh_prompt::SshPromptBridge::new(app.handle().clone()));
-                app.manage(bridge.clone());
-                AppState::with_remote(
-                    sink,
-                    home_dir(),
-                    dualfile_core::settings::config_dir(),
-                    connections::RemoteParts::production_with_prompt(Some(bridge)),
-                )
-            };
-            #[cfg(not(unix))]
-            let state = AppState::new(sink, home_dir(), dualfile_core::settings::config_dir());
-            let settings = state.load_settings().settings;
-            state
-                .discovery
-                .set_enabled(settings.sidebar_discovery, &TauriSink(app.handle().clone()));
-            if let Some(window) = app.get_webview_window("main") {
-                // Before the window is shown: GTK applies the position when it maps the window.
-                window_state::restore(&window);
-                system::show_at_start(
-                    &window,
-                    autostart::minimized_requested(std::env::args_os()),
-                    settings.tray_enabled,
-                );
-            }
-            state
-                .discovery
-                .start(Arc::new(TauriSink(app.handle().clone())));
-            app.manage(Arc::new(state));
-            app.manage(Arc::new(terminal::TerminalManager::default()));
-            #[cfg(target_os = "linux")]
-            system::watch_minimize(app.handle())?;
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if window.label() == settings_window::SETTINGS_LABEL {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    settings_window::request_close(
-                        window.app_handle(),
-                        settings_window::AfterClose::None,
-                    );
-                }
-                return;
-            }
-            if window.label() != "main" {
-                return;
-            }
-            if let tauri::WindowEvent::Moved(position) = event {
-                window_state::track(window.app_handle(), *position);
-            }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Here the window is still shown, whether it then closes or hides to the tray.
-                window_state::save(window.app_handle());
-                if *system::INSTALLING.read().unwrap_or_else(|e| e.into_inner()) {
-                    api.prevent_close();
-                    return;
-                }
-                if window
-                    .app_handle()
-                    .get_webview_window(settings_window::SETTINGS_LABEL)
-                    .is_some()
-                {
-                    settings_window::request_close(
-                        window.app_handle(),
-                        settings_window::AfterClose::Main,
-                    );
-                    api.prevent_close();
-                    return;
-                }
-                let count = window
-                    .try_state::<Arc<AppState>>()
-                    .map_or(0, |state| state.active_jobs_count());
-                use std::sync::atomic::Ordering;
-                match close::decide(
-                    count,
-                    CONFIRMED_CLOSE.load(Ordering::SeqCst),
-                    close::SAVING.load(Ordering::SeqCst),
-                    close::READY.load(Ordering::SeqCst),
-                    system::tray_usable(window.app_handle())
-                        && !system::QUIT_REQUESTED.load(Ordering::SeqCst),
-                ) {
-                    close::Decision::Allow => connection_editor::mark_main_closing(),
-                    close::Decision::Hide => {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
-                    close::Decision::Confirm => {
-                        api.prevent_close();
-                        let _ = window.emit(CORE_EVENT, CoreEventDto::CloseRequested { count });
-                    }
-                    close::Decision::Wait => api.prevent_close(),
-                    close::Decision::Save => {
-                        api.prevent_close();
-                        close::begin(window);
-                    }
-                }
-            }
-        })
+        .setup(setup)
+        .on_window_event(on_window_event)
         .invoke_handler(tauri::generate_handler![
             places::places_snapshot,
             places::discovery_snapshot,
@@ -355,35 +392,5 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Dualfile konnte nicht gestartet werden");
 
-    app.run(|handle, event| {
-        if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == settings_window::SETTINGS_LABEL) {
-            handle.state::<Arc<settings_window::SettingsRelay>>().destroyed(handle);
-        }
-        // An editor window alone would keep the process alive after the main window is gone.
-        if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
-            connection_editor::mark_main_closing();
-            connection_editor::destroy_children(handle);
-        }
-        if matches!(&event, RunEvent::Exit) || matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") {
-            if let Some(manager) = handle.try_state::<Arc<terminal::TerminalManager>>() { manager.shutdown(); }
-        }
-        #[cfg(unix)]
-        if matches!(&event, RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main") || matches!(&event, RunEvent::Exit) {
-            if let Some(bridge) = handle.try_state::<Arc<ssh_prompt::SshPromptBridge>>() { bridge.close(); }
-        }
-        if let RunEvent::Exit = event {
-            handle.state::<Arc<places::Places>>().stop();
-            if CONFIRMED_CLOSE.load(std::sync::atomic::Ordering::SeqCst) { return; }
-            // Jobs get cancelled and clean up their temporary files; do not wait forever.
-            if let Some(state) = handle.try_state::<Arc<AppState>>() {
-                let state = Arc::clone(state.inner());
-                let (done, finished) = mpsc::channel();
-                std::thread::spawn(move || {
-                    state.shutdown();
-                    let _ = done.send(());
-                });
-                let _ = finished.recv_timeout(Duration::from_secs(5));
-            }
-        }
-    });
+    app.run(on_run_event);
 }
