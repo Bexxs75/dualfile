@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.4.11": {
+    date: "2026-11-29",
+    de: {
+      new: ["Rechtsklick auf eine gepackte Datei (zip, 7z, tar, tar.gz, tar.bz2, tar.xz, rar) bietet jetzt „Entpacken …“. Der Inhalt landet im anderen Fenster, das Ziel lässt sich im Dialog ändern."],
+      improved: [],
+      fixed: ["Dateien in einem Archiv lassen sich per Doppelklick im zugehörigen Programm öffnen, ohne vorher zu entpacken. Dualfile öffnet dafür eine temporäre Kopie; das Archiv bleibt schreibgeschützt, Änderungen an der Kopie werden nicht ins Archiv zurückgeschrieben."],
+    },
+    en: {
+      new: ["Right-clicking an archive file (zip, 7z, tar, tar.gz, tar.bz2, tar.xz, rar) now offers \"Extract …\". The contents go to the other pane, and you can change the destination in the dialog."],
+      improved: [],
+      fixed: ["Files inside an archive open in their program with a double-click, without unpacking first. Dualfile opens a temporary copy; the archive stays read-only, and changes to the copy are not written back to it."],
+    },
+  },
   "0.4.10": {
     date: "2026-11-28",
     de: {

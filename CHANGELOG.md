@@ -5,6 +5,16 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-11-29
+
+### Added
+
+- Right-click on an archive file (zip, 7z, tar, tar.gz, tar.bz2, tar.xz, rar) now offers "Extract …". It opens the usual extract dialog and unpacks the top level of the archive into the other pane; the destination can be changed in the dialog.
+
+### Fixed
+
+- Files inside an archive can be opened with their program by double-click, without unpacking first. Dualfile reads the file into a private temporary copy and opens that; the archive itself stays read-only, so changes to the copy are not written back.
+
 ## [0.4.10] - 2026-11-28
 
 ### Changed
