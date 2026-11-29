@@ -1481,14 +1481,8 @@ impl AppState {
 
     pub fn open_external(&self, path: &str) -> Result<(), UiError> {
         let path = self.path(path)?;
-        if path.scheme() == Scheme::Archive {
-            return Err(UiError::new(
-                "unsupported",
-                "Inhalte eines Archivs können nicht direkt geöffnet werden; erst entpacken",
-            ));
-        }
-        if path.scheme().is_remote() {
-            // Server/plugin files cannot be handed to xdg-open directly: copy the file into a
+        if path.scheme().is_remote() || path.scheme() == Scheme::Archive {
+            // Archive/server/plugin files cannot be handed to xdg-open directly: copy the file into a
             // private temp directory first, then open that local copy.
             let vfs = self.vfs_for_read(&path)?;
             let (dir, bytes) = fetch_remote_to_temp(vfs.as_ref(), &path, MAX_OPEN_EXTERNAL_BYTES)?;
