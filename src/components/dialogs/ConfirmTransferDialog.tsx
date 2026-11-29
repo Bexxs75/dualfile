@@ -12,6 +12,10 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
   const tr = useT();
   const language = useLanguage();
   const [destination, setDestination] = useState(plan.destination);
+  const [subfolder, setSubfolder] = useState(plan.archiveName ?? "");
+  // Leer lassen: beim Entpacken eines ganzen Archivs gilt der Archivname, sonst direkt in den Zielordner.
+  const folderName = subfolder.trim() || plan.archiveName || "";
+  const folderInvalid = folderName !== "" && (/[\\/]/.test(folderName) || folderName === "." || folderName === "..");
   const sourceFolder = parentPath(plan.sources[0] ?? "/");
   const current = withDestination(plan, destination, sourceFolder);
   // Ins Archiv zu schreiben geht nie (der Kern lehnt es ebenfalls ab).
@@ -19,12 +23,12 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
   const copy = plan.kind === "copy";
   // Kopieren in den eigenen Ordner legt eine Kopie mit freiem Namen an (#46); Verschieben dorthin ist sinnlos.
   const duplicates = copy && !plan.extract && current?.sameFolder === true;
-  const blocked = current === null || (current.sameFolder && !duplicates) || intoArchive;
+  const blocked = current === null || (current.sameFolder && !duplicates) || intoArchive || folderInvalid;
   const preview = plan.sourceNames.slice(0, 5);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    if (!blocked) void controller.confirmTransfer(plan, destination);
+    if (!blocked) void controller.confirmTransfer(plan, destination, plan.extract ? folderName : "");
   }
 
   return (
@@ -43,6 +47,8 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
       }
     >
       <form id="transfer-form" onSubmit={submit} className="form">
+        {/* Mit zwei Textfeldern löst Enter nur aus, wenn das Formular selbst einen Absenden-Knopf hat. */}
+        <button type="submit" hidden tabIndex={-1} aria-hidden="true" disabled={blocked} />
         <p>{tr("dialog.transfer.summary", { count: plan.count, source: sourceFolder })}</p>
         <ul className="names">
           {preview.map((name) => (
@@ -59,6 +65,13 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
           <span>{tr("dialog.transfer.destination")}</span>
           <input data-autofocus onFocus={event => event.currentTarget.select()} value={destination} onChange={(event) => setDestination(event.target.value)} spellCheck={false} />
         </label>
+        {plan.extract ? (
+          <label className="fld">
+            <span>{tr("dialog.extract.subfolder")}</span>
+            <input placeholder={plan.archiveName} value={subfolder} onChange={(event) => setSubfolder(event.target.value)} spellCheck={false} aria-describedby="extract-subfolder-hint" />
+            {folderInvalid ? <small className="field-error" role="alert">{tr("dialog.extract.subfolderInvalid")}</small> : <small id="extract-subfolder-hint" className="muted">{tr("dialog.extract.subfolderHint")}</small>}
+          </label>
+        ) : null}
         {intoArchive ? (
           <p className="field-error" role="alert">
             {tr("error.readOnly")}

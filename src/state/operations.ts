@@ -30,6 +30,8 @@ export interface OperationPlan {
   sameFolder: boolean;
   /** Quelle liegt in einem Archiv: Kopieren heißt dann „Entpacken“. */
   extract: boolean;
+  /** Ganzes Archiv entpacken: Name ohne Endung; der Dialog legt standardmäßig einen Ordner dieses Namens an. */
+  archiveName?: string;
 }
 
 /**
