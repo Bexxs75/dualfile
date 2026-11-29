@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.4.12": {
+    date: "2026-11-29",
+    de: {
+      new: ["Rechtsklick auf eine gepackte Datei bietet jetzt auch „Hier entpacken“. Der Inhalt landet direkt in dem Ordner, in dem das Archiv liegt. „Entpacken …“ entpackt weiter ins andere Fenster. Beides funktioniert für alle Archivarten, die Dualfile öffnet (zip, 7z, tar, tar.gz/tgz, tar.bz2/tbz2, tar.xz/txz, rar)."],
+      improved: [],
+      fixed: ["„Entpacken …“ bei einem leeren Archiv meldet jetzt, dass das Archiv leer ist, statt still nichts zu tun."],
+    },
+    en: {
+      new: ["Right-clicking an archive file now also offers \"Extract here\". The contents go directly into the folder the archive is in. \"Extract …\" still unpacks into the other pane. Both work for every archive type Dualfile opens (zip, 7z, tar, tar.gz/tgz, tar.bz2/tbz2, tar.xz/txz, rar)."],
+      improved: [],
+      fixed: ["\"Extract …\" on an empty archive now tells you the archive is empty instead of silently doing nothing."],
+    },
+  },
   "0.4.11": {
     date: "2026-11-29",
     de: {

@@ -5,6 +5,16 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-11-29
+
+### Added
+
+- Right-click on an archive file now also offers "Extract here", which unpacks the archive contents directly into the folder the archive is in. "Extract …" still unpacks into the other pane. Both work for every archive type Dualfile opens (zip, 7z, tar, tar.gz/tgz, tar.bz2/tbz2, tar.xz/txz, rar).
+
+### Fixed
+
+- "Extract …" on an empty archive now says that the archive is empty instead of silently doing nothing.
+
 ## [0.4.11] - 2026-11-29
 
 ### Added
