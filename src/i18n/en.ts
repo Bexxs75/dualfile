@@ -14,6 +14,7 @@ const en: Record<keyof typeof de, string> = {
   "menu.analyze": "Analyze",
   "context.extract": "Extract …",
   "context.extractHere": "Extract here",
+  "extract.empty": "The archive is empty, there is nothing to extract.",
   "context.duplicate": "Duplicate here",
   "sidebar.placeSettings": "Place settings",
 
