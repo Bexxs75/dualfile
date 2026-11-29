@@ -688,12 +688,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "dialog", dialog: { kind: "transfer", plan, from } });
   }
 
-  /** Rechtsklick „Entpacken …“ auf eine Archivdatei: Inhalt (oberste Ebene) ins andere Fenster, Ziel im Dialog änderbar. */
-  async function extractArchiveFile(w: WinIdx = get().active): Promise<void> {
+  /** Rechtsklick „Entpacken …“ auf eine Archivdatei: Inhalt (oberste Ebene) ins andere Fenster, mit `here` („Hier entpacken“) in den Ordner der Archivdatei; Ziel im Dialog änderbar. */
+  async function extractArchiveFile(w: WinIdx = get().active, here = false): Promise<void> {
     const snap = snapshot(w);
     const entry = snap.entries[snap.focus];
     if (!entry || entry.kind === "dir" || !isArchiveName(entry.name)) return;
-    const destination = activeTabOf(get(), otherWindow(w)).path;
+    const destination = here ? snap.path : activeTabOf(get(), otherWindow(w)).path;
     if (isArchivePath(destination) || readOnlyPlace(destination)) { toast(tr("error.readOnly"), "error"); return; }
     try {
       const root = archiveRootOf(joinPath(snap.path, entry.name));
