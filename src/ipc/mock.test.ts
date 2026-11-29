@@ -1067,7 +1067,7 @@ describe("Archive im Mock (Phase 4b)", () => {
     await scheduler.runAll();
     expect(await names(api, folder)).toEqual(before);
     expect(await api.jobs()).toEqual([]);
-    await expect(api.openExternal(file)).rejects.toMatchObject({ kind: "unsupported" });
+    await expect(api.openExternal(file)).resolves.toBeUndefined(); // Öffnen erlaubt (temporäre Kopie)
   });
 
   test("Kopieren aus dem Archiv entpackt als Auftrag („Entpacken“), auch ein ganzer Ordner", async () => {

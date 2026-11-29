@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { formatBytes, type TranslationKey } from "../i18n";
-import { isArchivePath, parseRemotePath } from "../state/paths";
+import { isArchiveName, isArchivePath, parseRemotePath } from "../state/paths";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries } from "../app/state";
 
 import { menuShortcut, type Command } from "../state/keymap";
@@ -78,7 +78,8 @@ export function ContextMenu() {
     [cmd("action.copy", "copy", destinationReason), cmd("action.move", "move", archiveReason ?? destinationReason),
       ...(packable ? [{ text: "context.pack" as const, command: "pack" as const, action: () => controller.openPack(menu.w) }] : []),
       ...(!readOnly ? [{ text: "context.duplicate" as const, action: () => void controller.duplicate(menu.w) }] : []),
-      ...(readOnly ? [{ text: "context.extract" as const, action: () => controller.openTransfer("copy", menu.w), reason: destinationReason }] : [])],
+      ...(readOnly ? [{ text: "context.extract" as const, action: () => controller.openTransfer("copy", menu.w), reason: destinationReason }] : []),
+      ...(!readOnly && !multiple && entry?.kind === "file" && isArchiveName(entry.name) ? [{ text: "context.extract" as const, action: () => void controller.extractArchiveFile(menu.w), reason: destinationReason }] : [])],
     [cmd("action.rename", "rename", archiveReason ?? (multiple ? "menu.reason.multiRename" : undefined)),
       ...(controller.canMultiRename(menu.w) ? [cmd("action.multiRename", "multiRename")] : []),
       ...(controller.diffTargets() ? [cmd("context.compareFiles", "compareFiles")] : [])],

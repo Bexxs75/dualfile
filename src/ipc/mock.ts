@@ -2793,10 +2793,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         throw new CoreError("Dateien auf einem Server können nicht direkt geöffnet werden; erst kopieren", "unsupported");
       }
       const resolved = resolvePath(path);
-      if (isArchivePath(resolved)) {
-        throw new CoreError("Inhalte eines Archivs können nicht direkt geöffnet werden; erst entpacken", "unsupported");
-      }
-      need(resolved);
+      need(resolved); // Archivinhalt: der Kern öffnet eine temporäre Kopie, wie bei Serverdateien
     },
 
     async jobPause(id): Promise<void> {

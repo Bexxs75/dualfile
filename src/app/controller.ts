@@ -688,6 +688,23 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "dialog", dialog: { kind: "transfer", plan, from } });
   }
 
+  /** Rechtsklick „Entpacken …“ auf eine Archivdatei: Inhalt (oberste Ebene) ins andere Fenster, Ziel im Dialog änderbar. */
+  async function extractArchiveFile(w: WinIdx = get().active): Promise<void> {
+    const snap = snapshot(w);
+    const entry = snap.entries[snap.focus];
+    if (!entry || entry.kind === "dir" || !isArchiveName(entry.name)) return;
+    const destination = activeTabOf(get(), otherWindow(w)).path;
+    if (isArchivePath(destination) || readOnlyPlace(destination)) { toast(tr("error.readOnly"), "error"); return; }
+    try {
+      const root = archiveRootOf(joinPath(snap.path, entry.name));
+      const { entries } = await api.list(root);
+      const plan = planPaths("copy", entries.filter((e) => e.name !== "..").map((e) => joinPath(root, e.name)), destination);
+      if (plan) dispatch({ type: "dialog", dialog: { kind: "transfer", plan: { ...plan, extract: true }, from: w } });
+    } catch (error) {
+      fail(error, { path: joinPath(snap.path, entry.name) });
+    }
+  }
+
   /** „Hier duplizieren“: Kopie im selben Ordner unter freiem Namen (`name_copy`, `name_copy2`, …), ohne Rückfrage; Rückgängig wie bei jeder Kopie. */
   async function duplicatePaths(paths: string[]): Promise<void> {
     try {
@@ -1712,6 +1729,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     canMultiRename,
     canPack,
     openPack,
+    extractArchiveFile,
     submitPack,
     inArchive,
     submitMultiRename,

@@ -217,6 +217,16 @@ describe("Entpacken", () => {
     await waitFor(() => expect(app.names(1)).toContain("README.md"));
   });
 
+  test("Rechtsklick auf eine Archivdatei bietet „Entpacken …“ und entpackt ins andere Fenster", async () => {
+    const app = await inDownloads();
+    await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
+    await app.user.click(await screen.findByRole("menuitem", { name: /Entpacken/ }));
+    expect(app.dialog()).toHaveAccessibleName("Entpacken");
+    await app.user.keyboard("{Enter}");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(1)).toContain("rezepte"));
+  });
+
   test("Kopieren aus einem normalen Ordner heißt weiter „Kopieren“", async () => {
     const app = await setupApp({ left: DOCS, right: DOWNLOADS });
     await app.user.click(app.row(0, "notizen.txt"));
