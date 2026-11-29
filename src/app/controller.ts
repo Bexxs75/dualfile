@@ -24,7 +24,7 @@ import {
   type OperationPlan,
   type PaneSnapshot,
 } from "../state/operations";
-import { currentRemotePath, parseRemotePath, archiveHostFolder, archiveRootOf, baseName, isArchiveName, isArchivePath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
+import { currentRemotePath, parseRemotePath, archiveHostFolder, archiveRootOf, archiveBaseName, baseName, isArchiveName, isArchivePath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
 import { suggestPackBase } from "../state/pack";
 import * as sel from "../state/selection";
 import { formatSort, toggleSort, visibleSort, type SortKey } from "../state/sort";
@@ -700,7 +700,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       const { entries } = await api.list(root);
       const plan = planPaths("copy", entries.filter((e) => e.name !== "..").map((e) => joinPath(root, e.name)), destination);
       if (!plan) { toast(tr("extract.empty"), "info"); return; }
-      dispatch({ type: "dialog", dialog: { kind: "transfer", plan: { ...plan, extract: true }, from: w } });
+      dispatch({ type: "dialog", dialog: { kind: "transfer", plan: { ...plan, extract: true, archiveName: archiveBaseName(entry.name) }, from: w } });
     } catch (error) {
       fail(error, { path: joinPath(snap.path, entry.name) });
     }
@@ -754,8 +754,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: null });
     if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
-  async function confirmTransfer(plan: OperationPlan, destination: string): Promise<void> {
-    const final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
+  async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = ""): Promise<void> {
+    let final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
     if (!final) return;
     // Ziel = Quellordner: Kopieren wird zur Kopie mit freiem Namen (#46), Verschieben bleibt ein No-op.
     if (final.sameFolder) {
@@ -766,6 +766,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (isArchivePath(final.destination) || readOnlyPlace(final.destination)) { toast(tr("error.readOnly"), "error"); return; } // nie in den eigenen Ordner
     dispatch({ type: "dialog", dialog: null });
     try {
+      // Entpacken in einen neuen Unterordner: erst anlegen (ein vorhandener Ordner wird benutzt), dann dorthin entpacken.
+      if (final.extract && newFolder !== "") {
+        try {
+          final = { ...final, destination: await api.makeDir(final.destination, newFolder) };
+        } catch (error) {
+          if (!(error instanceof CoreError && error.kind === "exists")) throw error;
+          final = { ...final, destination: joinPath(final.destination, newFolder) };
+        }
+      }
       const id = await (final.kind === "copy"
         ? api.copy(final.sources, final.destination)
         : api.move(final.sources, final.destination));

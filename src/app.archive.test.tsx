@@ -203,8 +203,8 @@ describe("Entpacken", () => {
     await app.user.keyboard("{F5}");
     const dlg = app.dialog();
     expect(dlg).toHaveAccessibleName("Entpacken");
-    expect(within(dlg).getByRole("textbox")).toHaveFocus();
-    expect(within(dlg).getByRole("textbox")).toHaveValue(DOCS);
+    expect(within(dlg).getByLabelText("Zielordner")).toHaveFocus();
+    expect(within(dlg).getByLabelText("Zielordner")).toHaveValue(DOCS);
     await app.user.keyboard("{Enter}");
     const job = await waitFor(() => {
       const found = app.runtime.store.getState().jobs.jobs[0];
@@ -224,7 +224,8 @@ describe("Entpacken", () => {
     expect(app.dialog()).toHaveAccessibleName("Entpacken");
     await app.user.keyboard("{Enter}");
     await app.runJobs();
-    await waitFor(() => expect(app.names(1)).toContain("rezepte"));
+    await waitFor(() => expect(app.names(1)).toContain("rezept-paket")); // Standard: Ordner mit dem Archivnamen
+    expect((await app.api.list(`${DOCS}/rezept-paket`)).entries.map((e) => e.name)).toContain("rezepte");
   });
 
   test("„Hier entpacken“ legt den Inhalt in den Ordner der Archivdatei, nicht ins andere Fenster", async () => {
@@ -233,11 +234,39 @@ describe("Entpacken", () => {
     await app.user.click(await screen.findByRole("menuitem", { name: "Hier entpacken" }));
     const dlg = app.dialog();
     expect(dlg).toHaveAccessibleName("Entpacken");
-    expect(within(dlg).getByRole("textbox")).toHaveValue(DOWNLOADS);
+    expect(within(dlg).getByLabelText("Zielordner")).toHaveValue(DOWNLOADS);
     await app.user.keyboard("{Enter}");
     await app.runJobs();
-    await waitFor(() => expect(app.names(0)).toContain("rezepte"));
-    expect(app.names(1)).not.toContain("rezepte");
+    await waitFor(() => expect(app.names(0)).toContain("rezept-paket")); // Standard: Ordner mit dem Archivnamen im selben Ordner
+    expect(app.names(0)).not.toContain("rezepte");
+    expect(app.names(1)).not.toContain("rezept-paket");
+    expect((await app.api.list(`${DOWNLOADS}/rezept-paket`)).entries.map((e) => e.name)).toContain("rezepte");
+  });
+
+  test("Entpacken in einen neuen Ordner: Ordner wird angelegt, der Inhalt liegt darin, nichts daneben", async () => {
+    const app = await inDownloads();
+    await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
+    await app.user.click(await screen.findByRole("menuitem", { name: "Hier entpacken" }));
+    const dlg = app.dialog();
+    const field = within(dlg).getByLabelText(/In Ordner entpacken/);
+    expect(field).toHaveValue("rezept-paket"); // vorbelegt mit dem Archivnamen
+    await app.user.clear(field);
+    await app.user.type(field, "mein-ordner");
+    await app.user.click(within(dlg).getByRole("button", { name: "Entpacken" }));
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toContain("mein-ordner"));
+    expect(app.names(0)).not.toContain("rezepte");
+    expect((await app.api.list(`${DOWNLOADS}/mein-ordner`)).entries.map((e) => e.name)).toContain("rezepte");
+  });
+
+  test("Ungültiger Ordnername sperrt „Entpacken“ im Dialog", async () => {
+    const app = await inDownloads();
+    await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
+    await app.user.click(await screen.findByRole("menuitem", { name: "Hier entpacken" }));
+    const dlg = app.dialog();
+    await app.user.type(within(dlg).getByLabelText(/In Ordner entpacken/), "a/b");
+    expect(within(dlg).getByRole("button", { name: "Entpacken" })).toBeDisabled();
+    expect(within(dlg).getByRole("alert")).toHaveTextContent(/Ungültiger Ordnername/);
   });
 
   test("Leeres Archiv: „Entpacken …“ meldet es, statt still nichts zu tun", async () => {

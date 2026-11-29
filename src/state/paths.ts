@@ -40,6 +40,13 @@ const ARCHIVE_SUFFIXES = [".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.bz2", 
 
 export const isArchivePath = (path: string): boolean => path.startsWith(ARCHIVE_PREFIX);
 
+/** Archivname ohne Endung (`a.tar.gz` -> `a`); ohne Archivendung bleibt der Name unverändert. */
+export function archiveBaseName(name: string): string {
+  const lower = name.toLowerCase();
+  const suffix = [...ARCHIVE_SUFFIXES].sort((a, b) => b.length - a.length).find((s) => lower.endsWith(s) && lower.length > s.length);
+  return suffix ? name.slice(0, name.length - suffix.length) : name;
+}
+
 /** Hat der Dateiname eine Archivendung? (Groß-/Kleinschreibung egal.) */
 export function isArchiveName(name: string): boolean {
   const lower = name.toLowerCase();
