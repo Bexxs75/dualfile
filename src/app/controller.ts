@@ -699,7 +699,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       const root = archiveRootOf(joinPath(snap.path, entry.name));
       const { entries } = await api.list(root);
       const plan = planPaths("copy", entries.filter((e) => e.name !== "..").map((e) => joinPath(root, e.name)), destination);
-      if (plan) dispatch({ type: "dialog", dialog: { kind: "transfer", plan: { ...plan, extract: true }, from: w } });
+      if (!plan) { toast(tr("extract.empty"), "info"); return; }
+      dispatch({ type: "dialog", dialog: { kind: "transfer", plan: { ...plan, extract: true }, from: w } });
     } catch (error) {
       fail(error, { path: joinPath(snap.path, entry.name) });
     }

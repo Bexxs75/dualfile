@@ -240,6 +240,18 @@ describe("Entpacken", () => {
     expect(app.names(1)).not.toContain("rezepte");
   });
 
+  test("Leeres Archiv: „Entpacken …“ meldet es, statt still nichts zu tun", async () => {
+    const app = await setupApp({ left: DOWNLOADS, right: DOCS, wrap: (api) => ({ ...api, list: async (path: string) => {
+      const listing = await api.list(path);
+      return path === ROOT ? { ...listing, entries: [] } : listing;
+    } }) });
+    await app.user.click(app.row(0, "rezept-paket.tar.gz"));
+    await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
+    await app.user.click(await screen.findByRole("menuitem", { name: /Entpacken/ }));
+    await waitFor(() => expect(screen.getByText(/Das Archiv ist leer/)).toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   test("Kopieren aus einem normalen Ordner heißt weiter „Kopieren“", async () => {
     const app = await setupApp({ left: DOCS, right: DOWNLOADS });
     await app.user.click(app.row(0, "notizen.txt"));

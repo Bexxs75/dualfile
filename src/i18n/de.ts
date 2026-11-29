@@ -14,6 +14,7 @@ const de = {
   "menu.analyze": "Auswerten",
   "context.extract": "Entpacken …",
   "context.extractHere": "Hier entpacken",
+  "extract.empty": "Das Archiv ist leer, es gibt nichts zu entpacken.",
   "context.duplicate": "Hier duplizieren",
   "sidebar.placeSettings": "Ort-Einstellungen",
 
