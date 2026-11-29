@@ -13,6 +13,7 @@ const en: Record<keyof typeof de, string> = {
   "menu.selection": "Selection",
   "menu.analyze": "Analyze",
   "context.extract": "Extract …",
+  "context.extractHere": "Extract here",
   "context.duplicate": "Duplicate here",
   "sidebar.placeSettings": "Place settings",
 

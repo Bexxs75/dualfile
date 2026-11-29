@@ -227,6 +227,19 @@ describe("Entpacken", () => {
     await waitFor(() => expect(app.names(1)).toContain("rezepte"));
   });
 
+  test("„Hier entpacken“ legt den Inhalt in den Ordner der Archivdatei, nicht ins andere Fenster", async () => {
+    const app = await inDownloads();
+    await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
+    await app.user.click(await screen.findByRole("menuitem", { name: "Hier entpacken" }));
+    const dlg = app.dialog();
+    expect(dlg).toHaveAccessibleName("Entpacken");
+    expect(within(dlg).getByRole("textbox")).toHaveValue(DOWNLOADS);
+    await app.user.keyboard("{Enter}");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toContain("rezepte"));
+    expect(app.names(1)).not.toContain("rezepte");
+  });
+
   test("Kopieren aus einem normalen Ordner heißt weiter „Kopieren“", async () => {
     const app = await setupApp({ left: DOCS, right: DOWNLOADS });
     await app.user.click(app.row(0, "notizen.txt"));

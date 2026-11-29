@@ -13,6 +13,7 @@ const de = {
   "menu.selection": "Auswahl",
   "menu.analyze": "Auswerten",
   "context.extract": "Entpacken …",
+  "context.extractHere": "Hier entpacken",
   "context.duplicate": "Hier duplizieren",
   "sidebar.placeSettings": "Ort-Einstellungen",
 
