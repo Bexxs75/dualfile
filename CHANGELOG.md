@@ -5,6 +5,12 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-11-29
+
+### Added
+
+- The extract dialog has a new field "Extract into folder (will be created)". The folder is created inside the destination folder and the contents are unpacked into it. When you extract a whole archive ("Extract here" or "Extract …" on an archive file), the field is pre-filled with the archive name without its ending, and leaving it empty uses that name too. When you extract single entries from an open archive (F5), an empty field extracts straight into the destination folder as before.
+
 ## [0.4.12] - 2026-11-29
 
 ### Added

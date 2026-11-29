@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.4.13": {
+    date: "2026-11-29",
+    de: {
+      new: ["Der Entpacken-Dialog hat ein neues Feld „In Ordner entpacken (wird angelegt)“. Der Ordner wird im Zielordner angelegt, der Inhalt landet darin. Beim Entpacken eines ganzen Archivs („Hier entpacken“, „Entpacken …“) ist das Feld mit dem Archivnamen ohne Endung vorbelegt, und leer gelassen gilt derselbe Name. Beim Entpacken einzelner Einträge aus einem geöffneten Archiv (F5) bleibt ein leeres Feld wie bisher: direkt in den Zielordner."],
+      improved: [],
+      fixed: [],
+    },
+    en: {
+      new: ["The extract dialog has a new field \"Extract into folder (will be created)\". The folder is created inside the destination folder and the contents go into it. When you extract a whole archive (\"Extract here\", \"Extract …\"), the field is pre-filled with the archive name without its ending, and leaving it empty uses the same name. When you extract single entries from an open archive (F5), an empty field still extracts straight into the destination folder."],
+      improved: [],
+      fixed: [],
+    },
+  },
   "0.4.12": {
     date: "2026-11-29",
     de: {
