@@ -18,6 +18,8 @@ mod desktop_entry;
 mod devices;
 mod diagnostics;
 mod discovery;
+#[cfg(target_os = "linux")]
+mod filemanager1;
 mod item_error;
 mod keychain;
 mod lanes;
@@ -284,6 +286,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init());
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(app_id_migration::plugin());
+    // After the instance guards: only the primary instance offers the file manager service.
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(filemanager1::plugin());
     let app = builder
         .plugin(window_state::plugin())
         .setup(setup)
