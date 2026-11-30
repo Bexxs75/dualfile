@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.4.14": {
+    date: "2026-11-30",
+    de: {
+      new: ["Dualfile zeigt jetzt Ordner und Dateien, die andere Programme übergeben (z. B. „Im Ordner anzeigen“ im Browser oder xdg-open): Der Ordner öffnet sich in einem neuen Tab, auch wenn Dualfile schon läuft; eine Datei öffnet ihren Ordner mit ausgewählter Datei. Dafür muss Dualfile als Standard-Dateimanager gesetzt sein (xdg-mime default com.dualfileapp.Dualfile.desktop inode/directory). Der Startmenü-Eintrag wird dafür nach deiner Zustimmung im Startmenü-Dialog neu geschrieben.", "Dualfile bietet außerdem den Dateimanager-Dienst org.freedesktop.FileManager1 an, den z. B. Chromium, Chrome und Electron-Programme für „Im Ordner anzeigen“ nutzen. Das gilt nur, solange Dualfile läuft und der Name frei ist; ein laufendes Nautilus, Dolphin oder Thunar wird nie verdrängt."],
+      improved: ["Design „Spaceship“: Die Fensterecken sind jetzt transparent statt schwarz, der rechte Streifen läuft mit runder Kappe bis an den Rand. Maximierte und Vollbild-Fenster sowie niedrige Fenster bleiben eckig."],
+      fixed: [],
+    },
+    en: {
+      new: ["Dualfile now shows folders and files that other programs hand over (e.g. \"Show in folder\" in a browser, or xdg-open): the folder opens in a new tab, also when Dualfile is already running; a file opens its folder with the file selected. For this, Dualfile must be set as the default file manager (xdg-mime default com.dualfileapp.Dualfile.desktop inode/directory). The start-menu entry is rewritten for this after you agree in the start-menu dialog.", "Dualfile also offers the file manager service org.freedesktop.FileManager1, which e.g. Chromium, Chrome and Electron apps use for \"Show in folder\". It is only offered while Dualfile is running and the name is free; a running Nautilus, Dolphin or Thunar is never displaced."],
+      improved: ["Spaceship design: the window corners are now transparent instead of black, and the right-hand stripe runs to the edge with a rounded cap. Maximized and full-screen windows and low windows stay square-cornered."],
+      fixed: [],
+    },
+  },
   "0.4.13": {
     date: "2026-11-29",
     de: {

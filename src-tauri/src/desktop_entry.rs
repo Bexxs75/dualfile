@@ -376,8 +376,8 @@ mod tests {
     #[test]
     fn refresh_rewrites_an_old_owned_entry_without_the_field_code() {
         let home = tempfile::tempdir().unwrap();
-        let entry = DesktopEntry::with_packaging(home.path().to_owned(), Packaging::AppImage)
-            .unwrap();
+        let entry =
+            DesktopEntry::with_packaging(home.path().to_owned(), Packaging::AppImage).unwrap();
         let exe = Path::new("/opt/Dualfile.AppImage");
         let old = format!(
             "[Desktop Entry]\nType=Application\nName=Dualfile\nExec=\"/opt/Dualfile.AppImage\"\nIcon={ID}\n{MARKER}\n"

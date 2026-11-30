@@ -151,14 +151,24 @@ fn scheme_of(text: &str) -> Option<&str> {
     let scheme = &text[..colon];
     let valid = scheme.len() >= 2
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
     if !valid {
         return None;
     }
     let rest = &text[colon + 1..];
-    let known = ["file", "trash", "mailto", "data", "javascript", "recent", "computer"]
-        .iter()
-        .any(|k| scheme.eq_ignore_ascii_case(k));
+    let known = [
+        "file",
+        "trash",
+        "mailto",
+        "data",
+        "javascript",
+        "recent",
+        "computer",
+    ]
+    .iter()
+    .any(|k| scheme.eq_ignore_ascii_case(k));
     (rest.starts_with('/') || known).then_some(scheme)
 }
 
@@ -222,7 +232,10 @@ fn normalize(path: &Path) -> PathBuf {
 fn classify(path: &Path) -> Option<LaunchTarget> {
     let meta = std::fs::metadata(path).ok()?;
     if meta.is_dir() {
-        return Some(LaunchTarget { dir: path.to_str()?.to_owned(), select: None });
+        return Some(LaunchTarget {
+            dir: path.to_str()?.to_owned(),
+            select: None,
+        });
     }
     let parent = path.parent()?;
     let name = path.file_name()?;
@@ -244,7 +257,10 @@ mod tests {
         p.to_str().unwrap().to_owned()
     }
     fn dir_target(p: &Path) -> LaunchTarget {
-        LaunchTarget { dir: s(p), select: None }
+        LaunchTarget {
+            dir: s(p),
+            select: None,
+        }
     }
 
     #[test]
@@ -266,7 +282,10 @@ mod tests {
         let r = run(&[&s(&root.path().join("bild.png"))], Path::new("/"));
         assert_eq!(
             r.targets,
-            vec![LaunchTarget { dir: s(root.path()), select: Some("bild.png".into()) }]
+            vec![LaunchTarget {
+                dir: s(root.path()),
+                select: Some("bild.png".into())
+            }]
         );
     }
 
@@ -276,16 +295,33 @@ mod tests {
         let root = fs::canonicalize(root.path()).unwrap();
         let odd = root.join("Mein Ordner äöü");
         fs::create_dir(&odd).unwrap();
-        let uri = format!("file://{}/Mein%20Ordner%20%C3%A4%C3%B6%C3%BC", root.display());
+        let uri = format!(
+            "file://{}/Mein%20Ordner%20%C3%A4%C3%B6%C3%BC",
+            root.display()
+        );
         assert_eq!(run(&[&uri], Path::new("/")).targets, vec![dir_target(&odd)]);
-        let uri = format!("FILE://localhost{}/Mein%20Ordner%20%C3%A4%C3%B6%C3%BC/", root.display());
+        let uri = format!(
+            "FILE://localhost{}/Mein%20Ordner%20%C3%A4%C3%B6%C3%BC/",
+            root.display()
+        );
         assert_eq!(run(&[&uri], Path::new("/")).targets, vec![dir_target(&odd)]);
         let uri = format!("file:{}", root.display());
-        assert_eq!(run(&[&uri], Path::new("/")).targets, vec![dir_target(&root)]);
+        assert_eq!(
+            run(&[&uri], Path::new("/")).targets,
+            vec![dir_target(&root)]
+        );
         let uri = format!("file://{}?x=1#frag", root.display());
-        assert_eq!(run(&[&uri], Path::new("/")).targets, vec![dir_target(&root)]);
+        assert_eq!(
+            run(&[&uri], Path::new("/")).targets,
+            vec![dir_target(&root)]
+        );
         // Remote host, relative file URI, broken percent escape: refused and counted.
-        for bad in ["file://server/share/x", "file:relative", "file:///tmp/%zz", "file:///tmp/%4"] {
+        for bad in [
+            "file://server/share/x",
+            "file:relative",
+            "file:///tmp/%zz",
+            "file:///tmp/%4",
+        ] {
             let r = run(&[bad], Path::new("/"));
             assert!(r.targets.is_empty() && r.skipped == 1, "{bad}: {r:?}");
         }
@@ -339,7 +375,10 @@ mod tests {
     #[test]
     fn a_missing_path_is_counted_and_valid_ones_still_open() {
         let root = tempfile::tempdir().unwrap();
-        let r = run(&[&s(&root.path().join("gibt-es-nicht")), &s(root.path())], Path::new("/"));
+        let r = run(
+            &[&s(&root.path().join("gibt-es-nicht")), &s(root.path())],
+            Path::new("/"),
+        );
         assert_eq!(r.targets, vec![dir_target(root.path())]);
         assert_eq!(r.skipped, 1);
         // A relative path needs an absolute working directory.
@@ -362,9 +401,18 @@ mod tests {
     #[test]
     fn the_queue_hands_targets_over_once_and_caps_its_size() {
         let queue = LaunchQueue::default();
-        let t = |n: usize| LaunchTarget { dir: format!("/d{n}"), select: None };
-        queue.push(LaunchBatch { targets: (0..15).map(t).collect(), skipped: 1 });
-        queue.push(LaunchBatch { targets: (15..30).map(t).collect(), skipped: 0 });
+        let t = |n: usize| LaunchTarget {
+            dir: format!("/d{n}"),
+            select: None,
+        };
+        queue.push(LaunchBatch {
+            targets: (0..15).map(t).collect(),
+            skipped: 1,
+        });
+        queue.push(LaunchBatch {
+            targets: (15..30).map(t).collect(),
+            skipped: 0,
+        });
         let first = queue.take();
         assert_eq!(first.targets.len(), MAX_TARGETS);
         assert_eq!(first.skipped, 1 + 10);
