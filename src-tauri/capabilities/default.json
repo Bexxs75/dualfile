@@ -109,6 +109,8 @@
     "allow-log-frontend",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-is-maximized",
+    "core:window:allow-is-fullscreen",
     "allow-space-free",
     "allow-usage-start",
     "allow-usage-node",

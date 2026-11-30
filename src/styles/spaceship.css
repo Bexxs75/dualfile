@@ -237,7 +237,7 @@
   --sp-r: 22px;        /* Radius der konkaven Innenecke */
   --sp-outer: 44px;    /* Radius der äußeren Ecke */
   --sp-gap: 8px;       /* Lücke zwischen den Segmenten */
-  --sp-edge: 10px;     /* Abstand der Streifen zum rechten Fensterrand */
+  --sp-edge: 0px;      /* Abstand der Streifen zum rechten Fensterrand: bündig, die Endkappe bildet die runde Fensterecke */
   --sp-seg-mid: 120px; /* mittleres Segment */
   --sp-seg-end: 72px;  /* Abschluss mit gerundetem Ende */
   --sp-pad-y: calc(var(--sp-strip) + 10px);
@@ -256,6 +256,17 @@
 :root[data-fm="spaceship"]:not(.editor-window-root) body::after {
   --sp-main: var(--c-lilac); --sp-mid: var(--c-orange);
 }
+/* Transparente Fensterecken (#95): Das Hauptfenster ist transparent (tauri.conf.json). Der Körper malt keinen
+   Hintergrund mehr (sonst würde er als Canvas die ganze Fläche füllen); stattdessen deckt html::before die Fläche
+   mit abgerundeten Ecken. Links passt der Radius zu den Bögen, rechts ist er die halbe Streifenhöhe und fluchtet
+   mit der Endkappe. Maximiert/Vollbild (html[data-zoomed], vom Frontend gesetzt) und niedrige Fenster: eckig und deckend. */
+:root[data-fm="spaceship"]:not(.editor-window-root) { background: transparent; }
+:root[data-fm="spaceship"]:not(.editor-window-root) body { background: transparent; }
+:root[data-fm="spaceship"]:not(.editor-window-root)::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: var(--bg);
+  border-radius: var(--sp-outer) calc(var(--sp-strip) / 2) calc(var(--sp-strip) / 2) var(--sp-outer);
+}
+:root[data-fm="spaceship"]:not(.editor-window-root)[data-zoomed]::before { border-radius: 0; }
 /* oben: Bogenarm links, Streifen mit drei Segmenten, konkave Innenecke */
 :root[data-fm="spaceship"]:not(.editor-window-root) body::before {
   top: 0; border-top-left-radius: var(--sp-outer);
@@ -311,6 +322,7 @@
   :root[data-fm="spaceship"]:not(.editor-window-root) body { padding: 10px max(10px, env(safe-area-inset-right, 0px)) 10px max(10px, env(safe-area-inset-left, 0px)); }
   :root[data-fm="spaceship"]:not(.editor-window-root) body::before,
   :root[data-fm="spaceship"]:not(.editor-window-root) body::after { display: none; }
+  :root[data-fm="spaceship"]:not(.editor-window-root)::before { border-radius: 0; }
 }
 
 /* Nachbesserung nach dem VM-Test */
