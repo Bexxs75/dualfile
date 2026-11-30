@@ -69,7 +69,7 @@ pub(crate) fn quote_exec(exe: &Path) -> io::Result<String> {
 
 pub fn render(exe: &Path) -> io::Result<String> {
     let exec = quote_exec(exe)?;
-    Ok(format!("[Desktop Entry]\nType=Application\nName=Dualfile\nComment=Two-pane file manager\nComment[de]=Zwei-Fenster-Dateimanager\nExec={exec}\nIcon={ID}\nTerminal=false\nCategories=Utility;FileManager;\nStartupWMClass={ID}\n{MARKER}\n"))
+    Ok(format!("[Desktop Entry]\nType=Application\nName=Dualfile\nComment=Two-pane file manager\nComment[de]=Zwei-Fenster-Dateimanager\nExec={exec} %U\nIcon={ID}\nTerminal=false\nCategories=Utility;FileManager;\nMimeType=inode/directory;\nStartupWMClass={ID}\n{MARKER}\n"))
 }
 
 /// Replaces `path` in one step, so a reader never sees a half-written entry.
@@ -368,9 +368,30 @@ mod tests {
     }
 
     #[test]
+    fn entry_accepts_folders_and_files_from_other_programs() {
+        let s = render(Path::new("/opt/Dualfile.AppImage")).unwrap();
+        assert!(s.contains("\nExec=\"/opt/Dualfile.AppImage\" %U\n"));
+        assert!(s.contains("\nMimeType=inode/directory;\n"));
+    }
+    #[test]
+    fn refresh_rewrites_an_old_owned_entry_without_the_field_code() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = DesktopEntry::with_packaging(home.path().to_owned(), Packaging::AppImage)
+            .unwrap();
+        let exe = Path::new("/opt/Dualfile.AppImage");
+        let old = format!(
+            "[Desktop Entry]\nType=Application\nName=Dualfile\nExec=\"/opt/Dualfile.AppImage\"\nIcon={ID}\n{MARKER}\n"
+        );
+        entry.write(&entry.entry(), old.as_bytes()).unwrap();
+        entry.refresh(exe).unwrap();
+        let now = fs::read_to_string(entry.entry()).unwrap();
+        assert_eq!(now, render(exe).unwrap());
+        assert!(now.contains(" %U\n"));
+    }
+    #[test]
     fn quotes_spaces_percent_and_shell_characters() {
         let s = render(Path::new("/tmp/My App/$cash`x\"%.AppImage")).unwrap();
-        assert!(s.contains("Exec=\"/tmp/My App/\\\\$cash\\\\`x\\\\\"%%.AppImage\"\n"));
+        assert!(s.contains("Exec=\"/tmp/My App/\\\\$cash\\\\`x\\\\\"%%.AppImage\" %U\n"));
         assert!(render(Path::new("/tmp/x\nExec=evil")).is_err());
         assert!(render(Path::new("relative")).is_err());
     }

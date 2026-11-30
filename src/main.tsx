@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { createRuntime } from "./app/runtime";
 import { createApi } from "./ipc/factory";
+import { startZoomWatch } from "./app/zoomed";
 
 // Im Tauri-Fenster trägt der Rust-Kern die API; im Browser-Entwurf die Mock-API.
 const api = createApi();
@@ -25,6 +26,7 @@ if (new URLSearchParams(location.search).get("view") === "connection-editor") {
 } else {
   // Nur für die Sichtprüfung (VITE_DEMO=1 beim Bauen); im normalen Bau entfällt dieser Zweig vollständig.
   const runtime = import.meta.env.VITE_DEMO ? createRuntime(api) : undefined;
+  void startZoomWatch().catch(() => { document.documentElement.dataset.zoomed = "1"; });
   root.render(<App api={api} runtime={runtime} />);
   if (runtime) void import("./devDemo").then((demo) => demo.runDemo(runtime));
 }

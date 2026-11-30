@@ -146,6 +146,15 @@ export function createTauriApi(): DualfileApi {
       }).catch(() => console.error("undo events unavailable"));
       return () => { active = false; stop?.(); };
     },
+    takeLaunchTargets: () => call("take_launch_targets"),
+    onLaunchTargets(handler) {
+      let active = true;
+      let stop: (() => void) | undefined;
+      void listen("open-targets", () => { if (active) handler(); }).then((unlisten) => {
+        if (active) stop = unlisten; else unlisten();
+      }).catch(() => console.error("launch target events unavailable"));
+      return () => { active = false; stop?.(); };
+    },
     onNativeDrop(handler) {
       let active = true;
       let stop: (() => void) | undefined;

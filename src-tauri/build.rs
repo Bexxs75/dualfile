@@ -20,6 +20,7 @@ const COMMANDS: &[&str] = &[
     "update_install",
     "update_cancel",
     "app_restart",
+    "take_launch_targets",
     "release_open",
     "ssh_prompt_answer",
     "local_drives",

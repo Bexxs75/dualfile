@@ -19,7 +19,8 @@
         "height": 760,
         "minWidth": 900,
         "minHeight": 560,
-        "visible": false
+        "visible": false,
+        "transparent": true
       }
     ],
     "security": {

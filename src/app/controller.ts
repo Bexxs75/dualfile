@@ -844,6 +844,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   let historyInitialized = false;
   let unsubscribeUndo: (() => void) | null = null;
   let unsubscribeNativeDrop: (() => void) | null = null;
+  let unsubscribeLaunch: (() => void) | null = null;
+  let launchReady = false;
   function refreshHistory(): Promise<void> {
     historyQueue = historyQueue.then(async () => {
       const entries = await api.undoList();
@@ -1608,12 +1610,44 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }, saveDelay);
   }
 
+  // ---------------------------------------------------------------- Übergebene Ordner und Dateien
+
+  /** Ordner aus der Kommandozeile (xdg-open, „Im Ordner anzeigen“): je ein Tab im aktiven Fenster; eine Datei markiert sich im Elternordner. */
+  async function openLaunchTargets(): Promise<void> {
+    let batch;
+    try {
+      batch = await api.takeLaunchTargets();
+    } catch {
+      return; // ohne Backend-Warteschlange (Vorschau, Test) gibt es nichts zu öffnen
+    }
+    if (disposed) return;
+    const w = get().active;
+    for (const target of batch.targets) {
+      const existing = tabs.findTab(get().windows[w], target.dir);
+      if (existing >= 0) {
+        selectTab(w, existing);
+        if (target.select !== null) await navigateTo(w, target.dir, target.select);
+        continue;
+      }
+      dispatch({ type: "window", w, update: (win) => tabs.openFolderTab(win, target.dir) });
+      const index = get().windows[w].activeTab;
+      // Kann der Ordner nicht gelesen werden, bleibt kein leerer Tab zurück.
+      await navigateTo(w, target.dir, target.select, (error) => {
+        fail(error, { path: target.dir });
+        windowCommand(w, (win) => tabs.closeTab(win, index), true);
+      });
+    }
+    if (batch.skipped > 0) toast(tr("toast.launchSkipped", { count: batch.skipped }), "error");
+  }
+
   // ---------------------------------------------------------------- Start und Ende
 
   async function start(): Promise<void> {
     unsubscribeEvents = api.onEvent(handleEvent);
     unsubscribeUndo = api.onUndoChanged(() => void refreshHistory());
     unsubscribeNativeDrop = api.onNativeDrop(nativeDropEvent);
+    // Only a signal: the targets sit in the backend queue, so an event before the UI is ready is not lost.
+    unsubscribeLaunch = api.onLaunchTargets(() => { if (launchReady) void openLaunchTargets(); });
     await refreshHistory();
     await refreshConnections();
     try {
@@ -1640,6 +1674,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       }
       await Promise.all([reload(0), reload(1)]);
       for (const status of await api.jobs()) handleEvent({ type: "job", status });
+      launchReady = true;
+      await openLaunchTargets();
     } catch (error) {
       if (!disposed) fail(error);
     }
@@ -1655,6 +1691,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     unsubscribeEvents?.();
     unsubscribeUndo?.();
     unsubscribeNativeDrop?.();
+    unsubscribeLaunch?.();
     unsubscribeStore?.();
     if (watchedKey !== "") api.watch([]).catch(() => undefined);
     timerHandles.forEach((handle) => timers.clear(handle));

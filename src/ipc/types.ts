@@ -1,6 +1,11 @@
 // Vertrag zwischen Oberfläche und Rust-Kern (`dualfile-core`). Spiegelt die Rust-Typen;
 // Teil 1c verdrahtet ihn mit den Tauri-Befehlen. Die Oberfläche greift nur hierüber auf Dateien zu.
 
+/** A folder to open at launch; for a file argument `select` names the file inside `dir`. */
+export interface LaunchTarget { dir: string; select: string | null }
+/** `skipped` counts arguments that could not be opened (missing, unreadable, remote host). */
+export interface LaunchBatch { targets: LaunchTarget[]; skipped: number }
+
 export type EntryKind = "file" | "dir" | "symlink";
 
 /** Ort und Größe der Logdatei; `path` mit `~` statt Home-Ordner. */
