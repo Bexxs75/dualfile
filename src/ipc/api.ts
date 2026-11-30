@@ -98,6 +98,10 @@ export interface DualfileApi extends SystemApi {
   onUndoChanged(handler: () => void): () => void;
   /** Files dragged in from outside (file manager, desktop); positions are CSS pixels relative to the window. */
   onNativeDrop(handler: (event: NativeDropEvent) => void): () => void;
+  /** Folders and files named on the command line (xdg-open, "Show in folder"); handed over once. */
+  takeLaunchTargets(): Promise<import("./types").LaunchBatch>;
+  /** Fires when a running instance received new targets; fetch them with `takeLaunchTargets`. */
+  onLaunchTargets(handler: () => void): () => void;
   discoverySnapshot(): Promise<import("./types").DiscoveredService[]>;
   placesSnapshot(): Promise<import("./types").PlacesSnapshot>;
   placesSpace(path: string): Promise<{ available: number; total: number } | null>;

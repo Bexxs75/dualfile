@@ -794,6 +794,8 @@ const de = {
   "toast.folderCreated": "Ordner „{name}“ angelegt.",
   "toast.fileCreated": "Datei „{name}“ angelegt.",
   "toast.pathCopied": "Pfad kopiert.",
+  "toast.launchSkipped.one": "Ein übergebener Pfad konnte nicht geöffnet werden.",
+  "toast.launchSkipped.other": "{count} übergebene Pfade konnten nicht geöffnet werden.",
   "toast.nothingToUndo": "Es gibt nichts zum Rückgängigmachen.",
   "toast.noUndoForCopyMove": "Kopieren und Verschieben lassen sich nicht rückgängig machen.",
 

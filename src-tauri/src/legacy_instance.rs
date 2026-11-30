@@ -1,6 +1,6 @@
 //! Keep the old single-instance endpoint alive as a compatibility alias. A file lock would
 //! not protect against 0.4.0, which does not take it. Both identities use the same session bus.
-use crate::{desktop_entry::OLD_ID, system};
+use crate::desktop_entry::OLD_ID;
 use tauri::{plugin::TauriPlugin, Manager, Wry};
 use zbus::blocking::{fdo::DBusProxy, Connection};
 
@@ -8,10 +8,10 @@ struct LegacyEndpoint(tauri::AppHandle);
 
 #[zbus::interface(name = "org.SingleInstance.DBus")]
 impl LegacyEndpoint {
-    fn execute_callback(&self, _argv: Vec<String>, _cwd: String) {
-        if let Some(window) = self.0.get_webview_window("main") {
-            system::bring_to_front(&window);
-        }
+    // A second start of this version reaches the running instance through this endpoint (the
+    // single-instance plugin comes after it), so the arguments are handled here as well.
+    fn execute_callback(&self, argv: Vec<String>, cwd: String) {
+        crate::handle_launch(&self.0, argv.into_iter().skip(1), &cwd);
     }
 }
 

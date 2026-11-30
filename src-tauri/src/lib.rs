@@ -21,6 +21,7 @@ mod discovery;
 mod item_error;
 mod keychain;
 mod lanes;
+mod launch_targets;
 #[cfg(target_os = "linux")]
 mod legacy_instance;
 mod mount_guard;
@@ -119,6 +120,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             autostart::minimized_requested(std::env::args_os()),
             settings.tray_enabled,
         );
+    }
+    // Folders and files named on the command line (xdg-open, "Show in folder"): kept until the
+    // web view has loaded and asks for them.
+    if let Some(queue) = app.try_state::<launch_targets::LaunchQueue>() {
+        queue.push(launch_targets::parse(
+            std::env::args_os().skip(1),
+            &std::env::current_dir().unwrap_or_default(),
+        ));
     }
     state
         .discovery
@@ -236,22 +245,39 @@ fn on_run_event(handle: &tauri::AppHandle, event: RunEvent) {
     }
 }
 
+/// A second start (or the old endpoint) handed over its arguments: queue the folders and
+/// files, tell the web view, and bring the window to the front as before.
+pub(crate) fn handle_launch(
+    app: &tauri::AppHandle,
+    args: impl IntoIterator<Item = String>,
+    cwd: &str,
+) {
+    let batch = launch_targets::parse(args, std::path::Path::new(cwd));
+    if !batch.is_empty() {
+        if let Some(queue) = app.try_state::<launch_targets::LaunchQueue>() {
+            queue.push(batch);
+            let _ = app.emit(launch_targets::OPEN_TARGETS_EVENT, ());
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        system::bring_to_front(&window);
+    }
+}
+
 pub fn run() {
     // Wayland application id = start-menu entry name, so the compositor finds the
     // entry (and its icon) for the title bar as well as the task bar.
     #[cfg(target_os = "linux")]
     gtk::glib::set_prgname(Some(desktop_entry::ID));
     diagnostics::install_panic_hook();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(launch_targets::LaunchQueue::default());
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(legacy_instance::plugin());
     let builder = builder
         // Both instance guards precede migration and state construction. The legacy
         // endpoint also activates 0.4.0 and handles old executables started after us.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                system::bring_to_front(&window);
-            }
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            handle_launch(app, args.into_iter().skip(1), &cwd);
         }))
         .plugin(diagnostics::plugin())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -300,6 +326,7 @@ pub fn run() {
             system::update_cancel,
             system::app_restart,
             system::release_open,
+            launch_targets::take_launch_targets,
             commands::undo_list,
             commands::undo_run,
             commands::ssh_prompt_answer,

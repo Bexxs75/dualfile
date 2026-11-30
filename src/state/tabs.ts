@@ -54,6 +54,18 @@ export function newTab(w: WindowState): WindowState {
   return { tabs, activeTab: w.activeTab + 1 };
 }
 
+/** Existing tab showing exactly this folder, or -1. */
+export const findTab = (w: WindowState, path: string): number => {
+  const target = normalizePath(path);
+  return w.tabs.findIndex((tab) => tab.path === target);
+};
+
+/** A fresh tab (no history, no lock) for `path`, right next to the active one, becomes active. */
+export function openFolderTab(w: WindowState, path: string): WindowState {
+  const tabs = [...w.tabs.slice(0, w.activeTab + 1), createTab(path, activeTab(w).sort), ...w.tabs.slice(w.activeTab + 1)];
+  return { tabs, activeTab: w.activeTab + 1 };
+}
+
 /**
  * Strg+W. Der letzte Tab bleibt – ein Fenster ohne Tab hätte keinen Pfad. Schließt man einen Tab
  * vor dem aktiven, wandert der Index mit, damit derselbe Tab aktiv bleibt.

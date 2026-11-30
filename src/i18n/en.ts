@@ -797,6 +797,8 @@ const en: Record<keyof typeof de, string> = {
   "toast.folderCreated": "Folder “{name}” created.",
   "toast.fileCreated": "File “{name}” created.",
   "toast.pathCopied": "Path copied.",
+  "toast.launchSkipped.one": "One of the given paths could not be opened.",
+  "toast.launchSkipped.other": "{count} of the given paths could not be opened.",
   "toast.nothingToUndo": "There is nothing to undo.",
   "toast.noUndoForCopyMove": "Copy and move cannot be undone.",
 

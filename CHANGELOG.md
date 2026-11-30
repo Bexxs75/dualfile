@@ -5,6 +5,11 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Added
+
+- Dualfile now shows the folders and files it is given. When Dualfile is your default file manager, "Show in folder" in a browser (or `xdg-open <folder>`) opens the folder in a new tab of the active pane; if the folder is already open in a tab, that tab is selected. A file opens its folder with the file selected. `dualfile [--minimized] [PATH or file:// URI …]` accepts up to 20 local targets (relative paths are resolved against the calling program's folder); other schemes such as `trash:` or `smb:` are ignored, and a path that cannot be opened shows a short notice. With a running Dualfile the window is brought to the front as before.
+- The start-menu entry (and the Flatpak entry) now declares `inode/directory`, so Dualfile appears in the system's choice of file managers, and passes the given paths on (`%U`). An entry written by an earlier version is rewritten automatically at the next start.
+
 ## [0.4.13] - 2026-11-29
 
 ### Added
