@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { setupApp } from "../test-utils";
 import { defaultSettings } from "../app/state";
@@ -371,4 +371,31 @@ test("Alles zurücksetzen also forgets the remembered window size and returns to
   await app.user.click(app.dlg.getByRole("button", { name: /Wirklich alles zurücksetzen/ }));
   expect(app.state().settingsWindowSizeMode).toBe("ask");
   expect(app.state().settingsWindowSize).toEqual({ width: 0, height: 0 });
+});
+
+
+test("folder integration requires an explicit click and can be undone with one click", async () => {
+  const set = vi.fn(async (_enabled: boolean) => {});
+  let enabled = false;
+  const app = await setup({}, api => ({ ...api,
+    systemStatus: async () => ({ appImage: true, startMenuExists: true, autostart: "off", folderIntegration: { enabled, otherOwner: true, error: null } }),
+    folderIntegrationSet: async value => { await set(value); enabled = value; },
+  }));
+  await app.user.click(app.dlg.getByRole("tab", { name: "Allgemein" }));
+  const checkbox = app.dlg.getByRole("checkbox", { name: "Ordner aus anderen Programmen in Dualfile öffnen" });
+  expect(checkbox).not.toBeChecked();
+  expect(set).not.toHaveBeenCalled();
+  await app.user.click(checkbox);
+  await waitFor(() => expect(checkbox).toBeChecked());
+  expect(set).toHaveBeenLastCalledWith(true);
+  expect(app.dlg.getByText(/Ein anderer Dateimanager hält/)).toBeInTheDocument();
+  await app.user.click(checkbox);
+  await waitFor(() => expect(checkbox).not.toBeChecked());
+  expect(set).toHaveBeenLastCalledWith(false);
+});
+
+test("Flatpak hides host folder integration", async () => {
+  const app = await setup({}, api => ({ ...api, systemStatus: async () => ({ packaging: "flatpak", appImage: false, startMenuExists: false, autostart: "off" }) }));
+  await app.user.click(app.dlg.getByRole("tab", { name: "Allgemein" }));
+  expect(app.dlg.queryByRole("checkbox", { name: "Ordner aus anderen Programmen in Dualfile öffnen" })).not.toBeInTheDocument();
 });

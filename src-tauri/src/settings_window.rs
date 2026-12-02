@@ -473,6 +473,11 @@ pub enum SettingsWindowMessage {
         seq: u64,
         enabled: bool,
     },
+    SetFolderIntegration {
+        session: String,
+        seq: u64,
+        enabled: bool,
+    },
     SetStartMenu {
         session: String,
         seq: u64,
@@ -499,6 +504,7 @@ impl SettingsWindowMessage {
             | Self::CheckUpdates { session, seq }
             | Self::RefreshStatus { session, seq }
             | Self::SetTray { session, seq, .. }
+            | Self::SetFolderIntegration { session, seq, .. }
             | Self::SetStartMenu { session, seq, .. }
             | Self::SetAutostart { session, seq, .. }
             | Self::Flush { session, seq } => (session, *seq),

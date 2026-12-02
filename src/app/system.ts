@@ -147,6 +147,13 @@ export function createSystemController(api: SystemApi, getSettings: () => Settin
       await save();
       set({ prompt: false });
     },
+    async setFolderIntegration(enabled: boolean) {
+      await queued(async () => {
+        if ((state.status ?? await reload()).packaging === "flatpak") return;
+        try { await api.folderIntegrationSet(enabled); }
+        finally { await reload(); }
+      });
+    },
     async setStartMenu(enabled: boolean) {
       if ((state.status ?? await queued(reload)).packaging === "flatpak") return;
       await api.startMenuSet(enabled);

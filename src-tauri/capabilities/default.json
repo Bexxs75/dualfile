@@ -127,6 +127,7 @@
     "allow-similar-thumbnail",
     "allow-similar-trash",
     "allow-system-status",
+    "allow-folder-integration-set",
     "allow-start-menu-set",
     "allow-autostart-set",
     "allow-tray-set",

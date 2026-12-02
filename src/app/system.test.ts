@@ -8,6 +8,7 @@ function fixture(appImage = true) {
   let busy = false;
   const api: SystemApi = {
     systemStatus: vi.fn(async () => ({ appImage, startMenuExists: false, autostart: "off" as const })),
+    folderIntegrationSet: vi.fn(async () => {}),
     startMenuSet: vi.fn(async () => {}), traySet: vi.fn(async () => true),
     autostartSet: vi.fn(async (mode: AutostartMode) => mode),
     updateCheck: vi.fn(async () => ({ version: "1.2.0", notes: "Release notes" })),

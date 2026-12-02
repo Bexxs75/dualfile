@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-folder-integration-set"
+description = "Enables the folder_integration_set command without any pre-configured scope."
+commands.allow = ["folder_integration_set"]
+
+[[permission]]
+identifier = "deny-folder-integration-set"
+description = "Denies the folder_integration_set command without any pre-configured scope."
+commands.deny = ["folder_integration_set"]

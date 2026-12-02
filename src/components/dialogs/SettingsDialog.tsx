@@ -205,7 +205,7 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
   const entries = catalog.filter(entry => (entry.id !== "checkUpdatesOnStart" || (systemState.status && systemState.status.packaging !== "flatpak")) && settingVisible(settings, entry.id) && (!modified || settingChanged(settings, base, entry.id)) && matches(settingSearch(entry, tr)));
   const commands = REBINDABLE_COMMANDS.filter(command => (!modified || changedKeys.includes(command)) && matches(`${tr("settings.section.tastatur")} ${tr("settings.keys.help")} ${tr(`keys.cmd.${command}` as TranslationKey)} ${bindings[command]}`));
   const actions = actionCatalog.filter(action =>
-    (action.id !== "startMenu" || (systemState.status && systemState.status.packaging !== "flatpak")) &&
+    ((action.id !== "startMenu" && action.id !== "folderIntegration") || (systemState.status && systemState.status.packaging !== "flatpak")) &&
     (!modified || action.id === "autostart" && autostartChanged) &&
     matches([tr(`settings.section.${action.section}`), action.group ? tr(`settings.group.${action.group}` as TranslationKey) : "", ...action.text.map(key => tr(key))].join(" "))
   );
@@ -235,13 +235,13 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
       <div className="setting-reset">{settingChanged(settings, base, entry.id) && <>{dot}<button className="link" type="button" aria-label={`${tr("settings.reset")}: ${tr(entry.label)}`} onClick={() => reset(entry)}>{tr("settings.reset")}</button></>}</div>
     </div>;
   };
-  const renderAction = (id: string) => <div key={id} className="settings-action">{id === "autostart" || id === "startMenu" ? <SystemSettings field={id} query={query} onReset={id === "autostart" && autostartChanged ? () => void resetAutostart() : undefined} /> : id === "about" ? <AboutSettings query={query} /> : id === "updates" ? <UpdateSettings query={query} /> : <TroubleshootSettings query={query} />}</div>;
+  const renderAction = (id: string) => <div key={id} className="settings-action">{id === "autostart" || id === "startMenu" || id === "folderIntegration" ? <SystemSettings field={id} query={query} onReset={id === "autostart" && autostartChanged ? () => void resetAutostart() : undefined} /> : id === "about" ? <AboutSettings query={query} /> : id === "updates" ? <UpdateSettings query={query} /> : <TroubleshootSettings query={query} />}</div>;
   const renderSection = (section: Section) => {
     const selected = entries.filter(e => e.section === section);
     return <section key={section} className="settings-page">
       {filtering ? <h2><button className="link" onClick={() => open(section)}><Highlight text={tr(`settings.section.${section}`)} query={query} /></button></h2> : <><h2>{tr(`settings.section.${section}`)}</h2><p className="muted">{tr(`settings.sub.${section}`)}</p></>}
       {!filtering && (section === "darstellung" || section === "dateiliste") && <SettingsPreview />}
-      {[...new Set(selected.map(entry => entry.group))].map(group => <section className="settings-group" key={group}><h3><Highlight text={tr(`settings.group.${group}` as TranslationKey)} query={query} /></h3>{section === "allgemein" && group === "start" && actions.filter(a => a.id === "autostart").map(a => renderAction(a.id))}{selected.filter(entry => entry.group === group && (filtering || entry.kind !== "check")).map(row)}{!filtering && selected.some(entry => entry.group === group && entry.kind === "check") && <fieldset className="settings-extra-columns"><legend>{tr("settings.extraColumns")}</legend><div>{selected.filter(entry => entry.group === group && entry.kind === "check").map(row)}</div></fieldset>}{section === "allgemein" && group === "start" && actions.filter(a => a.id === "startMenu").map(a => renderAction(a.id))}</section>)}
+      {[...new Set(selected.map(entry => entry.group))].map(group => <section className="settings-group" key={group}><h3><Highlight text={tr(`settings.group.${group}` as TranslationKey)} query={query} /></h3>{section === "allgemein" && group === "start" && actions.filter(a => a.id === "autostart").map(a => renderAction(a.id))}{selected.filter(entry => entry.group === group && (filtering || entry.kind !== "check")).map(row)}{!filtering && selected.some(entry => entry.group === group && entry.kind === "check") && <fieldset className="settings-extra-columns"><legend>{tr("settings.extraColumns")}</legend><div>{selected.filter(entry => entry.group === group && entry.kind === "check").map(row)}</div></fieldset>}{section === "allgemein" && group === "start" && actions.filter(a => a.id === "startMenu" || a.id === "folderIntegration").map(a => renderAction(a.id))}</section>)}
       {actions.filter(a => a.section === section && (section !== "allgemein" || !selected.some(e => e.group === "start"))).map(a => renderAction(a.id))}
       {section === "tastatur" && <KeybindingsSettings commands={commands} query={query} />}
     </section>;

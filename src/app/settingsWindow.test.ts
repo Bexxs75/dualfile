@@ -294,3 +294,17 @@ test("hiding 40 maximum-length sidebar keys after an empty start keeps the snaps
   expect(snapshot.base).toEqual({ changed: { fontSize: startFont }, autostart: "off" });
   b.stop();
 });
+
+
+test("bridge applies explicit folder integration and relays errors", async () => {
+  const b = await bridge();
+  const set = vi.spyOn(b.api, "folderIntegrationSet");
+  expect(set).not.toHaveBeenCalled();
+  b.receive({ session: "s1", seq: 1, kind: "setFolderIntegration", enabled: true });
+  await vi.waitFor(() => expect(b.push.mock.lastCall![0]).toMatchObject({ ack: 1, system: { status: { folderIntegration: { enabled: true } } } }));
+  expect(set).toHaveBeenCalledWith(true);
+  set.mockRejectedValueOnce(new Error("Permission denied"));
+  b.receive({ session: "s1", seq: 2, kind: "setFolderIntegration", enabled: false });
+  await vi.waitFor(() => expect(b.push.mock.lastCall![0]).toMatchObject({ ack: 2, errors: [{ seq: 2, message: "Permission denied" }] }));
+  b.stop();
+});

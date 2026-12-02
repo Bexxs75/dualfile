@@ -20,6 +20,7 @@ mod diagnostics;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod filemanager1;
+mod folder_integration;
 mod item_error;
 mod keychain;
 mod lanes;
@@ -327,6 +328,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_close,
             system::system_status,
+            folder_integration::folder_integration_set,
             system::start_menu_set,
             system::autostart_set,
             system::tray_set,
