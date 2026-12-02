@@ -5,9 +5,23 @@
 //! The name is requested without `ReplaceExisting` and with `DoNotQueue`, so a running Nautilus,
 //! Dolphin or Thunar is never displaced. When the name is taken or there is no session bus,
 //! Dualfile runs normally and only writes a line to the log. The service answers only while
-//! Dualfile is running (no D-Bus activation file is installed).
+//! Dualfile is running; opt-in activation is managed by folder_integration.
 use tauri::{plugin::TauriPlugin, Manager, Wry};
 use zbus::blocking::Connection;
+
+static OTHER_OWNER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn other_owner() -> bool {
+    if !OTHER_OWNER.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let query = || -> zbus::Result<bool> {
+        let connection = zbus::blocking::connection::Builder::session()?
+            .method_timeout(Duration::from_secs(2))
+            .build()?;
+        Ok(zbus::blocking::fdo::DBusProxy::new(&connection)?.name_has_owner(NAME.try_into()?)?)
+    };
+    query().unwrap_or(true)
+}
 
 const NAME: &str = "org.freedesktop.FileManager1";
 const PATH: &str = "/org/freedesktop/FileManager1";
@@ -20,13 +34,73 @@ const MAX_URIS: usize = 100;
 /// because every kept entry starts with `file:`.
 fn uris_to_args(uris: &[String]) -> Vec<String> {
     uris.iter()
-        .filter(|uri| {
-            uri.get(..5)
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
-        })
         .take(MAX_URIS)
+        .filter(|uri| {
+            uri.len() <= crate::launch_targets::MAX_ARG_LEN
+                && uri
+                    .get(..5)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+        })
         .cloned()
         .collect()
+}
+
+// One outstanding filesystem probe across both D-Bus endpoints. A timeout discards
+// its result but retains the busy slot until the OS call returns (stat cannot be cancelled).
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+#[derive(Default)]
+struct Admission {
+    busy: bool,
+    last: Option<Instant>,
+}
+impl Admission {
+    fn admit(&mut self, now: Instant) -> bool {
+        if self.busy
+            || self
+                .last
+                .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.busy = true;
+        self.last = Some(now);
+        true
+    }
+}
+static ADMISSION: Mutex<Admission> = Mutex::new(Admission {
+    busy: false,
+    last: None,
+});
+struct Busy;
+impl Drop for Busy {
+    fn drop(&mut self) {
+        ADMISSION.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
+    }
+}
+pub(crate) fn submit(app: &tauri::AppHandle, args: impl FnOnce() -> Vec<String>, cwd: &str) {
+    if cwd.len() > 4096
+        || !ADMISSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .admit(Instant::now())
+    {
+        return;
+    }
+    let guard = Busy;
+    let args = args();
+    let cwd = cwd.to_owned();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let job = tauri::async_runtime::spawn_blocking(move || {
+            let _guard = guard;
+            crate::launch_targets::parse(args, std::path::Path::new(&cwd))
+        });
+        match tokio::time::timeout(Duration::from_secs(2), job).await {
+            Ok(Ok(batch)) => crate::deliver_launch(&app, batch),
+            _ => log::warn!("FileManager1: filesystem probe failed or timed out"),
+        }
+    });
 }
 
 struct FileManager(tauri::AppHandle);
@@ -35,7 +109,7 @@ impl FileManager {
     fn open(&self, uris: &[String]) {
         // `/` as the working folder: absolute `file:` URIs do not depend on it. An empty list
         // changes nothing but still brings the window to the front.
-        crate::handle_launch(&self.0, uris_to_args(uris), "/");
+        submit(&self.0, || uris_to_args(uris), "/");
     }
 }
 
@@ -116,6 +190,7 @@ pub fn plugin() -> TauriPlugin<Wry> {
                         handle.resources_table().add(FileManagerLock(connection));
                     }
                     Claim::Taken => {
+                        OTHER_OWNER.store(true, std::sync::atomic::Ordering::Relaxed);
                         log::info!("FileManager1: {NAME} is owned by another program, not offered.")
                     }
                     Claim::Failed(e) => log::warn!("FileManager1: could not claim {NAME}: {e}"),
@@ -137,6 +212,26 @@ mod tests {
     }
     fn open(uris: &[String]) -> crate::launch_targets::LaunchBatch {
         parse(uris_to_args(uris), Path::new("/"))
+    }
+
+    #[test]
+    fn admission_bounds_rate_and_outstanding_probes_without_wall_clock_waits() {
+        let now = Instant::now();
+        let mut gate = Admission::default();
+        assert!(gate.admit(now));
+        assert!(!gate.admit(now + Duration::from_secs(10))); // still blocked in stat
+        gate.busy = false;
+        assert!(!gate.admit(now + Duration::from_millis(999)));
+        assert!(gate.admit(now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn rejects_oversized_input_before_cloning_and_bounds_inspection() {
+        let long = format!("file:///{}", "a".repeat(crate::launch_targets::MAX_ARG_LEN));
+        assert!(uris_to_args(&[long]).is_empty());
+        let mut input = vec!["https://example.test/".into(); MAX_URIS];
+        input.push("file:///tmp".into());
+        assert!(uris_to_args(&input).is_empty());
     }
 
     #[test]

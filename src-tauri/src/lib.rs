@@ -255,6 +255,10 @@ pub(crate) fn handle_launch(
     cwd: &str,
 ) {
     let batch = launch_targets::parse(args, std::path::Path::new(cwd));
+    deliver_launch(app, batch);
+}
+
+pub(crate) fn deliver_launch(app: &tauri::AppHandle, batch: launch_targets::LaunchBatch) {
     if !batch.is_empty() {
         if let Some(queue) = app.try_state::<launch_targets::LaunchQueue>() {
             queue.push(batch);

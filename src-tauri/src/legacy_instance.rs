@@ -11,7 +11,17 @@ impl LegacyEndpoint {
     // A second start of this version reaches the running instance through this endpoint (the
     // single-instance plugin comes after it), so the arguments are handled here as well.
     fn execute_callback(&self, argv: Vec<String>, cwd: String) {
-        crate::handle_launch(&self.0, argv.into_iter().skip(1), &cwd);
+        crate::filemanager1::submit(
+            &self.0,
+            || {
+                argv.into_iter()
+                    .skip(1)
+                    .take(100)
+                    .filter(|arg| arg.len() <= crate::launch_targets::MAX_ARG_LEN)
+                    .collect()
+            },
+            &cwd,
+        );
     }
 }
 
