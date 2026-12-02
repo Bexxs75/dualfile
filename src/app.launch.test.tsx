@@ -1,5 +1,6 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
+import { createTab } from "./state/tabs";
 import type { LaunchBatch } from "./ipc/types";
 import { DOCS, DOWNLOADS, HOME, setupApp } from "./test-utils";
 
@@ -27,6 +28,40 @@ const win0 = (app: Awaited<ReturnType<typeof setupApp>>) => state(app).windows[0
 const toastTexts = (app: Awaited<ReturnType<typeof setupApp>>) => state(app).toasts.map((t) => t.text);
 
 describe("Übergebene Ordner und Dateien", () => {
+  test("two launch events serialize while the first listing is still pending", async () => {
+    const q = launchApi(empty);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let entered = false;
+    const app = await setupApp({ wrap: api => ({ ...q.wrap(api), list: async (...args) => {
+      if (args[0] === DOCS) { entered = true; await blocked; }
+      return api.list(...args);
+    } }) });
+    act(() => q.push({ targets: [{ dir: DOCS, select: "notizen.txt" }], skipped: 0 }));
+    await waitFor(() => expect(entered).toBe(true));
+    act(() => q.push({ targets: [{ dir: HOME, select: null }], skipped: 0 }));
+    expect(win0(app).tabs[win0(app).activeTab]?.path).toBe(DOCS);
+    await act(async () => { release(); });
+    await waitFor(() => expect(win0(app).tabs[win0(app).activeTab]?.path).toBe(HOME));
+    expect(win0(app).tabs.find(tab => tab.path === DOCS)?.selection.focusedName).toBe("notizen.txt");
+  });
+
+  test("a failed launch closes only its own tab after tab positions change", async () => {
+    const q = launchApi(empty);
+    let reject!: (error: Error) => void;
+    let entered = false;
+    const failed = new Promise<never>((_, no) => { reject = no; });
+    const app = await setupApp({ wrap: api => ({ ...q.wrap(api), list: (...args) => {
+      if (args[0] === "/unreadable") { entered = true; return failed; }
+      return api.list(...args);
+    } }) });
+    act(() => q.push({ targets: [{ dir: "/unreadable", select: null }], skipped: 0 }));
+    await waitFor(() => expect(entered).toBe(true));
+    act(() => app.runtime.store.dispatch({ type: "window", w: 0, update: win => ({ ...win, tabs: [createTab(DOCS), ...win.tabs], activeTab: win.activeTab + 1 }) }));
+    await act(async () => { reject(new Error("unreadable")); });
+    await waitFor(() => expect(win0(app).tabs.map(tab => tab.path)).toEqual([DOCS, HOME]));
+  });
+
   test("ohne Ziele bleibt alles wie bisher", async () => {
     const q = launchApi(empty);
     const app = await setupApp({ wrap: q.wrap });
