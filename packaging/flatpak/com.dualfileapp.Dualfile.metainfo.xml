@@ -25,6 +25,122 @@
   <!-- TODO: URL nach Upload der Screenshots auf dualfileapp.com -->
   <!-- BEGIN GENERATED RELEASES -->
   <releases>
+    <release version="0.4.14" date="2026-11-30">
+      <description>
+        <ul>
+          <li>Spaceship design: the window corners are now transparent instead of black. The right-hand stripe runs to the edge with a rounded cap. Maximized and full-screen windows and low windows stay square-cornered.</li>
+          <li>Dualfile now shows the folders and files it is given. When Dualfile is your default file manager, &quot;Show in folder&quot; in a browser (or xdg-open &lt;folder&gt;) opens the folder in a new tab of the active pane; if the folder is already open in a tab, that tab is selected. A file opens its folder with the file selected. dualfile [--minimized] [PATH or file:// URI …] accepts up to 20 local targets (relative paths are resolved against the calling program&apos;s folder); other schemes such as trash: or smb: are ignored, and a path that cannot be opened shows a short notice. With a running Dualfile the window is brought to the front as before.</li>
+          <li>The start-menu entry (and the Flatpak entry) now declares inode/directory, so Dualfile appears in the system&apos;s choice of file managers, and passes the given paths on (%U). An entry written by an earlier version is rewritten automatically at the next start.</li>
+          <li>Dualfile now offers the freedesktop service org.freedesktop.FileManager1 on the session bus, so programs that use it (&quot;Show in folder&quot; in Chromium and Chrome, Electron apps and others) open folders and files in Dualfile: ShowFolders opens each folder in a new tab, ShowItems and ShowItemProperties open the containing folder with the item selected (a file given to ShowFolders is treated the same way). The same limits as for the command line apply (local file: URIs only, at most 20, nothing is executed). The name is only claimed when it is free: a running Nautilus, Dolphin or Thunar is never displaced, and Dualfile then simply does not offer the service. The service answers only while Dualfile is running; it does not start Dualfile on demand.</li>
+          <li>For &quot;Show in folder&quot; and xdg-open to reach Dualfile, set it as the default file manager: xdg-mime default com.dualfileapp.Dualfile.desktop inode/directory. The start-menu entry is rewritten after you agree in the start-menu dialog.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.13" date="2026-11-29">
+      <description>
+        <ul>
+          <li>The extract dialog has a new field &quot;Extract into folder (will be created)&quot;. The folder is created inside the destination folder and the contents are unpacked into it. When you extract a whole archive (&quot;Extract here&quot; or &quot;Extract …&quot; on an archive file), the field is pre-filled with the archive name without its ending, and leaving it empty uses that name too. When you extract single entries from an open archive (F5), an empty field extracts straight into the destination folder as before.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.12" date="2026-11-29">
+      <description>
+        <ul>
+          <li>Right-click on an archive file now also offers &quot;Extract here&quot;, which unpacks the archive contents directly into the folder the archive is in. &quot;Extract …&quot; still unpacks into the other pane. Both work for every archive type Dualfile opens (zip, 7z, tar, tar.gz/tgz, tar.bz2/tbz2, tar.xz/txz, rar).</li>
+          <li>&quot;Extract …&quot; on an empty archive now says that the archive is empty instead of silently doing nothing.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.11" date="2026-11-29">
+      <description>
+        <ul>
+          <li>Right-click on an archive file (zip, 7z, tar, tar.gz, tar.bz2, tar.xz, rar) now offers &quot;Extract …&quot;. It opens the usual extract dialog and unpacks the top level of the archive into the other pane; the destination can be changed in the dialog.</li>
+          <li>Files inside an archive can be opened with their program by double-click, without unpacking first. Dualfile reads the file into a private temporary copy and opens that; the archive itself stays read-only, so changes to the copy are not written back.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.10" date="2026-11-28">
+      <description>
+        <ul>
+          <li>Code quality release without new features: internal clean-up after a code audit. A lock that a crashed worker thread left behind no longer takes down job handling, connections and trust checks with it. Opening a release link now cleans the AppImage environment like the other places that start the system opener. The very long copy, connect, sync and start-up routines are split into smaller steps, and the unit tests moved into their own files. In the interface, the sidebar, place dialogs and command palette redraw less often, the terminal divider no longer leaves a listener behind when it is closed while dragging, and the browser preview code is no longer shipped inside the program (about 90 kB smaller). Behaviour is unchanged.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.9" date="2026-11-27">
+      <description>
+        <ul>
+          <li>New file: &quot;New file …&quot; in the context menu of the empty area of the file list (below &quot;New folder&quot;) and with Shift+F7 asks for a name and creates an empty file in the current folder; it is then focused in the list. An existing name is never overwritten; the file has no execute bit. It is available wherever &quot;New folder&quot; is (local folders, SFTP/FTP/SMB/WebDAV places) and greyed out in archives and read-only places. In local folders the creation is listed in the undo history and can be undone (the file goes to the trash) while it is still empty (#67).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.8" date="2026-11-26">
+      <description>
+        <ul>
+          <li>New design &quot;Spaceship&quot;: a console look with a black ground, orange, lilac and light-blue pills, narrow capital lettering (Antonio) and a decorative frame of arcs and stripes at the top and bottom. Choose it in Settings &gt; Appearance. The frame is not drawn in secondary windows or when the window is lower than 700 px.</li>
+          <li>New setting &quot;Font weight: Normal / Bold&quot; in Settings &gt; Appearance &gt; Text and rows. It applies to all designs; the terminal stays unchanged.</li>
+          <li>The connection editor and the settings window now take over the chosen design and font weight.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.7" date="2026-11-25">
+      <description>
+        <ul>
+          <li>RAR: the AppImage now carries its own 7-Zip (7zz), so RAR archives open without unrar or 7z installed. An installed unrar is still used first, then the shipped 7zz, then 7zz/7z from the system (#31).</li>
+          <li>Large folders: the file list now only draws the rows that are visible (virtual list). A folder with about 44,000 entries opens in 0.6 s instead of 30 s, sorting and filtering take about 0.3 s, and the web view needs about 0.6 GiB instead of 4 GiB (#63, measured in #28).</li>
+          <li>Settings window: the size can be remembered (ask / always / never) (#62).</li>
+          <li>WebDAV (https) and NFS places known to the system are now offered as their own connections; gio runs on the host inside Flatpak (#31).</li>
+          <li>Licenses: the shipped 7-Zip is LGPL with the unRAR restriction; notice and source link are in THIRD-PARTY-LICENSES.md and docs/third-party-7zip.md (#31).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.6" date="2026-11-25">
+      <description>
+        <ul>
+          <li>Trash view: trash folders on other drives (.Trash-&lt;uid&gt;, .Trash/&lt;uid&gt;) are only listed, restored from or deleted from when they are real folders that belong to you and that nobody else can write to. A trash folder prepared by another account or on a foreign USB stick (for example with a link into your home folder) is now ignored, so &quot;Delete permanently&quot; and &quot;Restore&quot; can no longer delete or move files outside the trash. Your own trash in the home folder works as before (#56).</li>
+          <li>Moving to the trash: on another drive, Dualfile only uses a trash folder there that belongs to you; a prepared or foreign one is never written to, the file goes to the trash in your home folder instead. New trash folders are created readable only by you (mode 700), whatever your umask. Your own trash folders that others could write to (for example created with umask 002) are tightened to 700 and stay visible. On drives without Unix permissions (FAT, exFAT, NTFS mounted for you) the trash is used when the whole drive belongs to you. Restoring an item from a trash on another drive only puts it back onto that drive, and a failed restore no longer leaves empty placeholder files or folders behind (#56).</li>
+          <li>WebDAV: folder children with names that cannot be shown (backslash, control characters, invalid UTF-8) or without a size are now listed as failed entries instead of being hidden, and deleting a folder is refused while the server still reports any child. Moving such a folder to a local location no longer deletes the files that were never copied (#59).</li>
+          <li>7z archives: a tiny archive can no longer make the reader allocate gigabytes. Coders that need more than 512 MiB (LZMA/LZMA2 dictionary, PPMd memory) and headers that declare more files than the entry limit are now rejected as too large before anything is allocated (#60, #61).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.5" date="2026-11-25">
+      <description>
+        <ul>
+          <li>Connections: when a saved password is outdated and the server key must be trusted first, a login failure after the trust step now opens the password dialog (#52).</li>
+          <li>Emptying the trash also reports your own trash folders that cannot be opened (for example mode 000); their contents are left alone (#53).</li>
+          <li>WebDAV: a wrong password is now reported as a login failure and an unreachable server as a connection error, instead of the generic &quot;Invalid input&quot;; an empty base path now means the server root. Other WebDAV error messages are unchanged (#55).</li>
+          <li>Preparation for a Flatpak package is in the code; the package itself is not part of this release and follows separately (#54).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.4" date="2026-11-24">
+      <description>
+        <ul>
+          <li>File list: &quot;Duplicate here&quot; in the context menu creates a copy in the same folder with a free name (name_copy, name_copy2; archive.tar.gz becomes archive_copy.tar.gz); F5 with both panes in the same folder copies directly without a dialog (#46).</li>
+          <li>WebDAV (and NFS) connections: the file list was empty when the start folder was empty or the path used the webdav:/nfs: server notation; fixed.</li>
+          <li>Connections: a saved password is used without a dialog; the password dialog only appears after a login failure (#48).</li>
+          <li>Emptying the trash reports folders that were skipped because of missing permissions (#47).</li>
+          <li>More stable automated tests (#39, #42, #49).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.3" date="2026-11-22">
+      <description>
+        <ul>
+          <li>Settings: the &quot;Modified&quot; markers, counter and per-row reset now refer to the state at program start and only cover the current session; a restart clears them (#36).</li>
+          <li>Light themes (White, Paper): body text is heavier (weight 500, emphasis 600) and the muted grey in White is darker for better readability (#37).</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.4.2" date="2026-11-21">
+      <description>
+        <ul>
+          <li>File list: separators, width and order of the Permissions, UID and GID columns are adjustable; reorder by mouse or Alt+Left/Right, reset with Alt+Home (#34).</li>
+          <li>Context menus completed and grouped (flat layout, shortcuts on the right, reason shown for disabled entries); duplicate entries and terms unified, Tools menu grouped (#35).</li>
+          <li>Light themes: the accent colour now tints selection, cursor row and folders; presets are judged against the displayed accent (#33).</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-11-21">
       <description>
         <ul>
