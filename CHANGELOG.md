@@ -5,11 +5,18 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
-## [0.4.15] - 2026-12-04
+### Fixed
+
+- Opening folders from other programs: if Dualfile was already the default for folders when the setting is turned on, turning it off now clears that default instead of leaving Dualfile in place.
+- Checking the setting no longer rewrites the start-menu entry and the service file every time; they are only written when they changed.
+- When another program owns the `org.freedesktop.FileManager1` name, a failing bus query no longer reports it as taken.
+- Requests dropped by the rate limit are now noted in the log.
+
+## [0.4.15] - 2026-12-03
 
 ### Added
 
-- New setting to open folders from other programs in Dualfile: it makes Dualfile the default for folders (`inode/directory`) and registers the `org.freedesktop.FileManager1` service, so "Show in folder" in browsers opens Dualfile even when another file manager is installed. The setting is optional and can be undone in the same place.
+- New setting to open folders from other programs in Dualfile: it makes Dualfile the default for folders (`inode/directory`) and registers the `org.freedesktop.FileManager1` service, so "Show in folder" in browsers opens Dualfile even when another file manager is installed. The setting is optional and can be undone in the same place. Turning it on also writes a start-menu entry and a D-Bus service file in your user folder; turning it off removes them again.
 
 ### Improved
 

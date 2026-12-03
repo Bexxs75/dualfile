@@ -20,7 +20,8 @@ pub(crate) fn other_owner() -> bool {
             .build()?;
         Ok(zbus::blocking::fdo::DBusProxy::new(&connection)?.name_has_owner(NAME.try_into()?)?)
     };
-    query().unwrap_or(true)
+    // Unknown (bus error): do not claim another program owns the name.
+    query().unwrap_or(false)
 }
 
 const NAME: &str = "org.freedesktop.FileManager1";
@@ -79,12 +80,15 @@ impl Drop for Busy {
     }
 }
 pub(crate) fn submit(app: &tauri::AppHandle, args: impl FnOnce() -> Vec<String>, cwd: &str) {
-    if cwd.len() > 4096
-        || !ADMISSION
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .admit(Instant::now())
+    if cwd.len() > 4096 {
+        return;
+    }
+    if !ADMISSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .admit(Instant::now())
     {
+        log::info!("FileManager1: request dropped (rate limit or another request still running)");
         return;
     }
     let guard = Busy;

@@ -70,15 +70,29 @@ impl Integration {
             return Ok(());
         }
         self.check_service()?;
-        self.desktop.install(exe)?;
-        self.write(&self.service(), &render_service(exe)?)
+        // status() calls this on every query: rewrite only what actually differs.
+        if self.desktop.exists()? {
+            self.desktop.refresh(exe)?;
+        } else {
+            self.desktop.install(exe)?;
+        }
+        let service = render_service(exe)?;
+        if self.read(&self.service())?.as_deref() != Some(service.as_str()) {
+            self.write(&self.service(), &service)?;
+        }
+        Ok(())
     }
     fn set(&self, enabled: bool, exe: &Path, mime: &impl Mime) -> io::Result<()> {
         if enabled {
             self.check_service()?;
             let service = render_service(exe)?;
             if self.saved()?.is_none() {
-                let previous = mime.query()?;
+                // If Dualfile is already the default (state file lost), "restoring" it would
+                // keep it as default forever: remember "no previous default" instead.
+                let mut previous = mime.query()?;
+                if previous == format!("{ID}.desktop") {
+                    previous.clear();
+                }
                 let created_desktop = !self.desktop.exists()?;
                 self.write(
                     &self.state(),
@@ -363,5 +377,28 @@ mod tests {
         assert!(render_service(Path::new("/a % b"))
             .unwrap()
             .contains("Exec=\"/a % b\""));
+    }
+    #[test]
+    fn default_already_ours_without_state_is_cleared_on_disable() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = Integration::new(home.path().into()).unwrap();
+        let mime = Fake(RefCell::new(format!("{ID}.desktop")));
+        entry.set(true, Path::new("/app"), &mime).unwrap();
+        entry.set(false, Path::new("/app"), &mime).unwrap();
+        assert_eq!(mime.query().unwrap(), "");
+    }
+    #[test]
+    fn refresh_leaves_unchanged_files_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let home = tempfile::tempdir().unwrap();
+        let entry = Integration::new(home.path().into()).unwrap();
+        let mime = Fake(RefCell::new(String::new()));
+        let exe = Path::new("/app");
+        entry.set(true, exe, &mime).unwrap();
+        let ino = |p: PathBuf| fs::metadata(p).unwrap().ino();
+        let (service, desktop) = (ino(entry.service()), ino(entry.desktop.entry()));
+        entry.refresh(exe).unwrap();
+        assert_eq!(service, ino(entry.service()));
+        assert_eq!(desktop, ino(entry.desktop.entry()));
     }
 }
