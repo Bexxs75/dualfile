@@ -109,7 +109,9 @@ impl Watcher for ChangeWatcher {
 
 fn emit_dirs(sink: &dyn EventSink, dirs: BTreeSet<PathBuf>) {
     for dir in dirs {
-        sink.emit(CoreEventDto::DirChanged { path: path_text(&dir) });
+        sink.emit(CoreEventDto::DirChanged {
+            path: path_text(&dir),
+        });
     }
 }
 
@@ -273,11 +275,21 @@ mod tests {
         // Test our reduction of a delivered batch, independent of OS delivery and scheduling.
         // The real watcher delivery is covered by new_files_in_a_watched_folder above.
         let watched = set(&["/watched"]);
-        let writes: Vec<_> = (0..40).map(|i| PathBuf::from(format!("/watched/file{}", i % 4))).collect();
+        let writes: Vec<_> = (0..40)
+            .map(|i| PathBuf::from(format!("/watched/file{}", i % 4)))
+            .collect();
         let (tx, rx) = mpsc::channel();
-        emit_dirs(&ChannelSink(Mutex::new(tx)), affected_dirs(&watched, &writes));
+        emit_dirs(
+            &ChannelSink(Mutex::new(tx)),
+            affected_dirs(&watched, &writes),
+        );
         let events: Vec<_> = rx.try_iter().collect();
-        assert_eq!(events, vec![CoreEventDto::DirChanged { path: "/watched".into() }]);
+        assert_eq!(
+            events,
+            vec![CoreEventDto::DirChanged {
+                path: "/watched".into()
+            }]
+        );
     }
 
     #[test]
