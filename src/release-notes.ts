@@ -5,14 +5,14 @@ export interface ReleaseText { new: readonly string[]; improved: readonly string
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
   "0.4.15": {
-    date: "2026-12-04",
+    date: "2026-12-03",
     de: {
-      new: ["Neue Einstellung: Ordner aus anderen Programmen in Dualfile öffnen. Sie macht Dualfile zum Standard für Ordner (inode/directory) und meldet den Dienst org.freedesktop.FileManager1 an, damit „Im Ordner anzeigen“ im Browser Dualfile öffnet, auch wenn ein anderer Dateimanager installiert ist. Die Einstellung ist freiwillig und lässt sich dort auch wieder zurücknehmen."],
+      new: ["Neue Einstellung: Ordner aus anderen Programmen in Dualfile öffnen. Sie macht Dualfile zum Standard für Ordner (inode/directory) und meldet den Dienst org.freedesktop.FileManager1 an, damit „Im Ordner anzeigen“ im Browser Dualfile öffnet, auch wenn ein anderer Dateimanager installiert ist. Die Einstellung ist freiwillig und lässt sich dort auch wieder zurücknehmen. Sie legt dafür einen Startmenü-Eintrag und eine D-Bus-Dienstdatei in deinem Benutzerordner an; beim Ausschalten werden sie wieder entfernt."],
       improved: ["Ordner und Dateien, die andere Programme übergeben, werden strenger geprüft: Die Eingabegröße ist vor dem Dekodieren begrenzt, Dateiinformationen werden im Hintergrund mit Zeitlimit gelesen, und zu viele Anfragen in kurzer Zeit werden gebremst.", "Mehrere gleichzeitig übergebene Ordner öffnen sich jetzt nacheinander in der richtigen Reihenfolge.", "Das Flatpak-Paket beansprucht den Namen org.freedesktop.FileManager1 selbst (--own-name)."],
       fixed: [],
     },
     en: {
-      new: ["New setting to open folders from other programs in Dualfile. It makes Dualfile the default for folders (inode/directory) and registers the org.freedesktop.FileManager1 service, so \"Show in folder\" in browsers opens Dualfile even when another file manager is installed. The setting is optional and can be undone in the same place."],
+      new: ["New setting to open folders from other programs in Dualfile. It makes Dualfile the default for folders (inode/directory) and registers the org.freedesktop.FileManager1 service, so \"Show in folder\" in browsers opens Dualfile even when another file manager is installed. The setting is optional and can be undone in the same place. It also writes a start-menu entry and a D-Bus service file in your user folder; turning it off removes them again."],
       improved: ["Folders and files handed over by other programs are checked more strictly: the input size is limited before decoding, file information is read in the background with a time limit, and too many requests in a short time are rate-limited.", "Several folders handed over at once now open one after another in the right order.", "The Flatpak package claims the org.freedesktop.FileManager1 name itself (--own-name)."],
       fixed: [],
     },

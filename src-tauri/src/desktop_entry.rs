@@ -99,7 +99,7 @@ impl DesktopEntry {
             packaging,
         })
     }
-    fn entry(&self) -> PathBuf {
+    pub(crate) fn entry(&self) -> PathBuf {
         self.home
             .join(format!(".local/share/applications/{ID}.desktop"))
     }
