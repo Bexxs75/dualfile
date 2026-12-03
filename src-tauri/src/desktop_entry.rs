@@ -109,13 +109,16 @@ impl DesktopEntry {
     }
     // Refuse symlink components (including the final file); the fixed relative paths
     // cannot escape HOME even when XDG_DATA_HOME points elsewhere.
-    fn safe(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn safe(&self, path: &Path) -> io::Result<()> {
         let mut current = self.home.clone();
         for part in path
             .strip_prefix(&self.home)
             .map_err(|_| invalid("Outside home"))?
             .components()
         {
+            if !matches!(part, std::path::Component::Normal(_)) {
+                return Err(invalid("Invalid desktop integration path"));
+            }
             current.push(part);
             match fs::symlink_metadata(&current) {
                 Ok(meta) if meta.file_type().is_symlink() => {

@@ -47,6 +47,7 @@ export const catalog: readonly SettingEntry[] = [
 /** System actions share section/group/search metadata but are not persisted Settings fields. */
 export const actionCatalog = [
   { id: "autostart", section: "allgemein", group: "start", text: ["system.autostart", "system.autostartHelp", "system.autostart.off", "system.autostart.minimized", "system.autostart.shown"] },
+  { id: "folderIntegration", section: "allgemein", group: "start", text: ["system.folderIntegration", "system.folderIntegrationHelp", "system.folderIntegrationOwner"] },
   { id: "startMenu", section: "allgemein", group: "start", text: ["system.startMenu", "system.add", "system.remove"] },
   { id: "about", section: "info", text: ["settings.about.heading", "settings.about.license", "settings.about.github", "settings.wiki", "whatsNew.title"] },
   { id: "updates", section: "info", text: ["updates.title", "updates.checkNow"] },

@@ -41,6 +41,7 @@ impl Drop for InstallGuard {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemStatus {
+    folder_integration: crate::folder_integration::Status,
     packaging: &'static str,
     app_image: bool,
     start_menu_exists: bool,
@@ -113,6 +114,7 @@ fn integration_status(
     let (start_menu_exists, start_menu_error) = start_menu_status(desktop, exe);
     let (autostart, autostart_error) = autostart_status(autostart, exe);
     SystemStatus {
+        folder_integration: Default::default(),
         packaging: if app_image { "appImage" } else { "plain" },
         app_image,
         start_menu_exists,
@@ -127,6 +129,7 @@ pub async fn system_status() -> Result<SystemStatus, String> {
     if packaging() == Packaging::Flatpak {
         let (autostart, autostart_error) = crate::background_portal::status();
         return Ok(SystemStatus {
+            folder_integration: Default::default(),
             packaging: "flatpak",
             app_image: false,
             start_menu_exists: false,
@@ -143,6 +146,7 @@ pub async fn system_status() -> Result<SystemStatus, String> {
             app_image(),
         );
         status.packaging = packaging().as_str();
+        status.folder_integration = crate::folder_integration::status();
         if let Some(error) = &status.start_menu_error {
             log::warn!("Startmenü-Eintrag: {error}");
         }

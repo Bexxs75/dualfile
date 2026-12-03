@@ -769,7 +769,7 @@ export interface SettingsWindowBaseDelta { changed: Omit<SettingsWindowPatch, "s
 export type SettingsWindowPatch = Partial<Omit<SettingsWindowSettings, "lastUpdateCheck">>;
 export type SettingsWindowMessage = { session: string; seq: number } & (
   { kind: "patch"; patch: SettingsWindowPatch } | { kind: "checkUpdates" } |
-  { kind: "setTray"; enabled: boolean } | { kind: "setStartMenu"; enabled: boolean } |
+  { kind: "setTray"; enabled: boolean } | { kind: "setStartMenu"; enabled: boolean } | { kind: "setFolderIntegration"; enabled: boolean } |
   { kind: "setAutostart"; mode: import("./system").AutostartMode } |
   { kind: "refreshStatus" } | { kind: "session" } | { kind: "closed" } | { kind: "closeFailed" } | { kind: "flush" });
 export interface SettingsWindowSnapshot {

@@ -30,14 +30,15 @@ function useAction() {
   return { busy, error, run };
 }
 
-export function SystemSettings({ field, query = "", onReset }: { field?: "autostart" | "startMenu"; query?: string; onReset?: () => void }) {
+export function SystemSettings({ field, query = "", onReset }: { field?: "autostart" | "startMenu" | "folderIntegration"; query?: string; onReset?: () => void }) {
   const { system, state } = useSystem();
   const tr = useT();
   const { busy, error, run } = useAction();
   const autostart = useAction();
+  const folder = useAction();
   // The entries can change outside Dualfile (deleted, switched off in the desktop's settings).
   useEffect(() => {
-    if (field === "startMenu") return;
+    if (field === "startMenu" || field === "folderIntegration") return;
     const refresh = () => void system.refreshStatus();
     refresh();
     window.addEventListener("focus", refresh);
@@ -45,8 +46,8 @@ export function SystemSettings({ field, query = "", onReset }: { field?: "autost
   }, [system, field]);
   const startMenuError = error || state.status?.startMenuError;
   return <>
-    <section className="system-group" aria-label={tr(field === "startMenu" ? "system.startMenu" : "system.settingsTitle")}>
-      {field !== "autostart" && state.status && state.status.packaging !== "flatpak" && <div className="setting-row">
+    <section className="system-group" aria-label={tr(field === "startMenu" ? "system.startMenu" : field === "folderIntegration" ? "system.folderIntegration" : "system.settingsTitle")}>
+      {(!field || field === "startMenu") && state.status && state.status.packaging !== "flatpak" && <div className="setting-row">
         <span className="setting-label"><Highlight text={tr("system.startMenu")} query={query} /> <small className="rare">{tr("settings.rare")}</small></span>
         <div className="setting-control">
           <p className="muted"><b className={state.status?.startMenuExists ? "system-present" : undefined}>{tr(!state.status ? "system.loading" : state.status.startMenuExists ? "system.present" : "system.absent")}</b></p>
@@ -54,7 +55,7 @@ export function SystemSettings({ field, query = "", onReset }: { field?: "autost
           {startMenuError && <p role="alert" className="field-error">{startMenuError}</p>}
         </div>
       </div>}
-      {field !== "startMenu" && <div className="setting-row">
+      {(!field || field === "autostart") && <div className="setting-row">
         <label htmlFor="autostart-mode"><Highlight text={tr("system.autostart")} query={query} /></label>
         <div className="setting-control">
           <select id="autostart-mode" value={state.status?.autostart ?? "off"} disabled={autostart.busy || !state.status} aria-describedby="autostart-help"
@@ -65,6 +66,16 @@ export function SystemSettings({ field, query = "", onReset }: { field?: "autost
           {(autostart.error || state.status?.autostartError) && <p role="alert" className="field-error">{tr("system.autostartFailed", { message: autostart.error || state.status?.autostartError || "" })}</p>}
         </div>
         {onReset && <div className="setting-reset"><span className="modified-dot" title={tr("settings.changed")}><span aria-hidden="true">●</span><span className="sr-only"> {tr("settings.changed")}</span></span><button className="link" type="button" aria-label={`${tr("settings.reset")}: ${tr("system.autostart")}`} onClick={onReset}>{tr("settings.reset")}</button></div>}
+      </div>}
+      {(!field || field === "folderIntegration") && state.status && state.status.packaging !== "flatpak" && <div className="setting-row">
+        <label htmlFor="folder-integration"><Highlight text={tr("system.folderIntegration")} query={query} /></label>
+        <div className="setting-control">
+          <input id="folder-integration" type="checkbox" checked={state.status.folderIntegration?.enabled ?? false} disabled={folder.busy} aria-describedby="folder-integration-help"
+            onChange={e => { const enabled = e.target.checked; void folder.run(() => system.setFolderIntegration(enabled)); }} />
+          <p id="folder-integration-help" className="field-help"><Highlight text={tr("system.folderIntegrationHelp")} query={query} /></p>
+          {state.status.folderIntegration?.otherOwner && <p role="status" className="field-help">{tr("system.folderIntegrationOwner")}</p>}
+          {(folder.error || state.status.folderIntegration?.error) && <p role="alert" className="field-error">{folder.error || state.status.folderIntegration?.error}</p>}
+        </div>
       </div>}
     </section>
   </>;

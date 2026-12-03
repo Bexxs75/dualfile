@@ -2197,11 +2197,13 @@ export function createMockApi(options: MockOptions = {}): MockApi {
 
   // ---------------------------------------------------------------- API
 
+  let folderEnabled = false;
   let startMenuExists = true;
   let autostart: import("./system").AutostartMode = "off";
   const api: MockApi = {
     ...createTerminalMock(),
-    systemStatus: async () => ({ packaging: "plain", appImage: false, startMenuExists, autostart }),
+    systemStatus: async () => ({ folderIntegration: { enabled: folderEnabled, otherOwner: false, error: null }, packaging: "plain", appImage: false, startMenuExists, autostart }),
+    folderIntegrationSet: async enabled => { folderEnabled = enabled; },
     startMenuSet: async enabled => { startMenuExists = enabled; },
     autostartSet: async mode => autostart = mode,
     traySet: async () => false,

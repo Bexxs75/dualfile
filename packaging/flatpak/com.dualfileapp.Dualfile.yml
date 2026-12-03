@@ -11,6 +11,9 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.node22
 command: dualfile
 finish-args:
+  # File manager: answer ShowItems/ShowFolders while running, without replacing an owner.
+  # Host default-manager and activation-file setup remain unavailable in the sandbox.
+  - --own-name=org.freedesktop.FileManager1
   # File manager: browse, modify and trash user-accessible host files/mounts.
   - --filesystem=host
   # SFTP, FTP/FTPS, SMB and network discovery.

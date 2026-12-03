@@ -14,6 +14,8 @@ use std::{
 pub const MAX_TARGETS: usize = 20;
 /// Longer arguments are ignored (PATH_MAX on Linux is 4096).
 const MAX_LEN: usize = 4096;
+/// Percent-encoded paths may use three bytes per path byte, plus URI authority.
+pub(crate) const MAX_ARG_LEN: usize = 3 * MAX_LEN + 32;
 /// Name of the event that tells the web view that the queue holds new targets.
 pub const OPEN_TARGETS_EVENT: &str = "open-targets";
 
@@ -78,6 +80,10 @@ where
     let mut seen = 0usize;
     for arg in args {
         let arg: OsString = arg.into();
+        if arg.len() > MAX_ARG_LEN {
+            batch.skipped += 1;
+            continue;
+        }
         if !options_done {
             if arg == "--" {
                 options_done = true;
@@ -119,6 +125,9 @@ enum Resolved {
 }
 
 fn to_path(arg: &OsString, cwd: &Path) -> Resolved {
+    if arg.len() > MAX_ARG_LEN {
+        return Resolved::Invalid;
+    }
     let text = arg.to_string_lossy();
     let raw = match scheme_of(&text) {
         Some(s) if s.eq_ignore_ascii_case("file") => match file_uri_path(&text[s.len() + 1..]) {

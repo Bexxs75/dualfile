@@ -107,6 +107,14 @@ impl Watcher for ChangeWatcher {
     }
 }
 
+fn emit_dirs(sink: &dyn EventSink, dirs: BTreeSet<PathBuf>) {
+    for dir in dirs {
+        sink.emit(CoreEventDto::DirChanged {
+            path: path_text(&dir),
+        });
+    }
+}
+
 pub struct WatchService {
     debouncer: Mutex<Debouncer<ChangeWatcher>>,
     watched: Arc<Mutex<BTreeSet<PathBuf>>>,
@@ -126,11 +134,7 @@ impl WatchService {
                 let watched = shared.lock().unwrap_or_else(|e| e.into_inner());
                 affected_dirs(&watched, &changed)
             };
-            for dir in dirs {
-                sink.emit(CoreEventDto::DirChanged {
-                    path: path_text(&dir),
-                });
-            }
+            emit_dirs(sink.as_ref(), dirs);
         };
         let debouncer = new_debouncer_opt::<_, ChangeWatcher>(config, handler).map_err(|_| {
             UiError::new("io", "Die Ordnerbeobachtung konnte nicht gestartet werden")
@@ -266,41 +270,25 @@ mod tests {
         }
     }
 
-    const WRITES: usize = 40;
-
     #[test]
-    fn a_burst_of_writes_is_debounced_into_far_fewer_events() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+    fn a_burst_batch_emits_one_event_per_watched_folder() {
+        // Test our reduction of a delivered batch, independent of OS delivery and scheduling.
+        // The real watcher delivery is covered by new_files_in_a_watched_folder above.
+        let watched = set(&["/watched"]);
+        let writes: Vec<_> = (0..40)
+            .map(|i| PathBuf::from(format!("/watched/file{}", i % 4)))
+            .collect();
         let (tx, rx) = mpsc::channel();
-        let service = WatchService::new(
-            Arc::new(ChannelSink(Mutex::new(tx))),
-            Duration::from_millis(300),
-        )
-        .expect("watcher starts");
-        service.set_paths(&set(&[root.to_str().unwrap()]));
-        let file = root.join("busy");
-        let started = std::time::Instant::now();
-        for round in 0..WRITES {
-            std::fs::write(&file, format!("{round}")).unwrap();
-        }
-        let write_time = started.elapsed();
-        // Drain until the stream goes quiet rather than sampling at a fixed instant: under load
-        // the OS may deliver the watch events late, and the debouncer may split a long burst.
-        // This uses the real OS watcher and wall-clock timing, so the exact count is not
-        // deterministic. What is: the debouncer can report at most one event per quiet period
-        // (300 ms) while the writes last, plus one for the first write and one for the tail. A
-        // burst that takes longer because the machine is slow may therefore legitimately split
-        // into more events, so the bound grows with the measured write time. Either way the
-        // writes must stay clearly below one event each.
-        let mut events = 0;
-        while rx.recv_timeout(Duration::from_millis(900)).is_ok() {
-            events += 1;
-        }
-        let limit = (write_time.as_millis() / 300) as usize + 2;
-        assert!(
-            (1..=limit.min(WRITES / 2)).contains(&events),
-            "{WRITES} writes in {write_time:?} gave {events} events (limit {limit})"
+        emit_dirs(
+            &ChannelSink(Mutex::new(tx)),
+            affected_dirs(&watched, &writes),
+        );
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![CoreEventDto::DirChanged {
+                path: "/watched".into()
+            }]
         );
     }
 

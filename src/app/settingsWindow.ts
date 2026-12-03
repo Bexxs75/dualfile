@@ -99,6 +99,7 @@ export function createSettingsWindowBridge(api: DualfileApi, store: AppStore, co
           }
           case "checkUpdates": void system.check(true); break;
           case "setTray": await system.setTray(message.enabled, controller.language()); break;
+          case "setFolderIntegration": await system.setFolderIntegration(message.enabled); break;
           case "setStartMenu": await system.setStartMenu(message.enabled); break;
           case "refreshStatus": await system.refreshStatus(); break;
           case "setAutostart": await system.setAutostart(message.mode); break;
@@ -146,7 +147,7 @@ export function createSettingsWindowBridge(api: DualfileApi, store: AppStore, co
   } };
 }
 
-type Action = { kind: "patch"; patch: SettingsWindowPatch } | { kind: "setTray" | "setStartMenu"; enabled: boolean } | { kind: "setAutostart"; mode: AutostartMode } | { kind: "checkUpdates" | "flush" | "refreshStatus" };
+type Action = { kind: "patch"; patch: SettingsWindowPatch } | { kind: "setTray" | "setStartMenu" | "setFolderIntegration"; enabled: boolean } | { kind: "setAutostart"; mode: AutostartMode } | { kind: "checkUpdates" | "flush" | "refreshStatus" };
 /** The question "keep this window size?" while closing; `answer` settles the close. */
 export interface SizePrompt { width: number; height: number; direction: "larger" | "smaller"; answer(answer: SizeAnswer): void }
 export function createSettingsWindowClient(api: DualfileApi, runtime: AppRuntime) {
@@ -278,6 +279,7 @@ export function createSettingsWindowClient(api: DualfileApi, runtime: AppRuntime
   const system: SystemController = { ...runtime.system, getSnapshot: () => systemState, subscribe,
     start: async () => {}, check: () => send({ kind: "checkUpdates" }).catch(() => {}),
     setTray: enabled => send({ kind: "setTray", enabled }).catch(() => {}),
+    setFolderIntegration: enabled => send({ kind: "setFolderIntegration", enabled }),
     setStartMenu: enabled => send({ kind: "setStartMenu", enabled }),
     setAutostart: mode => send({ kind: "setAutostart", mode }),
     refreshStatus: () => send({ kind: "refreshStatus" }).catch(() => {}),

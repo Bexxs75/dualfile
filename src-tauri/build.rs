@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "terminal_resize",
     "terminal_close",
     "system_status",
+    "folder_integration_set",
     "start_menu_set",
     "autostart_set",
     "tray_set",

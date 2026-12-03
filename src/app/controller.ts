@@ -1613,7 +1613,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   // ---------------------------------------------------------------- Übergebene Ordner und Dateien
 
   /** Ordner aus der Kommandozeile (xdg-open, „Im Ordner anzeigen“): je ein Tab im aktiven Fenster; eine Datei markiert sich im Elternordner. */
-  async function openLaunchTargets(): Promise<void> {
+  let launchQueue = Promise.resolve();
+  function openLaunchTargets(): Promise<void> {
+    launchQueue = launchQueue.then(runLaunchTargets).catch(error => { if (!disposed) fail(error); });
+    return launchQueue;
+  }
+
+  async function runLaunchTargets(): Promise<void> {
+    if (disposed) return;
     let batch;
     try {
       batch = await api.takeLaunchTargets();
@@ -1623,6 +1630,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (disposed) return;
     const w = get().active;
     for (const target of batch.targets) {
+      if (disposed) return;
       const existing = tabs.findTab(get().windows[w], target.dir);
       if (existing >= 0) {
         selectTab(w, existing);
@@ -1630,11 +1638,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         continue;
       }
       dispatch({ type: "window", w, update: (win) => tabs.openFolderTab(win, target.dir) });
-      const index = get().windows[w].activeTab;
+      const opened = tabs.activeTab(get().windows[w]);
       // Kann der Ordner nicht gelesen werden, bleibt kein leerer Tab zurück.
       await navigateTo(w, target.dir, target.select, (error) => {
         fail(error, { path: target.dir });
-        windowCommand(w, (win) => tabs.closeTab(win, index), true);
+        windowCommand(w, (win) => tabs.closeTab(win, win.tabs.indexOf(opened)), true);
       });
     }
     if (batch.skipped > 0) toast(tr("toast.launchSkipped", { count: batch.skipped }), "error");

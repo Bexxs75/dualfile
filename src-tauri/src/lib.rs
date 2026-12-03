@@ -20,6 +20,7 @@ mod diagnostics;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod filemanager1;
+mod folder_integration;
 mod item_error;
 mod keychain;
 mod lanes;
@@ -255,6 +256,10 @@ pub(crate) fn handle_launch(
     cwd: &str,
 ) {
     let batch = launch_targets::parse(args, std::path::Path::new(cwd));
+    deliver_launch(app, batch);
+}
+
+pub(crate) fn deliver_launch(app: &tauri::AppHandle, batch: launch_targets::LaunchBatch) {
     if !batch.is_empty() {
         if let Some(queue) = app.try_state::<launch_targets::LaunchQueue>() {
             queue.push(batch);
@@ -323,6 +328,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_close,
             system::system_status,
+            folder_integration::folder_integration_set,
             system::start_menu_set,
             system::autostart_set,
             system::tray_set,
