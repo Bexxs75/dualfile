@@ -5,6 +5,18 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-04
+
+### Added
+
+- New setting to open folders from other programs in Dualfile: it makes Dualfile the default for folders (`inode/directory`) and registers the `org.freedesktop.FileManager1` service, so "Show in folder" in browsers opens Dualfile even when another file manager is installed. The setting is optional and can be undone in the same place.
+
+### Improved
+
+- Folders and files handed over by other programs are checked more strictly: the input size is limited before decoding, file information is read in the background with a time limit, and too many requests in a short time are rate-limited.
+- Several folders handed over at once now open one after another in the right order.
+- The Flatpak package claims the `org.freedesktop.FileManager1` name itself (`--own-name`).
+
 ## [0.4.14] - 2026-11-30
 
 ### Added
