@@ -1,6 +1,7 @@
 import { createTerminalMock } from "./terminalMock";
 import { mockSystemPlaces, systemPlaceProfile, systemPlaceExists } from "./systemPlaces";
 import { createSimilarMock } from "./similarMock";
+import { createThumbMock } from "./thumbMock";
 import { createSpaceMock } from "./spaceMock";
 // Speicherinterne Attrappe der `DualfileApi`: Dateibaum im Arbeitsspeicher, Aufträge mit
 // simuliertem Fortschritt über einen austauschbaren Zeitgeber. Sie verhält sich wie der Kern:
@@ -109,6 +110,8 @@ export interface MockOptions {
    * Standard: wie `samples`.
    */
   compareDemo?: boolean;
+  /** Miniaturen kommen mit etwas Verzögerung (nur für den Browser-Entwurf, damit Ladezustände sichtbar sind). */
+  thumbLatency?: boolean;
   /** Schlüsselbund verfügbar (Standard ja); sonst landen Geheimnisse nur „im Speicher der Sitzung“. */
   keychain?: boolean;
   /** Zusätzliche Mock-Plugins neben den Demo-Plugins (z. B. für Tests mit unsauberen Texten). */
@@ -676,6 +679,16 @@ function sampleTree(home: string, now: number, samples = false, compareDemo = fa
             ...Object.entries(SAMPLE_FILES).map(([name, bytes]) => file(name, bytes.length)),
             ...SAMPLE_BIG.map(([name, size]) => file(name, size)),
           ]),
+          // Thumbnail view (#43): pictures in the supported formats plus every other state.
+          dir("Fotos", [
+            dir("Scans"), dir("2026-11 Herbst"),
+            ...Array.from({ length: 6 }, (_, i) => file(`4H4A00${20 + i}.jpg`, 8_000_000 + i * 170_000)),
+            file("Panorama-Alpen.jpg", 21_400_000), file("Portrait-Oma.jpg", 3_100_000),
+            file("Screenshot 2026-12-01.png", 500_000), file("familie.png", 2_100_000),
+            file("logo.svg", 12_000), file("IMG_2231.heic", 2_600_000), file("Rohdatei.cr3", 31_000_000),
+            file("kaputt.jpg", 1_200_000), file("Riesig-Scan.bmp", 412_000_000), file("film.mp4", 184_000_000), file("notizen.txt", 2_000),
+            ...Array.from({ length: 24 }, (_, i) => file(`Urlaub-${String(i + 1).padStart(2, "0")}.jpg`, 3_000_000 + i * 40_000)),
+          ]),
         ]
       : []),
     dir(".config", [dir("dualfile", [file("settings.json", 128)])]),
@@ -726,7 +739,9 @@ function demoServerTree(host: string, now: number): Node {
       ])
     : dir("", [
         dir("dokumente", [file("bericht.txt", 3_200), file("tabelle.csv", 9_000)]),
-        dir("projekte", [dir("app", [file("main.ts", 4_000)]), file("README.md", 800)]),
+        dir("projekte", [dir("app", [file("main.ts", 4_000)]), dir("fotos", [
+          ...Array.from({ length: 6 }, (_, i) => file(`Strand-${i + 1}.jpg`, 1_200_000 + i * 300_000)), file("Panorama.jpg", 7_800_000), file("Skizze.png", 250_000),
+        ]), file("README.md", 800)]),
         file("backup.bin", 6_000_000),
         file("readme.md", 700),
       ]);
@@ -2229,6 +2244,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       cancel: id => {void api.cancelJob(id);},
       trash: paths => api.trash(paths),
     }),
+    ...createThumbMock({
+      resolve: resolvePath, entry: path => need(path).entry,
+      // Browser design only: a little latency so loading states are visible.
+      delayMs: options.thumbLatency ? path => 30 + (path.length * 37) % 170 : undefined,
+    }),
     ...createSimilarMock({
       cancelled: id => jobs.get(id)?.cancelled ?? true,
       resolve: resolvePath, entry: (path) => need(path).entry,
@@ -2850,7 +2870,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
-          version: 6,
+          version: 7,
           verifyPolicy: "auto",
           theme: "schiefer",
           accent: "#e0a45c",

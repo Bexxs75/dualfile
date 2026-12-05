@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
 import { createTranslator, formatBytes, formatDate, type Language } from "../i18n";
@@ -9,6 +9,7 @@ import { fileType, visibleSort, type SortKey } from "../state/sort";
 import { formatPermissions } from "../state/permissions";
 import { rowHeights } from "../themes/tokens";
 import { ListBody } from "./ListBody";
+import { useEntryInteraction } from "./entryInteraction";
 import { EntryIcon, Icon } from "./Icon";
 
 const COLUMNS: { key: SortKey; label: "column.name" | "column.size" | "column.type" | "column.ext" | "column.modified" | "column.permissions" | "column.uid" | "column.gid" }[] = [
@@ -75,12 +76,10 @@ interface RowProps {
 }
 
 const Row = memo(function Row({ w, index, entry, selected, current, language, extCol, order, local, dropInto, style }: RowProps) {
-  const controller = useController();
   const isDir = entry.kind === "dir";
   const classes = ["row", entry.name === ".." ? "parent-entry" : "", isDir ? "d" : "", entry.kind === "symlink" ? "l" : "", entry.brokenLink ? "broken" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", extCol ? "ext-split" : "", dropInto ? "drop-into" : ""]
     .filter(Boolean)
     .join(" ");
-  const draggable = entry.name !== "..";
   const ext = extCol && !isDir && entry.name !== ".." ? fileType(entry.name) : "";
   const shown = ext !== "" ? entry.name.slice(0, entry.name.lastIndexOf(".")) : entry.name;
   const nameEnd = Math.min(16, Math.ceil(shown.length / 2));
@@ -104,12 +103,7 @@ const Row = memo(function Row({ w, index, entry, selected, current, language, ex
     uid: <span key="uid" data-column="uid" role="gridcell" className="owner" title={entry.uid == null ? undefined : `uid ${entry.uid}`}>{entry.name === ".." ? "" : (local ? entry.ownerName : null) ?? entry.uid ?? ""}</span>,
     gid: <span key="gid" data-column="gid" role="gridcell" className="owner" title={entry.gid == null ? undefined : `gid ${entry.gid}`}>{entry.name === ".." ? "" : (local ? entry.groupName : null) ?? entry.gid ?? ""}</span>,
   };
-  const overFolder = (event: DragEvent) => {
-    if (!controller.dragOverFolder(w, index, event.shiftKey, event.clientX, event.clientY)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = event.shiftKey ? "move" : "copy";
-  };
+  const interaction = useEntryInteraction(w, index, entry);
   return (
     <div
       id={rowId(w, index)}
@@ -119,35 +113,7 @@ const Row = memo(function Row({ w, index, entry, selected, current, language, ex
       className={classes}
       style={style}
       title={entry.error ?? (entry.linkTarget ? `→ ${entry.linkTarget}` : undefined)}
-      draggable={draggable}
-      onClick={(event: MouseEvent) => controller.clickRow(w, index, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey })}
-      onDoubleClick={() => controller.activateRow(w, index)}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        controller.openContextMenu(w, index, event.clientX, event.clientY);
-      }}
-      onDragStart={(event: DragEvent) => {
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = "copyMove";
-          event.dataTransfer.setData("text/plain", entry.name);
-        }
-        controller.dragStart(w, index);
-      }}
-      onDragEnd={() => controller.dragEnd()}
-      {...(isDir && entry.name !== ".."
-        ? {
-            // Ordnerzeilen sind Ablageziele, auch im eigenen Fenster; sonst übernimmt das Fenster (aktueller Ordner).
-            // WebKit (Tauri unter Linux) macht die Zeile nur zum Ablageziel, wenn auch dragenter abgebrochen wird.
-            onDragEnter: overFolder,
-            onDragOver: overFolder,
-            onDrop: (event: DragEvent) => {
-              if (!controller.dropOnFolder(w, index, event.shiftKey)) return;
-              event.preventDefault();
-              event.stopPropagation();
-            },
-          }
-        : {})}
+      {...interaction}
     >
       <span role="gridcell" className="n">
         <EntryIcon entry={entry} />

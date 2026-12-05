@@ -787,3 +787,45 @@ html.editor-window-root body { padding: 0; }
 .menu-reason { display: block; grid-column: 1 / -1; }
 .ctx button.danger { color: var(--danger, #e66767); }
 .header-dropdown button[aria-disabled="true"] { opacity: .5; }
+
+/* Miniaturansicht (#43): Kachelraster; Farben wie in der Liste (Auswahl, Cursor, Fokus). */
+.thumbs-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.thumbs-pane > .thumbs { flex: 1; }
+.thumb-row { display: grid; grid-template-columns: repeat(var(--tc, 4), minmax(0, 1fr)); column-gap: var(--thumb-gap, 6px); align-items: start; box-sizing: border-box; height: var(--stride, 180px); padding: 0 var(--thumb-pad, 10px) var(--thumb-gap, 6px); flex-shrink: 0; }
+.thumbs .row-spacer { flex-shrink: 0; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 6px 5px; border: 1px solid transparent; border-radius: 6px; cursor: default; min-width: 0; user-select: none; box-sizing: border-box; }
+.tile:hover { background: color-mix(in srgb, var(--raised) 45%, transparent); }
+.tile.sel { background: var(--accent-soft); }
+.tile.cur { border-color: var(--muted); }
+.pane.active .tile.cur { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.pane.active .tile.cur.sel { background: color-mix(in srgb, var(--accent) 30%, var(--panel)); }
+.tile.drop-into { outline: 2px dashed var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.tile .tp { width: 100%; height: var(--th, 112px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: var(--bg); border-radius: 4px; overflow: hidden; position: relative; }
+.tile .tp img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.tile .tp.plain { background: transparent; color: var(--muted); }
+.tile .tp.dir { color: var(--dir); }
+.tile .tp.err { color: var(--warn); }
+.tile .tp .cap { font-size: calc(var(--fs, 13px) - 2px); color: var(--muted); text-align: center; padding: 0 6px; }
+.tile .tp .big { width: 100%; height: auto; max-height: 70%; }
+.tile .tp.dir .big { width: 56%; max-height: 80%; }
+.tile .tp.sk { background: linear-gradient(90deg, var(--panel2), var(--line-soft, var(--line)), var(--panel2)); background-size: 220% 100%; animation: thumb-shimmer 1.4s linear infinite; }
+@keyframes thumb-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@media (prefers-reduced-motion: reduce) { .tile .tp.sk { animation: none; } }
+.tile .tn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; color: var(--fg); }
+.tile .te { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; font-size: calc(var(--fs, 13px) - 2px); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.tile.hid .tn, .tile.parent-entry .tn { color: var(--muted); }
+.tile.d .tn { font-weight: var(--fw-strong); }
+.tile.err .tn { color: var(--warn); }
+.remote-note { display: flex; gap: 12px; align-items: center; padding: 10px 12px; margin: 8px 10px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); flex: none; }
+.remote-note > svg { flex: none; color: var(--accent); }
+.remote-note > div:nth-child(2) { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.remote-note span { color: var(--muted); font-size: calc(var(--fs, 13px) - 1px); }
+.remote-note .actions { margin-left: auto; display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.view-btn.on { color: var(--accent); }
+.ctx .ctx-title { padding: 4px 10px 2px; font-size: calc(var(--fs, 13px) - 2px); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.ctx .ck { display: inline-flex; width: 18px; margin-right: 4px; color: var(--accent); vertical-align: middle; }
+.ctx .ck svg { width: 14px; height: 14px; }
+.view-ctx { min-width: 250px; }
+.thumb-confirm { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); }
+.thumb-confirm p { margin: 0; }
+.thumb-confirm .actions { display: flex; gap: 8px; }

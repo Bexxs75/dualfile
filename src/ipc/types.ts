@@ -437,6 +437,12 @@ export interface WindowSession {
   activeTab: number;
 }
 
+export type ThumbSize = "s" | "m" | "l";
+export type ThumbRemote = "ask" | "never" | "always";
+export type ThumbStatus = "ok" | "unsupported" | "too_large" | "unreadable" | "remote_off" | "cancelled";
+/** Answer of `thumbnailGet`: the longest edge of `bytes` is at most 320 px; the picture is a JPEG, or a PNG with alpha. */
+export interface ThumbResult { status: ThumbStatus; mime?: "image/jpeg" | "image/png"; bytes?: number[]; width?: number; height?: number }
+export interface ThumbCacheInfo { bytes: number; files: number }
 export type VerifyPolicy = "never" | "auto" | "always";
 export type SettingsWindowSizeMode = "ask" | "always" | "never";
 export interface WindowSize { width: number; height: number }
@@ -452,6 +458,16 @@ export interface Settings {
   /** Remembered inner size (logical px) of the settings window; 0 x 0 = nothing remembered. Never a position. */
   settingsWindowSize?: WindowSize;
   verifyPolicy: VerifyPolicy;
+  /** Thumbnail view (#43): default tile size; missing = "m". */
+  thumbSize?: ThumbSize;
+  /** Remember view mode and size per folder; missing = true. */
+  thumbRememberView?: boolean;
+  /** Largest source image that is read for a thumbnail, in MB (64, 256 or 1024); missing = 256. */
+  thumbMaxFileMb?: number;
+  /** Thumbnails on remote locations: ask per folder, never, or always (with limits); missing = "ask". */
+  thumbRemote?: ThumbRemote;
+  /** Upper limit of the thumbnail cache in MB (128 to 8192, steps of 128); missing = 512. */
+  thumbCacheLimitMb?: number;
   version: number;
   theme: "schiefer" | "papier" | "werkstatt" | "weiss" | "spaceship";
   accent: string;
@@ -761,7 +777,7 @@ export interface SystemPlace {
 }
 
 export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings">;
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */

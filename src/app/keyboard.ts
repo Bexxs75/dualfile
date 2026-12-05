@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { mapKey, type KeyContext, type Command } from "../state/keymap";
+import { mapKey, viewKeyCommand, type KeyContext, type Command } from "../state/keymap";
 import type { Controller } from "./controller";
 import type { AppStore } from "./controller";
 import { activeTabOf } from "./state";
@@ -78,9 +78,25 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       }
       if (!typing && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
         event.preventDefault();
-        const row = document.querySelector<HTMLElement>(`[data-pane="${state.active}"] .row.cur`);
+        const row = document.querySelector<HTMLElement>(`[data-pane="${state.active}"] .row.cur, [data-pane="${state.active}"] .tile.cur`);
         const box = row?.getBoundingClientRect();
         controller.openContextMenu(state.active, row ? activeTabOf(state, state.active).selection.focus : null, box ? box.left + 24 : 80, box ? box.bottom : 120);
+        return;
+      }
+
+      // Ansicht (#43): Strg+Umschalt+1/2 Details/Miniaturen, +-/+= kleiner/größer; gilt für das aktive Fenster.
+      const viewKey = typing ? null : viewKeyCommand(event);
+      if (viewKey) {
+        event.preventDefault();
+        if (event.repeat && (viewKey === "details" || viewKey === "thumbs")) return;
+        if (viewKey === "details" || viewKey === "thumbs") controller.setViewMode(state.active, viewKey === "details" ? "details" : "thumbs");
+        else controller.stepThumbSize(state.active, viewKey === "larger" ? 1 : -1);
+        return;
+      }
+      // Im Kachelraster bewegen auch links/rechts den Fokus (in der Liste haben sie keine Bedeutung).
+      if (context === "list" && !event.ctrlKey && !event.altKey && !event.metaKey && (event.key === "ArrowLeft" || event.key === "ArrowRight") && state.view[state.active].mode === "thumbs") {
+        event.preventDefault();
+        controller.command(event.key === "ArrowLeft" ? (event.shiftKey ? "extendLeft" : "moveLeft") : (event.shiftKey ? "extendRight" : "moveRight"));
         return;
       }
 

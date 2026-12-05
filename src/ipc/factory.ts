@@ -10,7 +10,7 @@ export function createApi(host: object = window): DualfileApi {
   // Produktionsbau (ohne VITE_DEMO): immer die echte API; der Zweig darunter entfällt dort samt Mock im Bundle.
   if (import.meta.env.PROD && !import.meta.env.VITE_DEMO) return createTauriApi();
   if ("__TAURI_INTERNALS__" in host) return createTauriApi();
-  const api = createMockApi({ samples: true });
+  const api = createMockApi({ samples: true, thumbLatency: true });
   let editor: Window | null = null;
   // Browser preview of the two advertised NAS hosts; the native app uses the cache-key command.
   api.connectionEditorOpen = async (_profileId, _title, appearance, discoveryKey) => {

@@ -2,8 +2,8 @@ import type { Controller } from "./controller";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
-import { menuShortcut, type Command } from "../state/keymap";
-import { isArchivePath } from "../state/paths";
+import { menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
+import { isArchivePath, isTrashPath } from "../state/paths";
 
 export type ToolKind = "usage" | "dupes" | "similar";
 export interface PaletteCommand {
@@ -58,6 +58,17 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   for (const [action, key] of [["import", "ssh.import"], ["system", "system.import"]] as const) {
     add(action, key, "import", "", () => controller.openDialog({ kind: "connections", entry: { action } }));
   }
+  // Ansicht (#43): gilt für das aktive Fenster.
+  const inList = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
+  const view = (id: string, key: TranslationKey, icon: IconName, kind: ViewKey | null, execute: () => void) =>
+    add(id, key, icon, kind ? viewShortcut(kind, state.settings.language) : "", execute, inList);
+  view("view:thumbs", "view.cmd.thumbs", "grid", "thumbs", () => controller.setViewMode(state.active, "thumbs"));
+  view("view:details", "view.cmd.details", "list", "details", () => controller.setViewMode(state.active, "details"));
+  view("view:size:s", "view.cmd.size.s", "scale", "smaller", () => controller.setThumbSize(state.active, "s"));
+  view("view:size:m", "view.cmd.size.m", "scale", null, () => controller.setThumbSize(state.active, "m"));
+  view("view:size:l", "view.cmd.size.l", "scale", "larger", () => controller.setThumbSize(state.active, "l"));
+  view("view:reload", "view.reload", "images", null, () => controller.reloadThumbnails(state.active));
+  add("view:clear", "view.clearCache", "images", "", () => controller.openDialog({ kind: "thumbCacheClear" }));
   for (const theme of ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] as const) {
     add(`theme:${theme}`, `settings.theme.${theme}`, "settings", "", () => controller.updateSettings(s => ({ ...s, theme })));
     result[result.length - 1]!.title = `${tr("palette.theme")}: ${tr(`settings.theme.${theme}`)}`;
