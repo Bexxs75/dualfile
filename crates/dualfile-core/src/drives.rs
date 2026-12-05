@@ -247,6 +247,97 @@ impl MountTableCache {
 /// Only local paths on potentially blocking mounts use the navigation deadline.
 /// Inspect the raw table so autofs and desktop FUSE bridges are included as well.
 pub fn navigation_mount(path: &str, table: &str) -> Option<String> {
+    mount_where(path, table, may_block)
+}
+
+/// FUSE file systems that show a local disk (not a server): not network locations.
+const LOCAL_FUSE: &[&str] = &[
+    "fuseblk",
+    "fuse.ntfs-3g",
+    "fuse.exfat",
+    "fuse.exfat-fuse",
+    "fuse.encfs",
+    "fuse.gocryptfs",
+    "fuse.cryfs",
+    "fuse.bindfs",
+    "fuse.mergerfs",
+    "fuse.fuse-overlayfs",
+    "fuse.squashfuse",
+    "fuse.squashfuse_ll",
+    "fuse.ext4fuse",
+    "fuse.portal",
+];
+
+/// A mount whose files may come over the network: network file systems, automount
+/// triggers (they may become one) and FUSE bridges (SSHFS, GVfs, rclone ...) unless the
+/// FUSE driver is known to serve a local disk.
+fn network_mount_type(fs: &str) -> bool {
+    network_type(fs)
+        || fs == "autofs"
+        || ((fs == "fuse" || fs.starts_with("fuse.")) && !LOCAL_FUSE.contains(&fs))
+}
+
+/// True when the (absolute) `path` lies on a network mount of `table` (`mountinfo` text),
+/// directly or through a symbolic link on the way. Links are followed one component at a
+/// time and only while the walk is still on a local mount, so no network file system is
+/// ever touched; more than 40 links count as network (cautious).
+pub fn path_on_network(path: &Path, table: &str) -> bool {
+    use std::{
+        collections::VecDeque,
+        ffi::OsString,
+        path::{Component, PathBuf},
+    };
+    let parts = |p: &Path| -> VecDeque<OsString> {
+        p.components()
+            .filter(|c| {
+                !matches!(
+                    c,
+                    Component::RootDir | Component::CurDir | Component::Prefix(_)
+                )
+            })
+            .map(|c| c.as_os_str().to_owned())
+            .collect()
+    };
+    if !path.is_absolute() {
+        return false;
+    }
+    let mut pending = parts(path);
+    let mut current = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == ".." {
+            current.pop();
+            continue;
+        }
+        current.push(&part);
+        let text = current.to_string_lossy();
+        if mount_where(&text, table, network_mount_type).is_some() {
+            return true;
+        }
+        let is_link = std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link {
+            links += 1;
+            let Ok(target) = std::fs::read_link(&current) else {
+                continue;
+            };
+            if links > 40 {
+                return true;
+            }
+            current.pop();
+            if target.is_absolute() {
+                current = PathBuf::from("/");
+            }
+            let mut rest = parts(&target);
+            rest.append(&mut pending);
+            pending = rest;
+        }
+    }
+    false
+}
+
+/// The mount point of the innermost mount that contains `path`, if its file system type
+/// satisfies `wanted`.
+fn mount_where(path: &str, table: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
     if !path.starts_with('/') {
         return None;
     }
@@ -261,7 +352,7 @@ pub fn navigation_mount(path: &str, table: &str) -> Option<String> {
                 || path
                     .strip_prefix(&point)
                     .is_some_and(|s| s.starts_with('/'));
-            inside.then_some((point, may_block(fs)))
+            inside.then(|| (point, wanted(fs)))
         })
         .max_by_key(|(point, _)| point.len())
         .and_then(|(point, bounded)| bounded.then_some(point))
