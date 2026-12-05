@@ -3,7 +3,7 @@
 //! The decoder is shared with the similar-image scan (`similar::decode_stream`: bounded reads,
 //! cooperative cancellation, strict dimension and allocation limits). Preview edge, format
 //! and cache layout are fixed here; the UI scales the one cached size. No shell, no external
-//! program: only the `image` crate reads the bytes.
+//! program: `image` decodes raster images and `resvg` rasterizes bounded SVG documents.
 use crate::{
     ops::JobHandle,
     similar::{decode_stream, format},
@@ -29,7 +29,7 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 3;
+pub const CACHE_FORMAT: u32 = 4;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.
@@ -209,9 +209,28 @@ fn decode(
     path: &VPath,
     local: Option<&fs::File>,
     size: u64,
-    fmt: ImageFormat,
+    fmt: Option<ImageFormat>,
     job: &JobHandle,
 ) -> Result<DynamicImage, Fail> {
+    if fmt.is_none() {
+        if size > svg::MAX_DOCUMENT_BYTES {
+            return Err(Fail::Unreadable);
+        }
+        let reader: Box<dyn Read + '_> = match local {
+            Some(file) => Box::new(file),
+            None => vfs.open_read(path).map_err(|_| Fail::Unreadable)?,
+        };
+        let mut data = Vec::new();
+        Cancellable { inner: reader, job }
+            .take(size.saturating_add(1))
+            .read_to_end(&mut data)
+            .map_err(|_| Fail::Unreadable)?;
+        if data.len() as u64 != size || job.is_cancelled() {
+            return Err(Fail::Unreadable);
+        }
+        return svg::render(&data).ok_or(Fail::Unreadable);
+    }
+    let fmt = fmt.unwrap();
     let bytes = AtomicU64::new(0);
     let issue = |_: ScanIssue| Fail::Unreadable;
     if let Some(file) = local {
@@ -279,8 +298,22 @@ pub fn generate_with_store(
     if job.is_cancelled() {
         return cancelled();
     }
-    let Some(fmt) = format(path.path()) else {
-        return ThumbResult::status(ThumbStatus::Unsupported);
+    let fmt = if is_svg(path.path()) {
+        None
+    } else {
+        match path
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("tif" | "tiff") => Some(ImageFormat::Tiff),
+            _ => match format(path.path()) {
+                Some(fmt) => Some(fmt),
+                None => return ThumbResult::status(ThumbStatus::Unsupported),
+            },
+        }
     };
     // A local file is opened exactly once (regular files only, never blocking); size, cache
     // key and decoding all use this descriptor. Everything else is measured by the Vfs.
@@ -756,3 +789,11 @@ pub fn default_cache_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests;
+
+mod svg;
+
+/// SVG uses the pipeline's bounded worker/deadline path even for local files.
+pub fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}

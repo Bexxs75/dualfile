@@ -1,6 +1,6 @@
 # Miniaturansicht – Folgepakete
 
-## Paket A: #103 SVG / #106 TIFF – blockiert (2026-12-05)
+## Paket A: #103 SVG / #106 TIFF – früher blockiert (2026-12-05; Abhängigkeitsblockade durch A2 überholt)
 
 Beratender Arbeitsbericht für die unabhängige Prüfung, keine Abnahme.
 
@@ -103,3 +103,177 @@ Die Prüfkette ist damit **nicht grün**. Der Socket-Test wurde weder verändert
 noch übersprungen; die verweigerte Socket-Operation ist eine weitere
 Umgebungsblockade. Formatierung und Typecheck belegen keine Umsetzung der zwei
 offenen Issues. Neue Funktionstests können erst nach deren Implementierung folgen.
+
+
+## Fortsetzung Paket A2 – Implementierung (2026-12-05)
+
+Beratender Bericht für die unabhängige Prüfung, keine Abnahme.
+Plan `PLAN-A2.md`, SHA256
+`62ff1b2cbb2cd50dfc8906f32c874435f0c01a4b6e850154e218bb8b72f4c469`
+mit `sha256sum` bestätigt. COMMON.md und PLAN-A.md gelesen. Alle Quellpfade
+relativ zu diesem Checkout aufgelöst. Kein Original-Checkout verändert,
+kein Commit, Push, Release oder sonstige Veröffentlichung. Kein Netzzugriff,
+keine Cargo-Updates; bereitgestellte Manifeste und beide Lockfiles unverändert.
+
+### Umsetzung und Einschränkungen
+
+- **#103 umgesetzt:** SVG/SVG in Großschreibung wird ausschließlich im Backend
+  gerastert, höchstens 320 px. PNG mit korrekt entpremultipliziertem Alpha.
+  `resvg`/`usvg` 0.45.1 ohne Text-, Systemfont-, Memmap- oder Rasterbildfeatures;
+  beide Ressourcenresolver geben zusätzlich immer `None` zurück.
+- SVG-Vorprüfung: 256 KiB Dokument, höchstens 2048 XML-Knoten, Tiefe 32
+  (einschließlich Dokument-/Eigenknoten), insgesamt 32 KiB Attributwerte,
+  numerische Beträge höchstens 16384; auch riesige viewBox-Werte werden vor
+  `usvg` abgefangen. XML-DTDs, Entities, Processing Instructions, CSS-Escapes,
+  `@`-Regeln, `href`, `url(...)`, Events sowie nicht freigegebene Elemente
+  werden abgewiesen. Fehler/Panics beim Parsen und Rastern → `unreadable`.
+- **Explizite Einschränkung gegenüber allgemeinem SVG:** nur einfache Formen,
+  Pfade, Gruppen, defs und Titel/Beschreibungen; Text wird weggelassen.
+  Keine verschachtelten SVGs, use, Bilder, Gradienten, Filter, Muster, Masken,
+  Marker, Clipping oder Stylesheets. Auch interne Ressourcenverweise und
+  harmlose XML-Entities werden konservativ abgewiesen. Zahlenlimits gelten
+  für alle Attributwerte, also auch numerische Teile von IDs/Farben.
+  Diese Einschränkung vermeidet Expansionsgraphen und unbeschränkte
+  Zwischenbilder; keine Behauptung vollständiger SVG-Kompatibilität.
+- Lokales SVG nutzt nun denselben begrenzten Workerpfad wie Fernziele:
+  Frist 30 Sekunden, Batch-Abbruch, maximal 16 noch laufende Worker einschließlich
+  abgekoppelter Aufträge. Nach Frist `unreadable`, nach Nutzerabbruch `cancelled`;
+  verspätete Ergebnisse und ausstehende Cache-Schreibvorgänge werden verworfen.
+  **Kein gewaltsamer Threadabbruch:** der Renderer kann bis zur Rückkehr weiterlaufen,
+  behält dabei seinen Workerzähler. Dies entspricht dem A2-Mechanismus; die
+  Vorprüfungen begrenzen seine Eingaben. Lokale Rasterdateien bleiben unverändert.
+- **#106 umgesetzt:** TIF/TIFF über `image` 0.25.10 / `tiff` 0.11.3, nur erste
+  Seite. 16-Bit, CMYK und RGB-Float werden konvertiert; nicht unterstützte Varianten
+  ergeben `unreadable`. Bestehender CheckedReader/Decoder-Panic-Schutz bleibt aktiv.
+  Vor Pixeldekodierung maximal 16384 je Dimension und 256 MiB Ausgabepuffer;
+  `image::TiffDecoder::set_limits` begrenzt TIFF-Dekodier-, Zwischen- und IFD-Puffer.
+  `tiff::decoder::image::expand_chunk` prüft komprimierte Strip-/Tile-Bytezahlen
+  gegen das Zwischenpufferlimit; Tile-Geometrie und Ausgabepuffer werden ebenfalls
+  vor dem Entpacken geprüft. Beim Einlesen der Header gelten zunächst die
+  endlichen Standardlimits der TIFF-Bibliothek.
+- Formatliste in Backend/Frontend und Mock-Vertragstests ergänzt. Keine neue
+  MIME-Ausgabe: weiterhin JPEG oder PNG. Cache-Revision 3 → 4, sonst unveränderte
+  IPC-/Einstellungs-/Fernzielverträge (Erlaubnis, 5 MiB, 200 je Stapel).
+- Keine Wiki-Miniaturseite im Checkout vorhanden: `docs/wiki/thumbnails.md`
+  mit DE- und EN-Abschnitten neu angelegt. Umfang und englisches Changelog ergänzt.
+
+### Lizenz- und Featureprüfung (offline)
+
+Beide Lockfiles gegen `HEAD^` (vor der bereitgestellten Abhängigkeitsvorbereitung)
+verglichen; Vereinigungsmenge 25 neue Crates. Metadaten mit
+`cargo metadata --offline --format-version 1` für Workspace und src-tauri
+sowie Cargo.toml-Dateien im Registry-Cache geprüft. In beiden Featuregraphen:
+`resvg: []`, `usvg: []`; TIFF nur `default, deflate, fax, jpeg, lzw`.
+Kein ZSTD-/Systembibliothekpfad neu aktiviert. Die neuen Crates sind Rust-Code;
+keine zusätzlichen C-/Systembibliotheken benötigt.
+
+| Neue Crate | Version | Lizenz laut Cargo-Metadaten |
+|---|---|---|
+| arrayref | 0.3.9 | BSD-2-Clause |
+| arrayvec | 0.7.9 | MIT OR Apache-2.0 |
+| bitflags | 1.3.2 | MIT/Apache-2.0 |
+| crunchy | 0.2.4 | MIT |
+| data-url | 0.3.2 | MIT OR Apache-2.0 |
+| euclid | 0.22.14 | MIT OR Apache-2.0 |
+| fax | 0.2.7 | MIT |
+| float-cmp | 0.9.0 | MIT |
+| half | 2.7.1 | MIT OR Apache-2.0 |
+| imagesize | 0.13.0 | MIT |
+| kurbo | 0.11.3 | Apache-2.0 OR MIT |
+| pico-args | 0.5.0 | MIT |
+| png | 0.17.16 | MIT OR Apache-2.0 |
+| resvg | 0.45.1 | Apache-2.0 OR MIT |
+| rgb | 0.8.53 | MIT |
+| roxmltree | 0.20.0 | MIT OR Apache-2.0 |
+| simplecss | 0.2.2 | Apache-2.0 OR MIT |
+| siphasher | 1.0.4 | MIT OR Apache-2.0 |
+| strict-num | 0.1.1 | MIT |
+| svgtypes | 0.15.3 | Apache-2.0 OR MIT |
+| tiff | 0.11.3 | MIT |
+| tiny-skia | 0.11.4 | BSD-3-Clause |
+| tiny-skia-path | 0.11.4 | BSD-3-Clause |
+| usvg | 0.45.1 | Apache-2.0 OR MIT |
+| xmlwriter | 0.1.0 | MIT |
+
+Keine GPL/LGPL/MPL- oder unbekannte Lizenz unter diesen 25 Crates.
+`python3 scripts/gen-third-party.py` regeneriert das vollständige Inventar:
+941 Pakete, UNKNOWN 0. Dessen zwei GPL/LGPL-Ausdrücke betreffen bereits vorhandene
+Pakete (keine neuen resvg/TIFF-Abhängigkeiten). Das zuvor veraltete Inventar
+enthielt 859 Pakete; die Regeneration holt auch ältere fehlende Einträge nach.
+
+### Tests
+
+- 37 Core-Miniaturtests bestanden. Neu: SVG-Erfolg, Alpha, Zielgröße, Cache,
+  Fernziel ohne Zugriff/mit Erlaubnis, Abbruch, defekte Dokumente, Dokument-/Knoten-/
+  Tiefen-/Geometriegrenzen, riesige viewBox, externe/embedded/interne Referenzen,
+  Entities, Stylesheets, Scripts, Events, Filter.
+- TIFF: 8-/16-Bit, CMYK, RGB-Float, gültige zweite Seite mit anderem Pixelwert
+  (nur erste wird angezeigt), ungültige zweite Seite wird nicht traversiert,
+  gültige Tiles, Tile-Bombe bei kleinen Bildmaßen, Strip-Bytezahl-Bombe,
+  übergroße Dimensionen/Ausgabepuffer, abgeschnittene/defekte Daten.
+  Alle Fixtures zur Laufzeit erzeugt, keine großen Binärdateien.
+- Frontend: neue Formate inklusive Großschreibung, SVGZ-Symbolfallback,
+  Ladeanforderungen im Raster und Mock-Vorschau angepasst.
+- Neuer Tauri-Service-Test prüft lokale SVG-Frist und Abbruch mit absichtlich
+  zurückgehaltenem Ergebnis: kein verspäteter Cacheeintrag, Worker bleibt bis
+  Rückkehr gezählt. Dieser Test benötigt die externe Tauri-Prüfumgebung.
+
+### Prüfkette und Umgebungsgrenzen
+
+Erster Lauf endete bei zwei veralteten SVG-Frontend-Erwartungen; diese korrigiert.
+Erneut ausgeführter vereinbarter Befehl, vollständige Ausgabe lokal unter
+`/tmp/dualfile-a-proof.log`:
+
+```sh
+npm run typecheck && npm test && npm run build && cargo fmt --check && cargo clippy --workspace --all-targets --offline -- -D warnings && cargo test --workspace --offline
+```
+
+Zweiter Lauf: Typecheck, Vitest (1867 bestanden, 1 übersprungen), Build und
+Formatprüfung bestanden; Clippy fand einen redundanten Struct-Update-Ausdruck
+und drei konstante `chunks_exact_mut`-Aufrufe in den neuen Tests. Diese behoben.
+Der finale vollständige Lauf steht in `/tmp/dualfile-a-proof-final.log`;
+Ergebnis folgt unten.
+
+Tauri-Fallback: `cargo fmt --manifest-path src-tauri/Cargo.toml --check`
+erfolgreich. `pkg-config` ist nicht installiert. Docker verweigert den Zugriff:
+`permission denied while trying to connect to the docker API at unix:///var/run/docker.sock`.
+Keine Eskalation versucht; Sitzungsrichtlinie erlaubt keine Genehmigungen.
+**Tauri-Build und Tauri-Service-Tests nicht ausgeführt; dem Auftraggeber überlassen.**
+Die neue Frist-/Abbruchprüfung ist daher noch nicht durch einen Tauri-Testlauf belegt.
+
+### Geänderte Dateien
+
+- `crates/dualfile-core/src/thumbs.rs` – neue Formatzweige, begrenztes SVG-Lesen, Cache-Revision.
+- `crates/dualfile-core/src/thumbs/svg.rs` – sichere Teilmenge, Vorprüfung und Rasterung.
+- `crates/dualfile-core/src/thumbs/tests.rs` – SVG-/TIFF-Fixtures und Regressionstests.
+- `crates/dualfile-core/src/lister.rs` – TIFF-MIME-Erkennung mit Tests (Classic/BigTIFF, beide Bytefolgen).
+- `src-tauri/src/thumbnails.rs` – lokale SVGs im Frist-Workerpfad, Test für verspätete Ergebnisse.
+- `src/state/thumbs.ts`, `src/state/thumbs.test.ts` – Formatliste und Symbolfallbacks.
+- `src/app.thumbs.test.tsx`, `src/ipc/thumbMock.test.ts` – Lade- und Mock-Vertragstests.
+- `CHANGELOG.md`, `docs/plans/043-thumbnails.md`, `docs/wiki/thumbnails.md` – Umfang/DE+EN-Dokumentation.
+- `THIRD-PARTY-LICENSES.md` – vollständiges offline regeneriertes Lizenzinventar.
+- `docs/plans/043-vorschau-folgepakete.md` – dieser angehängte Bericht, frühere Blockade als überholt markiert.
+
+### Endergebnis der finalen Prüfkette
+
+- **Gesamtexit: 101, nicht vollständig grün.**
+- `npm run typecheck`: Exit 0.
+- `npm test`: Exit 0; `97 passed | 1 skipped (98)` Dateien,
+  `1867 passed | 1 skipped (1868)` Tests.
+- `npm run build`: Exit 0. Bestehende Warnungen zu Chunks über 500 kB und
+  zugleich statischem/dynamischem Import von `@tauri-apps/api/window.js`.
+- `cargo fmt --check`: Exit 0.
+- `cargo clippy --workspace --all-targets --offline -- -D warnings`: Exit 0.
+- `cargo test --workspace --offline`: Exit 101; Core **611 bestanden, 1 fehlgeschlagen**.
+  Alle neuen SVG-, TIFF- und MIME-Tests bestanden. Der vorhandene Test
+  `lister::tests::a_unix_socket_is_refused` scheitert beim Anlegen eines Unix-Sockets
+  mit `PermissionDenied: Operation not permitted` (`lister.rs:542`). Gleiche
+  Umgebungsblockade wie im ersten Paket-A-Lauf; Test nicht geändert oder übersprungen.
+  Weitere Workspace-Testprogramme wurden nach diesem Fehler nicht ausgeführt.
+- Zusätzlich Tauri-Formatprüfung und `git diff --check`: erfolgreich.
+- Vollständige finale Ausgabe: `/tmp/dualfile-a-proof-final.log`;
+  gezielter Core-Lauf (37 Miniaturtests): `/tmp/dualfile-a-focused-final.log`.
+
+Offen für die unabhängige Prüfung: vollständiger Workspace-Testlauf in einer
+Umgebung mit Unix-Sockets sowie Tauri-Build/-Tests mit GTK. Keine Freigabe,
+kein Commit, Push oder Veröffentlichung durch diesen Bericht.

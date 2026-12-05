@@ -232,6 +232,14 @@ pub fn detect_kind(first_bytes: &[u8], name: &str) -> Detection {
     if starts(b"GIF87a") || starts(b"GIF89a") {
         return det(FileKind::Image, "image/gif");
     }
+    if matches!(ext, "tif" | "tiff")
+        && (starts(b"II\x2a\0")
+            || starts(b"MM\0\x2a")
+            || starts(b"II\x2b\0\x08\0\0\0")
+            || starts(b"MM\0\x2b\0\x08\0\0"))
+    {
+        return det(FileKind::Image, "image/tiff");
+    }
     if starts(b"RIFF") && at(8, b"WEBP") {
         return det(FileKind::Image, "image/webp");
     }
@@ -805,6 +813,22 @@ mod tests {
             kind(b"RIFF\0\0\0\0WAVEfmt ", "a"),
             (FileKind::Audio, "audio/wav")
         );
+    }
+
+    #[test]
+    fn detect_tiff_signatures_with_extension() {
+        for bytes in [
+            b"II\x2a\0".as_slice(),
+            b"MM\0\x2a",
+            b"II\x2b\0\x08\0\0\0",
+            b"MM\0\x2b\0\x08\0\0",
+        ] {
+            for name in ["scan.tif", "scan.TIFF"] {
+                assert_eq!(kind(bytes, name), (FileKind::Image, "image/tiff"));
+            }
+            assert_ne!(kind(bytes, "raw.cr3").0, FileKind::Image);
+        }
+        assert_ne!(kind(b"broken", "bad.tiff").0, FileKind::Image);
     }
 
     #[test]

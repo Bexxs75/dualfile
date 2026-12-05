@@ -279,14 +279,7 @@ fn broken_and_unknown_files_are_unreadable_or_unsupported() {
         status(&run(&truncated, &limits(256, false), &cache)),
         ThumbStatus::Unreadable
     );
-    for name in [
-        "note.txt",
-        "scan.tiff",
-        "pic.svg",
-        "raw.cr3",
-        "clip.mp4",
-        "noext",
-    ] {
+    for name in ["note.txt", "raw.cr3", "clip.mp4", "noext"] {
         let p = d.path().join(name);
         fs::write(&p, b"x").unwrap();
         assert_eq!(
@@ -1031,4 +1024,271 @@ fn cache_never_follows_unknown_directories_or_symlinks() {
     assert_eq!(fs::read(file).unwrap(), b"untouched");
     assert!(cache.dir().join("unknown/keep.t").exists());
     assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn svg_preview_is_bounded_transparent_cached_and_remote_gated() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"><rect width="640" height="320" fill="red" opacity="0.5"/></svg>"#;
+    let path = d.path().join("preview.SVG");
+    fs::write(&path, data).unwrap();
+    let result = run(&path, &limits(256, false), &cache);
+    assert_eq!(result.status, ThumbStatus::Ok);
+    assert_eq!(
+        (result.width, result.height, result.mime),
+        (Some(320), Some(160), Some("image/png"))
+    );
+    let image = image::load_from_memory(result.bytes.as_ref().unwrap())
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(image.get_pixel(10, 10).0, [255, 0, 0, 128]);
+    assert_eq!(cache.info().files, 1);
+    assert_eq!(run(&path, &limits(256, false), &cache), result);
+    let remote = Remote::new(data.to_vec());
+    assert_eq!(
+        remote_run(
+            &remote,
+            "preview.svg",
+            &limits(256, false),
+            &cache,
+            &JobHandle::silent()
+        )
+        .status,
+        ThumbStatus::RemoteOff
+    );
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        remote_run(
+            &remote,
+            "preview.svg",
+            &limits(256, true),
+            &cache,
+            &JobHandle::silent()
+        )
+        .status,
+        ThumbStatus::Ok
+    );
+    let job = JobHandle::silent();
+    job.cancel();
+    assert_eq!(
+        remote_run(&remote, "cancel.svg", &limits(256, true), &cache, &job).status,
+        ThumbStatus::Cancelled
+    );
+}
+
+#[test]
+fn svg_rejects_bombs_resources_entities_and_malformed_documents() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let bodies = [
+        "<g>".repeat(40) + &"</g>".repeat(40),
+        "<rect/>".repeat(2100),
+        "<image href='file:///etc/passwd'/>".into(),
+        "<image href='https://example.invalid/a.png'/>".into(),
+        "<image href='data:image/png;base64,AAAA'/>".into(),
+        "<use href='#loop' id='loop'/>".into(),
+        "<style>@import 'https://example.invalid/a.css';</style>".into(),
+        "<rect style='fill:url(file:///etc/passwd)'/>".into(),
+        "<script>alert(1)</script>".into(),
+        "<filter id='huge'><feGaussianBlur stdDeviation='10000'/></filter>".into(),
+        "<text>&#65;</text>".into(),
+        "<rect onclick='alert(1)'/>".into(),
+    ];
+    let mut documents: Vec<String> = bodies
+        .into_iter()
+        .map(|body| {
+            format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{body}</svg>")
+        })
+        .collect();
+    documents.extend([
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e30 1e30'/>".into(),
+        "<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><svg xmlns='http://www.w3.org/2000/svg'>&x;</svg>".into(),
+        "<svg".into(),
+        " ".repeat(svg::MAX_DOCUMENT_BYTES as usize + 1),
+        format!("<svg xmlns='http://www.w3.org/2000/svg'><path d='{}'/></svg>", "M0 0 ".repeat(7000)),
+    ]);
+    for (i, document) in documents.iter().enumerate() {
+        let path = d.path().join(format!("bad{i}.svg"));
+        fs::write(&path, document).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "document {i}"
+        );
+    }
+    assert_eq!(cache.info().files, 0);
+}
+
+// A tiny uncompressed classic TIFF. Values exceeding four bytes live after the IFD.
+#[allow(clippy::too_many_arguments)]
+fn tiny_tiff(
+    width: u32,
+    height: u32,
+    channels: u32,
+    bits: u16,
+    photometric: u32,
+    sample_format: u16,
+    payload: &[u8],
+    tiled: bool,
+) -> Vec<u8> {
+    let tags = if tiled { 12u16 } else { 11u16 };
+    let mut data = b"II\x2a\0\x08\0\0\0".to_vec();
+    data.extend(tags.to_le_bytes());
+    let mut extra = Vec::new();
+    let extra_start = 8 + 2 + u32::from(tags) * 12 + 4;
+    let mut entries = Vec::new();
+    let mut shorts = |tag: u16, value: u16| {
+        let values = vec![value; channels as usize];
+        let bytes: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let offset = if bytes.len() <= 4 {
+            let mut inline = [0; 4];
+            inline[..bytes.len()].copy_from_slice(&bytes);
+            u32::from_le_bytes(inline)
+        } else {
+            let offset = extra_start + extra.len() as u32;
+            extra.extend(bytes);
+            offset
+        };
+        (tag, 3u16, channels, offset)
+    };
+    entries.push(shorts(258, bits));
+    entries.push(shorts(339, sample_format));
+    let pixel_offset = extra_start + extra.len() as u32;
+    entries.extend([
+        (256, 4, 1, width),
+        (257, 4, 1, height),
+        (259, 3, 1, 1),
+        (262, 3, 1, photometric),
+        (277, 3, 1, channels),
+        (284, 3, 1, 1),
+        (if tiled { 324 } else { 273 }, 4, 1, pixel_offset),
+        (if tiled { 322 } else { 278 }, 4, 1, height),
+        (if tiled { 325 } else { 279 }, 4, 1, payload.len() as u32),
+    ]);
+    if tiled {
+        entries.push((323, 4, 1, height));
+    }
+    entries.sort_by_key(|e| e.0);
+    for (tag, kind, count, value) in entries {
+        data.extend(tag.to_le_bytes());
+        data.extend(kind.to_le_bytes());
+        data.extend(count.to_le_bytes());
+        data.extend(value.to_le_bytes());
+    }
+    data.extend(0u32.to_le_bytes());
+    data.extend(extra);
+    data.extend(payload);
+    data
+}
+
+#[test]
+fn tiff_first_page_16_bit_cmyk_and_float_are_safe() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let fixtures = [
+        tiny_tiff(1, 1, 1, 8, 1, 1, &[200], false),
+        tiny_tiff(1, 1, 1, 16, 1, 1, &65535u16.to_le_bytes(), false),
+        tiny_tiff(1, 1, 4, 8, 5, 1, &[0, 255, 255, 0], false),
+        tiny_tiff(
+            1,
+            1,
+            3,
+            32,
+            2,
+            3,
+            &[1.0f32, 0.0, 0.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+            false,
+        ),
+    ];
+    for (i, mut data) in fixtures.into_iter().enumerate() {
+        // A second (broken) page is deliberately not traversed.
+        let next_ifd = 8 + 2 + 11 * 12;
+        data[next_ifd..next_ifd + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let path = d.path().join(format!("small{i}.TIF"));
+        fs::write(&path, data).unwrap();
+        let result = run(&path, &limits(256, false), &cache);
+        assert_eq!(result.status, ThumbStatus::Ok, "fixture {i}");
+        assert_eq!((result.width, result.height), (Some(1), Some(1)));
+    }
+}
+
+#[test]
+fn tiff_rejects_dimensions_strips_tiles_and_truncated_data() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let mut strip = tiny_tiff(1, 1, 1, 8, 1, 1, &[0], false);
+    // StripByteCounts is greater than the decoder's intermediate-buffer limit.
+    for entry in strip[10..142].as_chunks_mut::<12>().0 {
+        if u16::from_le_bytes(entry[..2].try_into().unwrap()) == 279 {
+            entry[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+    }
+    for (i, data) in [
+        b"bad tiff".to_vec(),
+        tiny_tiff(u32::MAX, u32::MAX, 1, 8, 1, 1, &[], false),
+        tiny_tiff(16384, 16384, 3, 16, 2, 1, &[], false),
+        tiny_tiff(1, 1, 1, 8, 1, 1, &[], false),
+        tiny_tiff(1, u32::MAX, 1, 8, 1, 1, &[], true),
+        strip,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = d.path().join(format!("bad{i}.tiff"));
+        fs::write(&path, data).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "fixture {i}"
+        );
+    }
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn tiff_multipage_uses_first_page_and_tile_buffers_are_bounded() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let mut first = tiny_tiff(1, 1, 1, 8, 1, 1, &[200], false);
+    let mut second = tiny_tiff(1, 1, 1, 8, 1, 1, &[50], false);
+    let next = first.len() as u32;
+    first[142..146].copy_from_slice(&next.to_le_bytes());
+    for entry in second[10..142].as_chunks_mut::<12>().0 {
+        if u16::from_le_bytes(entry[..2].try_into().unwrap()) == 273 {
+            let offset = u32::from_le_bytes(entry[8..12].try_into().unwrap()) + next - 8;
+            entry[8..12].copy_from_slice(&offset.to_le_bytes());
+        }
+    }
+    first.extend_from_slice(&second[8..]);
+    let path = d.path().join("pages.tiff");
+    fs::write(&path, first).unwrap();
+    let result = run(&path, &limits(256, false), &cache);
+    assert_eq!(result.status, ThumbStatus::Ok);
+    let preview = image::load_from_memory(result.bytes.as_ref().unwrap())
+        .unwrap()
+        .to_rgb8();
+    assert!(preview.get_pixel(0, 0).0[0] > 190);
+    let mut tile = tiny_tiff(16, 16, 1, 8, 1, 1, &[90; 256], true);
+    let path = d.path().join("tile.tif");
+    fs::write(&path, &tile).unwrap();
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Ok
+    );
+    // Small image dimensions, but a maliciously large tile width.
+    for entry in tile[10..154].as_chunks_mut::<12>().0 {
+        if u16::from_le_bytes(entry[..2].try_into().unwrap()) == 322 {
+            entry[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+    }
+    let path = d.path().join("tile-bomb.tif");
+    fs::write(&path, tile).unwrap();
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Unreadable
+    );
 }

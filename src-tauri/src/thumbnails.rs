@@ -206,7 +206,7 @@ impl ThumbService {
         let Ok(_permit) = self.gate.acquire(&job) else {
             return ThumbResult::status(ThumbStatus::Cancelled);
         };
-        if !remote {
+        if !remote && !thumbs::is_svg(path.path()) {
             let mut pending = None;
             let result = thumbs::generate_with_store(
                 &*vfs,
@@ -578,6 +578,55 @@ pub(crate) mod tests {
                     );
                 }
                 request.join().unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while s.workers.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(s.cache_info().files, 0);
+        }
+    }
+
+    #[test]
+    fn local_svg_deadline_and_cancel_discard_late_results() {
+        for cancel in [false, true] {
+            let (dir, _) = service();
+            let mut s = ThumbService::with_limit(dir.path().join("svg-cache"), 1);
+            s.timeout = if cancel {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_millis(200)
+            };
+            let source = dir.path().join("late.svg");
+            std::fs::write(&source, br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap();
+            let path = VPath::local(source).unwrap();
+            let (entered, waiting) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            let blocked = Mutex::new(blocked);
+            s.generated = Some(Arc::new(move |result| {
+                assert_eq!(result.status, ThumbStatus::Ok);
+                entered.send(()).unwrap();
+                blocked.lock_unpoisoned().recv().unwrap();
+            }));
+            std::thread::scope(|scope| {
+                let request = scope.spawn(|| get(&s, 1, Arc::new(LocalVfs), &path, false));
+                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+                if cancel {
+                    s.cancel_batch(1);
+                }
+                let result = request.join().unwrap();
+                assert_eq!(
+                    result.status,
+                    if cancel {
+                        ThumbStatus::Cancelled
+                    } else {
+                        ThumbStatus::Unreadable
+                    }
+                );
+                assert_eq!(s.cache_info().files, 0);
+                assert_eq!(s.workers.load(Ordering::SeqCst), 1);
+                release.send(()).unwrap();
             });
             let deadline = Instant::now() + Duration::from_secs(2);
             while s.workers.load(Ordering::SeqCst) != 0 {

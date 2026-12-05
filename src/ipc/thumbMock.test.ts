@@ -12,7 +12,7 @@ describe("mock thumbnails (#43)", () => {
     expect(ok).toMatchObject({ status: "ok", mime: "image/png" });
     expect(ok.bytes!.slice(0, 4)).toEqual([137, 80, 78, 71]);
     expect(ok.width! > 0 && ok.height! > 0 && Math.max(ok.width!, ok.height!) <= 320).toBe(true);
-    expect((await a.thumbnailGet(1, `${HOME}/Fotos/logo.svg`, false)).status).toBe("unsupported");
+    expect((await a.thumbnailGet(1, `${HOME}/Fotos/logo.svg`, false)).status).toBe("ok");
     expect((await a.thumbnailGet(1, `${HOME}/Fotos/kaputt.jpg`, false)).status).toBe("unreadable");
     expect((await a.thumbnailGet(1, `${HOME}/Fotos/Riesig-Scan.bmp`, false)).status).toBe("too_large");
   });
