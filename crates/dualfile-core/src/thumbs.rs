@@ -29,7 +29,7 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 4;
+pub const CACHE_FORMAT: u32 = 5;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.

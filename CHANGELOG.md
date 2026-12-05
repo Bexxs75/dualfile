@@ -13,6 +13,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Fixed
 
+- RAW previews now handle the Canon CR3 preview UUID layout correctly, preserve valid previews alongside malformed optional metadata, and select the smallest embedded JPEG with a shorter side of at least 320 pixels (otherwise the largest).
+
 - Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
 - Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.
 

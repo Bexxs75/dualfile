@@ -45,6 +45,7 @@ struct Preview {
     offset: u64,
     length: u64,
     pixels: u64,
+    short_side: u64,
     orientation: Option<Orientation>,
 }
 struct Parser<'a, R> {
@@ -57,6 +58,12 @@ struct Parser<'a, R> {
     orientation: Option<Orientation>,
 }
 impl<R: Read + Seek> Parser<'_, R> {
+    // Malformed optional structures lose only their branch. Cancellation and the
+    // shared read budget must propagate through every recovery boundary.
+    fn branch(&mut self, parse: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        let _ = parse(self);
+        check(!self.job.checkpoint() && self.steps <= MAX_STEPS)
+    }
     fn range(&self, at: u64, len: u64, end: u64) -> io::Result<()> {
         check(at <= end && len <= end - at && end <= self.size)
     }
@@ -70,6 +77,15 @@ impl<R: Read + Seek> Parser<'_, R> {
         Ok(b)
     }
     fn preview(
+        &mut self,
+        offset: u64,
+        length: u64,
+        end: u64,
+        orientation: Option<Orientation>,
+    ) -> io::Result<()> {
+        self.branch(|p| p.preview_inner(offset, length, end, orientation))
+    }
+    fn preview_inner(
         &mut self,
         offset: u64,
         length: u64,
@@ -107,6 +123,7 @@ impl<R: Read + Seek> Parser<'_, R> {
                     offset,
                     length,
                     pixels: width * height,
+                    short_side: width.min(height),
                     orientation,
                 });
                 return Ok(());
@@ -179,15 +196,20 @@ impl<R: Read + Seek> Parser<'_, R> {
                 if (matches!(tag, 0x14a | 0x8769) || (kind == 4 && tag == 0x11))
                     && matches!(typ, 4 | 13)
                 {
-                    check(n <= 64)?;
-                    for j in 0..n {
-                        let child = if n == 1 {
-                            value
-                        } else {
-                            number(&self.read::<4>(base + value + j * 4, end)?, le)
-                        };
-                        children.push((child, 0));
+                    if n > 64 {
+                        continue;
                     }
+                    self.branch(|p| {
+                        for j in 0..n {
+                            let child = if n == 1 {
+                                value
+                            } else {
+                                number(&p.read::<4>(base + value + j * 4, end)?, le)
+                            };
+                            children.push((child, 0));
+                        }
+                        Ok(())
+                    })?;
                 }
                 if tag == 0x927c && typ == 7 && n >= 12 {
                     makers.push((base + value, n));
@@ -229,38 +251,41 @@ impl<R: Read + Seek> Parser<'_, R> {
             self.preview(off, len, end, orientation)?;
         }
         for (off, len) in makers {
-            self.range(off, len, end)?;
-            let h = self.read::<12>(off, off + len)?;
-            if h.starts_with(b"OLYMPUS\0") {
-                let mle = &h[8..10] == b"II";
-                check(mle || &h[8..10] == b"MM")?;
-                self.ifd(off, 12, end, mle, depth + 1, orientation, 1)?;
-            } else if h.starts_with(b"OLYMP\0") {
-                self.ifd(base, off + 8 - base, end, le, depth + 1, orientation, 1)?;
-            } else if h.starts_with(b"AOC\0") {
-                let mle = &h[4..6] == b"II";
-                check(mle || &h[4..6] == b"MM")?;
-                self.ifd(base, off + 6 - base, end, mle, depth + 1, orientation, 3)?;
-            } else if h.starts_with(b"Nikon\0\x02") {
-                let h = self.read::<8>(off + 10, off + len)?;
-                let mle = &h[..2] == b"II";
-                check((mle || &h[..2] == b"MM") && number(&h[2..4], mle) == 42)?;
-                self.ifd(
-                    off + 10,
-                    number(&h[4..8], mle),
-                    end,
-                    mle,
-                    depth + 1,
-                    orientation,
-                    4,
-                )?;
-            }
+            self.branch(|p| {
+                p.range(off, len, end)?;
+                let h = p.read::<12>(off, off + len)?;
+                if h.starts_with(b"OLYMPUS\0") {
+                    let mle = &h[8..10] == b"II";
+                    check(mle || &h[8..10] == b"MM")?;
+                    p.ifd(off, 12, end, mle, depth + 1, orientation, 1)?;
+                } else if h.starts_with(b"OLYMP\0") {
+                    p.ifd(base, off + 8 - base, end, le, depth + 1, orientation, 1)?;
+                } else if h.starts_with(b"AOC\0") {
+                    let mle = &h[4..6] == b"II";
+                    check(mle || &h[4..6] == b"MM")?;
+                    p.ifd(base, off + 6 - base, end, mle, depth + 1, orientation, 3)?;
+                } else if h.starts_with(b"Nikon\0\x02") {
+                    let h = p.read::<8>(off + 10, off + len)?;
+                    let mle = &h[..2] == b"II";
+                    check((mle || &h[..2] == b"MM") && number(&h[2..4], mle) == 42)?;
+                    p.ifd(
+                        off + 10,
+                        number(&h[4..8], mle),
+                        end,
+                        mle,
+                        depth + 1,
+                        orientation,
+                        4,
+                    )?;
+                }
+                Ok(())
+            })?;
         }
         for (off, child_kind) in children {
-            self.ifd(base, off, end, le, depth + 1, orientation, child_kind)?;
+            self.branch(|p| p.ifd(base, off, end, le, depth + 1, orientation, child_kind))?;
         }
         let next = number(&self.read::<4>(at + 2 + count * 12, end)?, le);
-        self.ifd(base, next, end, le, depth + 1, orientation, kind)
+        self.branch(|p| p.ifd(base, next, end, le, depth + 1, orientation, kind))
     }
     fn boxes(&mut self, mut at: u64, end: u64, depth: usize, track: &mut Track) -> io::Result<()> {
         check(depth <= MAX_DEPTH)?;
@@ -277,82 +302,86 @@ impl<R: Read + Seek> Parser<'_, R> {
             check(size >= start - at)?;
             self.range(at, size, end)?;
             let stop = at + size;
-            match &h[4..8] {
-                b"moov" | b"mdia" | b"minf" | b"stbl" => {
-                    self.boxes(start, stop, depth + 1, track)?
-                }
-                b"trak" => {
-                    let mut t = Track::default();
-                    self.boxes(start, stop, depth + 1, &mut t)?;
-                    if t.jpeg && t.length > 0 && t.offset > 0 {
-                        self.preview(t.offset, t.length, self.size, None)?;
+            self.branch(|parser| {
+                match &h[4..8] {
+                    b"moov" | b"mdia" | b"minf" | b"stbl" => {
+                        parser.boxes(start, stop, depth + 1, track)?
                     }
-                }
-                b"uuid" => {
-                    let uuid = self.read::<16>(start, stop)?;
-                    if uuid
-                        == [
-                            0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce,
-                            0x46, 0x2b, 0x6a, 0x48,
-                        ]
-                    {
-                        self.boxes(start + 16, stop, depth + 1, track)?;
-                    } else if uuid
-                        == [
-                            0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc,
-                            0x40, 0x6e, 0x4d, 0x16,
-                        ]
-                    {
-                        // Canon's preview UUID includes a four-byte version before its boxes.
-                        self.boxes(start + 20, stop, depth + 1, track)?;
-                    }
-                }
-                b"PRVW" | b"THMB" => {
-                    let p = self.read::<16>(start, stop)?;
-                    if &h[4..8] == b"PRVW" || p[0] == 0 {
-                        let length = if &h[4..8] == b"PRVW" {
-                            be32(&p[12..16])
-                        } else {
-                            be32(&p[8..12])
-                        };
-                        self.preview(start + 16, length, stop, None)?;
-                    }
-                }
-                b"CMT1" => self.tiff(start, stop, 0)?,
-                b"stsd" => {
-                    let p = self.read::<16>(start, stop)?;
-                    if be32(&p[4..8]) == 1 {
-                        let entry = start + 8;
-                        let len = be32(&p[8..12]);
-                        self.range(entry, len, stop)?;
-                        if &p[12..16] == b"jpeg" {
-                            track.jpeg = true;
-                        } else if &p[12..16] == b"CRAW" && len >= 90 {
-                            track.jpeg = self.read::<4>(entry + 86, entry + len)? == [0, 3, 0, 0];
+                    b"trak" => {
+                        let mut t = Track::default();
+                        parser.boxes(start, stop, depth + 1, &mut t)?;
+                        if t.jpeg && t.length > 0 && t.offset > 0 {
+                            parser.preview(t.offset, t.length, parser.size, None)?;
                         }
                     }
-                }
-                b"stsz" => {
-                    let p = self.read::<12>(start, stop)?;
-                    if be32(&p[8..12]) == 1 {
-                        track.length = be32(&p[4..8]);
-                        if track.length == 0 {
-                            track.length = be32(&self.read::<4>(start + 12, stop)?);
+                    b"uuid" => {
+                        let uuid = parser.read::<16>(start, stop)?;
+                        if uuid
+                            == [
+                                0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4,
+                                0xce, 0x46, 0x2b, 0x6a, 0x48,
+                            ]
+                        {
+                            parser.boxes(start + 16, stop, depth + 1, track)?;
+                        } else if uuid
+                            == [
+                                0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7,
+                                0xdc, 0x40, 0x6e, 0x4d, 0x16,
+                            ]
+                        {
+                            // Canon stores two u32 values (0, 1) between the UUID and PRVW.
+                            parser.boxes(start + 24, stop, depth + 1, track)?;
                         }
                     }
-                }
-                b"stco" | b"co64" => {
-                    let p = self.read::<8>(start, stop)?;
-                    if be32(&p[4..8]) == 1 {
-                        track.offset = if &h[4..8] == b"stco" {
-                            be32(&self.read::<4>(start + 8, stop)?)
-                        } else {
-                            number(&self.read::<8>(start + 8, stop)?, false)
-                        };
+                    b"PRVW" | b"THMB" => {
+                        let p = parser.read::<16>(start, stop)?;
+                        if &h[4..8] == b"PRVW" || p[0] == 0 {
+                            let length = if &h[4..8] == b"PRVW" {
+                                be32(&p[12..16])
+                            } else {
+                                be32(&p[8..12])
+                            };
+                            parser.preview(start + 16, length, stop, None)?;
+                        }
                     }
+                    b"CMT1" => parser.tiff(start, stop, 0)?,
+                    b"stsd" => {
+                        let p = parser.read::<16>(start, stop)?;
+                        if be32(&p[4..8]) == 1 {
+                            let entry = start + 8;
+                            let len = be32(&p[8..12]);
+                            parser.range(entry, len, stop)?;
+                            if &p[12..16] == b"jpeg" {
+                                track.jpeg = true;
+                            } else if &p[12..16] == b"CRAW" && len >= 90 {
+                                track.jpeg =
+                                    parser.read::<4>(entry + 86, entry + len)? == [0, 3, 0, 0];
+                            }
+                        }
+                    }
+                    b"stsz" => {
+                        let p = parser.read::<12>(start, stop)?;
+                        if be32(&p[8..12]) == 1 {
+                            track.length = be32(&p[4..8]);
+                            if track.length == 0 {
+                                track.length = be32(&parser.read::<4>(start + 12, stop)?);
+                            }
+                        }
+                    }
+                    b"stco" | b"co64" => {
+                        let p = parser.read::<8>(start, stop)?;
+                        if be32(&p[4..8]) == 1 {
+                            track.offset = if &h[4..8] == b"stco" {
+                                be32(&parser.read::<4>(start + 8, stop)?)
+                            } else {
+                                number(&parser.read::<8>(start + 8, stop)?, false)
+                            };
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
+                Ok(())
+            })?;
             at = stop;
         }
         Ok(())
@@ -387,14 +416,16 @@ fn extract<R: Read + Seek>(input: R, size: u64, job: &JobHandle) -> io::Result<D
         let loc = p.read::<8>(84, size)?;
         p.preview(be32(&loc[..4]), be32(&loc[4..]), size, None)?;
     } else if &h[4..8] == b"ftyp" && &h[8..12] == b"crx " {
-        p.boxes(0, size, 0, &mut Track::default())?;
+        p.branch(|p| p.boxes(0, size, 0, &mut Track::default()))?;
     } else {
-        p.tiff(0, size, 0)?;
+        p.branch(|p| p.tiff(0, size, 0))?;
     }
     let best = p
         .previews
         .iter()
-        .max_by_key(|v| (v.pixels, v.length))
+        .filter(|v| v.short_side >= 320)
+        .min_by_key(|v| (v.pixels, v.length))
+        .or_else(|| p.previews.iter().max_by_key(|v| (v.pixels, v.length)))
         .copied()
         .ok_or_else(invalid)?;
     // Only the chosen compressed preview is buffered; sensor data stays on disk.
@@ -414,4 +445,58 @@ fn extract<R: Read + Seek>(input: R, size: u64, job: &JobHandle) -> io::Result<D
         best.orientation.or(p.orientation),
     )
     .map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_recovery_preserves_global_limits_and_cancellation() {
+        let job = JobHandle::silent();
+        let mut p = Parser {
+            input: Cursor::new([0; 16]),
+            size: MAX_JPEG + 17,
+            job: &job,
+            steps: 0,
+            visited: HashSet::new(),
+            previews: vec![Preview {
+                offset: 0,
+                length: 16,
+                pixels: 800,
+                short_side: 20,
+                orientation: None,
+            }],
+            orientation: None,
+        };
+        // Oversized candidates are rejected before any read, without losing the
+        // previous preview. The range is valid so this tests the size cap itself.
+        p.preview(0, MAX_JPEG + 1, p.size, None).unwrap();
+        assert_eq!(p.steps, 0);
+        assert_eq!(p.previews.len(), 1);
+        p.previews.resize(MAX_PREVIEWS, p.previews[0]);
+        p.preview(0, 16, p.size, None).unwrap();
+        assert_eq!(p.previews.len(), MAX_PREVIEWS);
+        assert_eq!(p.steps, 0);
+        p.branch(|p| p.ifd(0, 8, 16, true, MAX_DEPTH + 1, None, 0))
+            .unwrap();
+        assert_eq!(p.steps, 0);
+        p.steps = MAX_STEPS;
+        assert!(p
+            .branch(|p| {
+                p.read::<1>(0, 16)?;
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(p.steps, MAX_STEPS + 1);
+        p.steps = 0;
+        // Cancellation after a valid candidate was found must still propagate.
+        assert!(p
+            .branch(|p| {
+                p.job.cancel();
+                Err(invalid())
+            })
+            .is_err());
+        assert_eq!(p.previews.len(), MAX_PREVIEWS);
+    }
 }

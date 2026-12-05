@@ -1072,7 +1072,7 @@ fn raw_cr3(jpg: &[u8]) -> Vec<u8> {
     p.extend(jpg);
     let mut uuid = vec![
         0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d,
-        0x16, 0, 0, 0, 0,
+        0x16, 0, 0, 0, 0, 0, 0, 0, 1,
     ];
     uuid.extend(raw_box(b"PRVW", &p));
     b.extend(raw_box(b"uuid", &uuid));
@@ -1208,7 +1208,6 @@ fn raw_tiff_rejects_cycles_bad_offsets_and_excessive_ifds() {
     for (at, data) in [
         (4, u32::MAX.to_le_bytes().to_vec()),
         (30, u32::MAX.to_le_bytes().to_vec()),
-        (46, 8u32.to_le_bytes().to_vec()),
         (8, 513u16.to_le_bytes().to_vec()),
         (42, u32::MAX.to_le_bytes().to_vec()),
     ] {
@@ -1476,4 +1475,98 @@ fn raw_sensor_jpeg_is_never_used_as_a_preview() {
         run(&path, &limits(256, false), &cache).status,
         ThumbStatus::Unreadable
     );
+}
+
+#[test]
+fn raw_keeps_previews_across_broken_optional_tiff_branches() {
+    let jpg = raw_jpeg(40, 20);
+    // Each optional entry precedes the valid JPEG entries, including malformed
+    // pointer arrays and maker notes whose byte order cannot be interpreted.
+    for (entry, extra) in [
+        ((0x14a, 4, 1, u32::MAX), vec![]),
+        ((0x14a, 4, 1, 8), vec![]),
+        ((0x14a, 4, 65, u32::MAX), vec![]),
+        ((0x14a, 4, 2, u32::MAX), vec![]),
+        ((0x14a, 4, 1, 50), 513u16.to_le_bytes().to_vec()),
+        ((0x927c, 7, 12, 50), b"AOC\0XX000000".to_vec()),
+        ((0x927c, 7, 12, u32::MAX), vec![]),
+        ((0x2e, 7, (64 << 20) + 1, 50), vec![]),
+    ] {
+        let mut b = b"II\x2a\0\x08\0\0\0".to_vec();
+        b.extend(raw_ifd(&[
+            entry,
+            (0x201, 4, 1, 50 + extra.len() as u32),
+            (0x202, 4, 1, jpg.len() as u32),
+        ]));
+        b.extend(extra);
+        b.extend(&jpg);
+        let image = raw::decode(Cursor::new(&b), b.len() as u64, &JobHandle::silent())
+            .unwrap_or_else(|_| panic!("optional entry {entry:?}"));
+        assert_eq!((image.width(), image.height()), (40, 20));
+    }
+    let mut b = raw_tiff(42, &jpg, 1, false);
+    b[46..50].copy_from_slice(&8u32.to_le_bytes());
+    assert!(raw::decode(Cursor::new(&b), b.len() as u64, &JobHandle::silent()).is_ok());
+}
+
+#[test]
+fn raw_cr3_real_uuid_layout_and_broken_siblings_keep_valid_preview() {
+    let jpg = raw_jpeg(40, 20);
+    let good = raw_cr3(&jpg);
+    // UUID payload + 0x30 is the JPEG, after two u32s and the PRVW header.
+    assert_eq!(&good[28 + 0x30..][..2], &[0xff, 0xd8]);
+    let mut thmb = vec![0; 16];
+    thmb[8..12].copy_from_slice(&(jpg.len() as u32).to_be_bytes());
+    thmb.extend(&jpg);
+    for sibling in [
+        raw_box(b"uuid", &[0; 3]),
+        raw_box(b"uuid", &[7; 24]),
+        raw_box(b"CMT1", b"broken TIFF"),
+        raw_box(b"moov", &[0; 4]),
+        raw_box(b"PRVW", &[0; 4]),
+    ] {
+        for before in [true, false] {
+            let mut b = good[..20].to_vec();
+            if before {
+                b.extend(&sibling);
+            }
+            b.extend(&good[20..]);
+            if !before {
+                b.extend(&sibling);
+            }
+            let image = raw::decode(Cursor::new(&b), b.len() as u64, &JobHandle::silent())
+                .unwrap_or_else(|_| panic!("expected RAW preview"));
+            assert_eq!((image.width(), image.height()), (40, 20));
+        }
+    }
+    let mut b = good[..20].to_vec();
+    b.extend(raw_box(b"THMB", &thmb));
+    assert!(raw::decode(Cursor::new(&b), b.len() as u64, &JobHandle::silent()).is_ok());
+}
+
+#[test]
+fn raw_selects_smallest_sufficient_short_side_from_sof() {
+    // Different aspect ratios distinguish the chosen image even after resizing.
+    for sizes in [
+        vec![(1200, 800), (640, 320), (300, 300)],
+        vec![(300, 300), (640, 320), (1200, 800)],
+        vec![(640, 319), (320, 320), (1200, 800)],
+        vec![(40, 20), (30, 30)],
+    ] {
+        let mut b = raw_box(b"ftyp", b"crx \0\0\0\0crx ");
+        for &(w, h) in &sizes {
+            b.extend(&raw_cr3(&raw_jpeg(w, h))[20..]);
+        }
+        assert!(b.len() < 50_000);
+        let image = raw::decode(Cursor::new(&b), b.len() as u64, &JobHandle::silent())
+            .unwrap_or_else(|_| panic!("expected RAW preview"));
+        let expected = if sizes.contains(&(640, 320)) {
+            (640, 320)
+        } else if sizes.contains(&(320, 320)) {
+            (320, 320)
+        } else {
+            (30, 30)
+        };
+        assert_eq!((image.width(), image.height()), expected);
+    }
 }

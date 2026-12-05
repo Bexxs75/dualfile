@@ -14,7 +14,7 @@ Vorschau, darunter Dateiname, darunter Endung; Ordner und „..“ als Kacheln).
 - Größen: `s` (Kachel 104 px, Vorschau 74 px hoch), `m` (152/112), `l` (226/168) – Werte aus dem Mockup, Standard `m`.
 - Fernziele (SFTP, WebDAV, SMB, NFS …): Standard **fragen**. Nie automatisch Bilder herunterladen.
 - **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP (das kann der vorhandene `image`-Crate in `dualfile-core`).
-  RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF) nutzt seit Folgepaket B (#105) ausschließlich eingebettete JPEG-Vorschauen, die größte nach Pixelzahl in den unterstützten Strukturen, mit EXIF-Orientierung. Keine RAW-Entwicklung; ohne lesbare JPEG-Vorschau → `unreadable`. Proprietäre, nicht erkannte Varianten werden nicht geraten.
+  RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF) nutzt seit Folgepaket B (#105) ausschließlich eingebettete JPEG-Vorschauen, die kleinste nach Pixelzahl mit mindestens 320 px an der kürzeren Seite in den unterstützten Strukturen (sonst die größte), mit EXIF-Orientierung. Keine RAW-Entwicklung; ohne lesbare JPEG-Vorschau → `unreadable`. Proprietäre, nicht erkannte Varianten werden nicht geraten.
   SVG, HEIC/HEIF, TIFF und Video bekommen vorerst die Symbolkachel mit Endung. #104 bleibt offen: permissive reine-Rust-HEVC-Kandidaten existieren, konnten in der eingeschränkten Bauumgebung aber nicht bezogen und integriert geprüft werden; siehe `043-vorschau-folgepakete.md`. Keine neuen Abhängigkeiten.
   Dateien innerhalb von Archiven zeigen vorerst die Symbolkachel; ein Folge-Issue folgt.
   Folge-Issues für SVG/HEIC/RAW/Video legt der Auftraggeber an.

@@ -95,3 +95,53 @@ cargo test -p dualfile-core --doc
 | `docs/plans/043-vorschau-folgepakete.md` (neu in dieser Basis) | Dieser angehängte beratende Übergabebericht |
 
 Keine Abhängigkeits-/Cargo.lock-Änderungen. `node_modules`, `dist` und `target` sind ignorierte lokale Prüfartefakte. Keine Validierung mit realen Kameradateien oder einer grafischen Tauri-Sitzung: die Fixtures prüfen die dokumentierten Strukturen, nicht die gesamte Kamera-Modellpalette.
+
+## Korrekturrunde B2 — 2026-12-05 (Codex; beratend, unabhängige Prüfung ausstehend)
+
+Verbindlicher Auftrag: PLAN-B2.md, SHA256 `9d96d73ec24aab09e8ac0184a21933d16a1aaca1f4a697067423176c238b3666` (verifiziert), COMMON.md und PLAN-B.md. Dieser Nachtrag korrigiert die oben dokumentierten Aussagen zu CR3, Auswahl und Fehlerbehandlung. Nur dieser Checkout wurde geändert; kein Commit, Push, Publish oder Aufruf eines anderen Providers.
+
+### Umsetzung der vier Befunde
+
+1. **CR3-UUID:** Die Canon-Vorschau-UUID enthält nach ihren 16 Bytes zwei u32-Werte (0, 1). Die PRVW-Box beginnt bei UUID-Nutzdaten +24, das JPEG bei +0x30. Parser und erzeugte Testvorlage sind korrigiert. PRVW liest die JPEG-Länge aus Nutzdatenbytes 12..16, THMB v0 aus 8..12; beide beginnen das JPEG bei +16. Der neue CR3-Regressionstest prüft diese Struktur sowie THMB v0. Mit temporär wieder eingesetztem altem Offset `+20` scheitert genau dieser Test (Exit 101, `/tmp/dualfile-b2-old-offset.log`); der korrigierte Stand wurde anschließend wiederhergestellt.
+2. **Fehlerbehandlung:** Fehler werden an Kandidaten-/Zweiggrenzen abgefangen: defekte oder wiederbesuchte Kind-IFDs, MakerNotes, Pentax-Byte-Reihenfolge, SubIFD-Zeigerlisten, übergroße Kandidaten sowie ungültige Box-Inhalte verlieren nur den betroffenen Zweig. Bereits erkannte Kandidaten bleiben erhalten; nachfolgende Geschwister werden verarbeitet, soweit ihre Grenzen bekannt sind. Bei unlesbarer Box-Länge kann der restliche betroffene Container nicht sicher durchlaufen werden; es gibt keine Signatursuche zur vermeintlichen Wiederherstellung. Unbekannte UUIDs werden übersprungen. Nur Abbruch und erschöpftes gemeinsames Lesebudget propagieren durch sämtliche Parser-Erholungsgrenzen. Ohne gültigen Kandidaten bleibt das Ergebnis `unreadable`. Grenzen bleiben unverändert: Tiefe 12, 512 Einträge/IFD, 64 SubIFD-Zeiger/Tag, 128 gespeicherte Kandidaten, 512 JPEG-Segmente/Kandidat, 16.384 Metadaten-Lesezugriffe, höchstens 64 MiB pro ausgewähltem JPEG. Kein Zurücksetzen des Lesebudgets je Zweig.
+3. **Auswahl:** Kleinste Pixelzahl unter den Vorschauen mit mindestens 320 px an der kürzeren Seite; falls keine genügt, größte Pixelzahl. Die Abmessungen stammen ausschließlich aus JPEG-SOF, ohne vorherige Bilddekodierung. Gleichstand: bei kleinster Vorschau kleinere komprimierte Länge, beim Größen-Fallback bisherige größere Länge. Nur das ausgewählte JPEG wird dekodiert. Cache-Revision 4 → 5 verhindert die Weiterverwendung der alten Auswahl. Tests prüfen Reihenfolge-Unabhängigkeit, exakt 320 gegenüber 319 px, verschiedene Seitenverhältnisse und den Fallback.
+4. **Dokumentation:** Umfang, Wiki EN/DE und Changelog aktualisiert; dieser Bericht angehängt. **Bekannte Lücke:** Weiterhin keine echten Kameradateien. Insbesondere CR3-trak-Erkennung über `stsd`/`CRAW` ist nur gegen die Spezifikationen und synthetische Fixtures geprüft, nicht gegen reale Kamera-Ausgaben. Die frühere CR3-Erfolgsaussage belegt keine universelle Kamera-Kompatibilität.
+
+#105: B2-Korrekturen umgesetzt. #104: unverändert offen mit dem oben dokumentierten Recherche-/Integrationsbefund; kein neuer HEIC-Dekoder. Keine neuen Abhängigkeiten oder Lizenzänderungen; JPEG-Dekodierung weiterhin mit `image` (MIT/Apache-2.0).
+
+### Geänderte Dateien in B2
+
+- `crates/dualfile-core/src/thumbs/raw.rs`: UUID-Offset, Fehlergrenzen, SOF-Auswahl, Grenz-/Abbruchtest.
+- `crates/dualfile-core/src/thumbs/tests.rs`: echtes CR3-Fixture, Regressionen für optionale Fehler und Auswahl; Zyklus mit vorhandener Vorschau nun ausdrücklich erlaubt und separat geprüft.
+- `crates/dualfile-core/src/thumbs.rs`: Cache-Revision 5.
+- `docs/plans/043-thumbnails.md`: Auswahlregel im Umfang.
+- `docs/wiki/thumbnails.md`: Auswahl und Fehlerbehandlung EN/DE.
+- `CHANGELOG.md`: B2-Korrekturen unter Unreleased.
+- `docs/plans/043-vorschau-folgepakete.md`: dieser Nachtrag.
+
+### Prüfungen B2
+
+Gezielter Lauf `cargo test -p dualfile-core --offline raw_`: **13 bestanden**, keine Fehler (`/tmp/dualfile-b2-targeted.log`). Vier neue Tests; vorhandene RAW-Tests einschließlich Abbruchstatus, Orientierung, Bomben und Fernzielgrenzen bleiben enthalten. Der Test der Erholungsgrenzen prüft zusätzlich Lesebudget, Tiefe, Kandidatenzahl und >64 MiB ohne große Allokation.
+
+Keine funktionale Abweichung vom eingefrorenen B2-Auftrag. Die neue Auswahl ist die ausdrücklich beauftragte Abweichung von PLAN-B. Ungültige Containergrenzen werden nicht erraten; der betroffene Restzweig entfällt. Tauri-Formatprüfung `cargo fmt --manifest-path src-tauri/Cargo.toml --check` erfolgreich. `pkg-config` fehlt weiterhin; keine GTK/Tauri-Kompilation oder Tauri-Tests. Diese verbleiben beim Auftraggeber.
+
+Vereinbarte Prüfkette exakt ausgeführt:
+
+```sh
+npm run typecheck && npm test && npm run build && cargo fmt --check && cargo clippy --workspace --all-targets --offline -- -D warnings && cargo test --workspace --offline
+```
+
+**Gesamtergebnis: Exit 101, kein vollständiger grüner Nachweis.** Ausgabe: `/tmp/dualfile-b2-proof.log`.
+
+| Schritt | Ergebnis B2 |
+|---|---|
+| `npm run typecheck` | erfolgreich |
+| `npm test` | 97 Dateien bestanden, 1 übersprungen; 1.875 Tests bestanden, 1 übersprungen |
+| `npm run build` | erfolgreich; bestehende Warnungen zu Chunks >500 kB und `INEFFECTIVE_DYNAMIC_IMPORT` von Tauri `window.js` |
+| `cargo fmt --check` | erfolgreich |
+| `cargo clippy --workspace --all-targets --offline -- -D warnings` | erfolgreich |
+| `cargo test --workspace --offline` | Core: 618 bestanden, 1 fehlgeschlagen; weitere Targets durch Abbruch nicht ausgeführt |
+
+Der unveränderte Bestandstest `lister::tests::a_unix_socket_is_refused` scheitert beim Anlegen eines Unix-Sockets in `lister.rs:547`: `PermissionDenied`, `Operation not permitted`. Alle RAW-Tests bestehen auch in diesem Gesamtlauf. Keine Tests geändert oder übersprungen, um diesen Umgebungsfehler zu verdecken. Weitere Workspace-Targets wurden in B2 nach dem Core-Abbruch nicht separat wiederholt; frühere Ergebnisse oben sind ausdrücklich Ergebnisse von Paket B. Abschließendes `git diff --check` erfolgreich.
+
+**Verweigerte/blockierte Aktionen B2:** Unix-Socket-Anlage durch die Ausführungs-Sandbox verweigert; Tauri-Bau/-Tests mangels `pkg-config`/GTK nicht ausgeführt. Kein Netzwerkzugriff oder Berechtigungsausweichen versucht. Kein Commit, Push oder Publish. Vollständiger Workspace-/Tauri-Nachweis und reale Kameradateien bleiben für eine geeignete Prüfumgebung offen. Der Bericht ist beratend und ersetzt keine unabhängige Freigabe.
