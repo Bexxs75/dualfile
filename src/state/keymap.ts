@@ -5,6 +5,10 @@ export type Command =
   | "switchPane"
   | "moveUp"
   | "moveDown"
+  | "moveLeft"
+  | "moveRight"
+  | "extendLeft"
+  | "extendRight"
   | "home"
   | "end"
   | "pageUp"
@@ -126,7 +130,21 @@ const DEFAULT_SPECS = new Set<string>(Object.values(REBINDABLE));
  * Tasten, die der globale Handler vor `mapKey` selbst abfängt (Palette, Verbindungen, Anheften,
  * Filter, Rückgängig). Sie lassen sich nicht auf andere Befehle legen.
  */
-export const RESERVED_SPECS: ReadonlySet<string> = new Set(["Ctrl+K", "Ctrl+P", "Ctrl+N", "Ctrl+D", "Ctrl+F", "Ctrl+Z"]);
+export const RESERVED_SPECS: ReadonlySet<string> = new Set(["Ctrl+K", "Ctrl+P", "Ctrl+N", "Ctrl+D", "Ctrl+F", "Ctrl+Z", "Ctrl+Shift+1", "Ctrl+Shift+2"]);
+
+/** Festes Kürzel der Ansicht (#43): Strg+Umschalt+1 Details, +2 Miniaturen, +- kleiner, += größer. Nach der Taste, nicht nach dem Zeichen: Umschalt ändert Ziffern und Satzzeichen je Layout. */
+export type ViewKey = "details" | "thumbs" | "smaller" | "larger";
+export function viewKeyCommand(event: KeyboardEventLike): ViewKey | null {
+  const { key, code = "", ctrlKey = false, shiftKey = false, altKey = false, metaKey = false } = event;
+  if (!ctrlKey || !shiftKey || altKey || metaKey) return null;
+  if (code === "Digit1" || code === "Numpad1") return "details";
+  if (code === "Digit2" || code === "Numpad2") return "thumbs";
+  if (key === "-" || key === "_" || code === "Minus" || code === "NumpadSubtract") return "smaller";
+  if (key === "+" || key === "=" || code === "Equal" || code === "NumpadAdd" || code === "BracketRight") return "larger";
+  return null;
+}
+export const VIEW_SHORTCUTS: Record<ViewKey, string> = { details: "Ctrl+Shift+1", thumbs: "Ctrl+Shift+2", smaller: "Ctrl+Shift+-", larger: "Ctrl+Shift+=" };
+export const viewShortcut = (kind: ViewKey, language = "en"): string => language === "de" ? VIEW_SHORTCUTS[kind].replace("Ctrl", "Strg").replace("Shift", "Umsch") : VIEW_SHORTCUTS[kind];
 
 /**
  * Kanonischer Spec der umbelegbaren Tastenform (`F3`, `Shift+F6`, `Ctrl+A`, `Ctrl+Shift+F`) oder `null`

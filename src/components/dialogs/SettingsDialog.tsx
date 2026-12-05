@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../../app/context";
-import type { TranslationKey } from "../../i18n";
+import { formatBytes, type TranslationKey } from "../../i18n";
 import type { Settings } from "../../ipc/types";
 import type { AutostartMode } from "../../ipc/system";
 import {
@@ -131,6 +131,38 @@ function TerminalColorSettings({ set, query }: { query: string; set: (patch: Par
 }
 
 
+/** Cache der Miniaturen (#43): Belegung und „Leeren …“ mit Rückfrage an Ort und Stelle (das Einstellungsfenster hat keinen App-Dialog). */
+function ThumbCacheSettings({ query }: { query: string }) {
+  const tr = useT(), language = useLanguage();
+  const { api } = useRuntime();
+  const [info, setInfo] = useState<{ bytes: number; files: number } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const refresh = () => { void api.thumbnailCacheInfo().then(setInfo, () => setInfo(null)); };
+  useEffect(refresh, [api]);
+  const clear = async () => {
+    setBusy(true); setError("");
+    try { await api.thumbnailCacheClear(); setConfirming(false); } catch (e) { setError(String(e instanceof Error ? e.message : e)); }
+    setBusy(false); refresh();
+  };
+  return <div className="setting-row" data-setting="thumbCache" role="group" aria-labelledby="label-thumbCache">
+    <span className="setting-label" id="label-thumbCache"><Highlight text={tr("settings.thumbCache")} query={query} /></span>
+    <div className="setting-control">
+      {confirming
+        ? <div className="thumb-confirm" role="alertdialog" aria-label={tr("view.clearCache")}>
+          <p>{tr("settings.thumbCache.confirm")}</p>
+          <button type="button" className="tb" data-autofocus autoFocus disabled={busy} onClick={() => setConfirming(false)}>{tr("action.cancel")}</button>{" "}
+          <button type="button" className="tb warn" disabled={busy} onClick={() => void clear()}>{tr("settings.thumbCache.confirmYes")}</button>
+        </div>
+        : <button type="button" className="tb" onClick={() => setConfirming(true)}><Highlight text={tr("view.clearCache")} query={query} /></button>}
+      {info && <p className="field-help" role="status">{tr("settings.thumbCache.use", { size: formatBytes(info.bytes, language) })}</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
+    </div>
+    <div className="setting-reset" />
+  </div>;
+}
+
 function SettingControl({ entry, query }: { entry: SettingEntry; query: string }) {
   const settings = useAppState(s => s.settings), controller = useController(), tr = useT();
   const { system } = useRuntime();
@@ -138,7 +170,7 @@ function SettingControl({ entry, query }: { entry: SettingEntry; query: string }
   const { state: systemState } = useSystem();
   const id = entry.id, label = tr(entry.label), value = settings[id] ?? settingDefault(id);
   const set = (patch: Partial<Settings>) => controller.updateSettings(s => ({ ...s, ...patch }));
-  const change = (next: unknown) => { set({ [id]: next }); if (id === "trayEnabled") void system.setTray(Boolean(next), language); };
+  const change = (next: unknown) => { set({ [id]: id === "thumbMaxFileMb" ? Number(next) : next }); if (id === "trayEnabled") void system.setTray(Boolean(next), language); };
   const currentAccent = settings.accentAutomatic ? defaultAccent(settings.theme) : settings.accent;
   const [hex, setHex] = useState(currentAccent);
   useEffect(() => setHex(currentAccent), [currentAccent]);
@@ -151,7 +183,8 @@ function SettingControl({ entry, query }: { entry: SettingEntry; query: string }
   </>;
   if (entry.kind === "range") {
     const disabled = id === "paneTintStrength" && !settings.paneColorLeft && !settings.paneColorRight;
-    return <><div className="range"><input id={`setting-${id}`} type="range" min={entry.min} max={entry.max} step={entry.step} value={Number(value)} disabled={disabled} aria-valuetext={`${value}${id === "paneTintStrength" ? "%" : " px"}`} onChange={e => change(Number(e.target.value))} /><output htmlFor={`setting-${id}`}>{String(value)}{id === "paneTintStrength" ? "%" : " px"}</output></div>{disabled && <p className="field-help">{tr("settings.choosePaneColor")}</p>}</>;
+    const unit = id === "paneTintStrength" ? "%" : id === "thumbCacheLimitMb" ? " MB" : " px";
+    return <><div className="range"><input id={`setting-${id}`} type="range" min={entry.min} max={entry.max} step={entry.step} value={Number(value)} disabled={disabled} aria-valuetext={`${value}${unit}`} onChange={e => change(Number(e.target.value))} /><output htmlFor={`setting-${id}`}>{String(value)}{unit}</output></div>{disabled && <p className="field-help">{tr("settings.choosePaneColor")}</p>}</>;
   }
   if (id === "settingsWindowSizeMode") {
     const mode = (value === "always" || value === "never" ? value : "ask") as "ask" | "always" | "never", size = settings.settingsWindowSize;
@@ -235,14 +268,14 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
       <div className="setting-reset">{settingChanged(settings, base, entry.id) && <>{dot}<button className="link" type="button" aria-label={`${tr("settings.reset")}: ${tr(entry.label)}`} onClick={() => reset(entry)}>{tr("settings.reset")}</button></>}</div>
     </div>;
   };
-  const renderAction = (id: string) => <div key={id} className="settings-action">{id === "autostart" || id === "startMenu" || id === "folderIntegration" ? <SystemSettings field={id} query={query} onReset={id === "autostart" && autostartChanged ? () => void resetAutostart() : undefined} /> : id === "about" ? <AboutSettings query={query} /> : id === "updates" ? <UpdateSettings query={query} /> : <TroubleshootSettings query={query} />}</div>;
+  const renderAction = (id: string) => <div key={id} className="settings-action">{id === "autostart" || id === "startMenu" || id === "folderIntegration" ? <SystemSettings field={id} query={query} onReset={id === "autostart" && autostartChanged ? () => void resetAutostart() : undefined} /> : id === "thumbCache" ? <ThumbCacheSettings query={query} /> : id === "about" ? <AboutSettings query={query} /> : id === "updates" ? <UpdateSettings query={query} /> : <TroubleshootSettings query={query} />}</div>;
   const renderSection = (section: Section) => {
     const selected = entries.filter(e => e.section === section);
     return <section key={section} className="settings-page">
       {filtering ? <h2><button className="link" onClick={() => open(section)}><Highlight text={tr(`settings.section.${section}`)} query={query} /></button></h2> : <><h2>{tr(`settings.section.${section}`)}</h2><p className="muted">{tr(`settings.sub.${section}`)}</p></>}
       {!filtering && (section === "darstellung" || section === "dateiliste") && <SettingsPreview />}
-      {[...new Set(selected.map(entry => entry.group))].map(group => <section className="settings-group" key={group}><h3><Highlight text={tr(`settings.group.${group}` as TranslationKey)} query={query} /></h3>{section === "allgemein" && group === "start" && actions.filter(a => a.id === "autostart").map(a => renderAction(a.id))}{selected.filter(entry => entry.group === group && (filtering || entry.kind !== "check")).map(row)}{!filtering && selected.some(entry => entry.group === group && entry.kind === "check") && <fieldset className="settings-extra-columns"><legend>{tr("settings.extraColumns")}</legend><div>{selected.filter(entry => entry.group === group && entry.kind === "check").map(row)}</div></fieldset>}{section === "allgemein" && group === "start" && actions.filter(a => a.id === "startMenu" || a.id === "folderIntegration").map(a => renderAction(a.id))}</section>)}
-      {actions.filter(a => a.section === section && (section !== "allgemein" || !selected.some(e => e.group === "start"))).map(a => renderAction(a.id))}
+      {[...new Set(selected.map(entry => entry.group))].map(group => <section className="settings-group" key={group}><h3><Highlight text={tr(`settings.group.${group}` as TranslationKey)} query={query} /></h3>{section === "allgemein" && group === "start" && actions.filter(a => a.id === "autostart").map(a => renderAction(a.id))}{selected.filter(entry => entry.group === group && (filtering || entry.kind !== "check")).map(row)}{!filtering && selected.some(entry => entry.group === group && entry.kind === "check") && <fieldset className="settings-extra-columns"><legend>{tr("settings.extraColumns")}</legend><div>{selected.filter(entry => entry.group === group && entry.kind === "check").map(row)}</div></fieldset>}{section === "allgemein" && group === "start" && actions.filter(a => a.id === "startMenu" || a.id === "folderIntegration").map(a => renderAction(a.id))}{group === "thumbnails" && actions.filter(a => a.id === "thumbCache").map(a => renderAction(a.id))}</section>)}
+      {actions.filter(a => a.section === section && (section !== "allgemein" || !selected.some(e => e.group === "start")) && (a.id !== "thumbCache" || !selected.some(e => e.group === "thumbnails"))).map(a => renderAction(a.id))}
       {section === "tastatur" && <KeybindingsSettings commands={commands} query={query} />}
     </section>;
   };

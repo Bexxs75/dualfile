@@ -37,6 +37,7 @@ import { JobsPanel } from "./components/JobsPanel";
 import { NoticeBar } from "./components/NoticeBar";
 import { Lister } from "./components/lister/Lister";
 import { Pane } from "./components/Pane";
+import { ThumbCacheDialog } from "./components/dialogs/ThumbCacheDialog";
 import { Ribbon } from "./components/Ribbon";
 import { UndoHistory } from "./components/UndoHistory";
 import { Toasts } from "./components/Toasts";
@@ -55,6 +56,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
     <>
       {dialog?.kind === "trashConfirm" ? <Confirmation count={dialog.paths.length} size={0} names={dialog.paths} confirmDefault confirm={() => void controller.confirmTrash()} cancel={() => controller.closeDialog()} /> : null}
       {dialog?.kind === "trashPurge" ? <TrashPurgeDialog names={dialog.items.map(item => item.name)} /> : null}
+      {dialog?.kind === "thumbCacheClear" ? <ThumbCacheDialog busy={dialog.busy === true} /> : null}
       {dialog?.kind === "placeConfirm" ? <PlaceConfirmDialog dialog={dialog} /> : null}
       {dialog?.kind === "placeProperties" ? <PlacePropertiesDialog placeKey={dialog.key} /> : null}
       {dialog?.kind === "transfer" ? <ConfirmTransferDialog plan={dialog.plan} /> : null}

@@ -4,6 +4,7 @@ import type { DualfileApi } from "./api";
 import { CoreError } from "./api";
 import type { Entry, ThumbResult } from "./types";
 import { parseRemotePath } from "../state/paths";
+import { MB, REMOTE_MAX_BYTES, REMOTE_MAX_FILES, THUMB_EXTENSIONS } from "../state/thumbs";
 
 type Api = Pick<DualfileApi, "thumbnailGet" | "thumbnailCancelBatch" | "thumbnailCacheInfo" | "thumbnailCacheClear">;
 export interface ThumbMockHooks {
@@ -13,12 +14,6 @@ export interface ThumbMockHooks {
   delayMs?: (path: string) => number;
 }
 
-/** What the native generator reads in version 1. */
-export const THUMB_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp"]);
-const MB = 1024 * 1024;
-/** Limits of remote batches (the native side enforces the same). */
-export const REMOTE_MAX_BYTES = 5 * MB;
-export const REMOTE_MAX_FILES = 200;
 
 const hash = (text: string): number => { let h = 2166136261; for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 

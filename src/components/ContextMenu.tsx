@@ -4,7 +4,7 @@ import { formatBytes, type TranslationKey } from "../i18n";
 import { isArchiveName, isArchivePath, parseRemotePath } from "../state/paths";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries } from "../app/state";
 
-import { menuShortcut, type Command } from "../state/keymap";
+import { menuShortcut, viewShortcut, type Command } from "../state/keymap";
 
 export function ContextMenu() {
   const state = useAppState(state => state);
@@ -60,7 +60,7 @@ export function ContextMenu() {
   const archiveReason = readOnly ? "menu.reason.archive" : undefined;
   const singleReason = multiple ? "menu.reason.single" : undefined;
   const destinationReason: TranslationKey | undefined = !packable ? "menu.reason.destination" : undefined;
-  type Item = { text: TranslationKey; action: () => void; reason?: TranslationKey; command?: Command | "pin"; danger?: boolean; checked?: boolean };
+  type Item = { text: TranslationKey; action: () => void; reason?: TranslationKey; command?: Command | "pin"; shortcut?: string; danger?: boolean; checked?: boolean; radio?: boolean };
   const cmd = (text: TranslationKey, command: Command, reason?: TranslationKey): Item => ({ text, command, reason, action: () => controller.command(command) });
   const groups: Item[][] = menu.tab !== undefined ? [[
     { text: tabLocked ? "action.unlockTab" : "action.lockTab", action: () => controller.toggleTabLock(menu.w, menu.tab!) },
@@ -68,6 +68,8 @@ export function ContextMenu() {
     { text: "action.closeTab", command: "closeTab", action: () => controller.closeTab(menu.w, menu.tab), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
     { text: "action.closeOtherTabs", action: () => controller.closeOtherTabs(menu.w, menu.tab!), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
   ]] : menu.background ? [
+    [{ text: "view.showDetails", radio: true, checked: state.view[menu.w].mode === "details", shortcut: viewShortcut("details", state.settings.language), action: () => controller.setViewMode(menu.w, "details") },
+      { text: "view.showThumbs", radio: true, checked: state.view[menu.w].mode === "thumbs", shortcut: viewShortcut("thumbs", state.settings.language), action: () => controller.setViewMode(menu.w, "thumbs") }],
     [cmd("action.newFolder", "makeDir", archiveReason), cmd("action.newFile", "makeFile", archiveReason)],
     [cmd("action.refresh", "refresh"), { ...cmd("menu.view.hidden", "toggleHidden"), checked: state.showHidden }],
     [cmd("keys.cmd.selectAll", "selectAll"), cmd("action.compareDirs", "compareDirs")],
@@ -131,12 +133,12 @@ export function ContextMenu() {
         {groups.filter(group => group.length).map((group, index) => <div className="ctx-group" key={index}>
           {index > 0 && <div role="separator" className="header-menu-separator" />}
           {group.map(item => <button key={item.text} type="button"
-            role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={item.checked}
+            role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"} aria-checked={item.checked}
             aria-label={tr(item.text)} aria-describedby={item.reason ? `${id}-${item.text}` : undefined}
             disabled={!!item.reason} aria-disabled={!!item.reason} className={item.danger ? "danger" : undefined}
             onClick={run(item.action)}>
             <span className="ctx-label">{item.checked !== undefined && <span aria-hidden="true">{item.checked ? "✓ " : ""}</span>}{tr(item.text)}</span>
-            {item.command && <kbd>{menuShortcut(item.command, state.settings.keybindings, language)}</kbd>}
+            {(item.shortcut ?? item.command) && <kbd>{item.shortcut ?? menuShortcut(item.command!, state.settings.keybindings, language)}</kbd>}
             {item.reason && <small id={`${id}-${item.text}`} className="menu-reason">{tr(item.reason)}</small>}
           </button>)}
         </div>)}

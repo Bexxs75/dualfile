@@ -5,12 +5,15 @@ import { formatBytes } from "../i18n";
 import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isTrashPath, parseRemotePath } from "../state/paths";
 import { summary } from "../state/selection";
 import { FileList } from "./FileList";
+import { ThumbGrid } from "./ThumbGrid";
 import { TrashView } from "./TrashView";
+import { ViewMenu } from "./ViewMenu";
 import { QuickView } from "./lister/QuickView";
 
 import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
 import { Icon } from "./Icon";
 import { isPinned } from "../state/bookmarks";
+import { useThumbProgress } from "../state/thumbProgress";
 
 function Tabs({ w }: { w: WinIdx }) {
   const controller = useController();
@@ -208,6 +211,7 @@ function PathBar({ w }: { w: WinIdx }) {
         </nav>
       )}
       <button type="button" className="header-icon pin" aria-pressed={pinned} aria-label={tr(pinned ? "bookmarks.unpin" : "bookmarks.pin")} title={`${tr(pinned ? "bookmarks.unpin" : "tip.pin")} (Ctrl+D)`} onClick={() => controller.togglePin(w)}><Icon name="pin" /></button>
+      <ViewMenu w={w} />
       <div className="panel-filter">
       <input
         ref={listRef}
@@ -260,10 +264,12 @@ export function StatusBar({ w }: { w: WinIdx }) {
   }, [api, path, listing]);
   const available = space?.path === path ? space.available : null;
   const info = summary(selection, entries);
+  const progress = useThumbProgress(w);
+  const thumbText = progress ? progress.off ? tr("thumb.statusOff") : tr("thumb.status", { done: progress.done, total: progress.total }) : "";
   return (
     <div className="foot" role="status">
       <span className="tabular-nums"><span>{tr("status.selected", { selected: info.selectedCount, total: info.totalCount })}</span> · <span>{tr(entries.some(entry => entry.kind === "dir" && selection.selected.has(entry.name)) ? "status.selectedFileSize" : "status.selectedSize", { size: formatBytes(info.selectedBytes, language) })}</span></span>
-      <span className="status-context tabular-nums">{tr(showHidden ? "status.hiddenShown" : "status.hiddenHidden")}{available !== null ? ` · ${tr("status.free", { size: formatBytes(available, language) })}` : remote ? ` · ${tr("status.remote")}` : ""}</span>
+      <span className="status-context tabular-nums">{thumbText ? `${thumbText} · ` : ""}{tr(showHidden ? "status.hiddenShown" : "status.hiddenHidden")}{available !== null ? ` · ${tr("status.free", { size: formatBytes(available, language) })}` : remote ? ` · ${tr("status.remote")}` : ""}</span>
     </div>
   );
 }
@@ -282,6 +288,7 @@ export function Pane({ w }: { w: WinIdx }) {
   });
   const preview = useAppState((state) => state.quickView && state.active !== w);
   const trashView = useAppState(state => isTrashPath(activeTabOf(state, w).path));
+  const thumbs = useAppState(state => state.view[w].mode === "thumbs");
   return (
     <section
       className={`pane${active ? " active" : ""}${dropTarget ? " drop" : ""}`}
@@ -305,7 +312,7 @@ export function Pane({ w }: { w: WinIdx }) {
         <QuickView source={otherWindow(w)} />
       ) : (
         <>
-          <FileList w={w} />
+          {thumbs ? <ThumbGrid w={w} /> : <FileList w={w} />}
           <StatusBar w={w} />
         </>
       )}

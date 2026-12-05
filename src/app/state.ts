@@ -8,6 +8,7 @@ import { isFinished, jobsReducer, closeJob, emptyJobs, type DeleteDialogModel, t
 import { reconcile, type SelectionState } from "../state/selection";
 import { visibleSort, sortEntries } from "../state/sort";
 import { joinPath } from "../state/paths";
+import { defaultPaneView, type PaneView } from "../state/viewModes";
 import { activeTab, createWindow, fromSession, setSelection, type WindowState } from "../state/tabs";
 
 export type WinIdx = 0 | 1;
@@ -49,7 +50,9 @@ export type Dialog =
   | { kind: "archiveError"; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
-  | { kind: "settings"; tab?: "info" }
+  | { kind: "settings"; tab?: "info" | "dateiliste" }
+  /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
+  | { kind: "thumbCacheClear"; busy?: boolean }
   | { kind: "log"; fromSettings?: boolean }
   | { kind: "search"; w: WinIdx }
   | { kind: "bookmark"; path: string };
@@ -131,6 +134,8 @@ export interface AppState {
    * kennen dafür kein Feld, und der Kern wird in diesem Schritt nicht geändert.
    */
   renamePresets: readonly RenamePreset[];
+  /** Ansichtsmodus je Fenster (Details oder Miniaturen, #43); nur Sitzungszustand, der Ordner wird im localStorage gemerkt. */
+  view: readonly [PaneView, PaneView];
 }
 
 export const defaultSettings: Settings = {
@@ -221,6 +226,7 @@ export function initialState(): AppState {
     compare: null,
     diff: null,
     renamePresets: [],
+    view: [defaultPaneView, defaultPaneView],
   };
 }
 
@@ -292,6 +298,7 @@ export type Action =
   | { type: "pendingFocus"; w: WinIdx; name: string | null }
   | { type: "active"; w: WinIdx }
   | { type: "swap" }
+  | { type: "view"; w: WinIdx; patch: Partial<PaneView> }
   | { type: "settingsBase"; base: import("../ipc/types").SettingsBase | null }
   | { type: "settings"; update: (settings: Settings) => Settings }
   | { type: "toggleHidden" }
@@ -418,7 +425,13 @@ export function reducer(state: AppState, action: Action): AppState {
         windows: [state.windows[1], state.windows[0]],
         listings: [state.listings[1], state.listings[0]],
         pendingFocus: [state.pendingFocus[1], state.pendingFocus[0]],
+        view: [state.view[1], state.view[0]],
       };
+    }
+    case "view": {
+      const view: [PaneView, PaneView] = [state.view[0], state.view[1]];
+      view[action.w] = { ...view[action.w], ...action.patch };
+      return { ...state, view };
     }
     case "saveError": return { ...state, saveError: action.error };
     case "settingsBase": return { ...state, settingsBase: action.base };

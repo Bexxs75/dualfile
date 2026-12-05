@@ -6,7 +6,7 @@ import { formatJobPresentation } from "../state/jobPresentation";
 // Verbindet Zustand, Zustandsmodule und die API: alle Abläufe, die etwas anstoßen (Laden, Kopieren,
 // Löschen …). Komponenten rufen nur diese Methoden und lesen den Zustand.
 import { CoreError, type DualfileApi, type NativeDropEvent } from "../ipc/api";
-import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, RenameItem, Resolution, Settings } from "../ipc/types";
+import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, RenameItem, Resolution, Settings, ThumbSize } from "../ipc/types";
 import { createTranslator, errorKey, resolveLanguage, type Language, type TranslationKey, type TranslationParams } from "../i18n";
 import type { Command } from "../state/keymap";
 import { bookmarkNumber } from "../state/keymap";
@@ -29,6 +29,7 @@ import { suggestPackBase } from "../state/pack";
 import * as sel from "../state/selection";
 import { formatSort, toggleSort, visibleSort, type SortKey } from "../state/sort";
 import * as tabs from "../state/tabs";
+import { forgetView, rememberView, rememberedView, stepSize, type ViewMode } from "../state/viewModes";
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
 import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
@@ -561,6 +562,83 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function move(w: WinIdx, how: sel.FocusMove, extend = false): void {
     select(w, (s, entries) => sel.moveFocus(s, entries, how, pageSize[w], extend));
+  }
+
+  // ---------------------------------------------------------------- Ansicht (Details / Miniaturen, #43)
+
+  /** Spalten des Kachelrasters je Fenster; die Ansicht meldet sie, damit Pfeil auf/ab eine Reihe springt. */
+  const gridColumns: [number, number] = [1, 1];
+  const thumbsOn = (w: WinIdx): boolean => get().view[w].mode === "thumbs";
+  const defaultThumbSize = (): ThumbSize => get().settings.thumbSize ?? "m";
+  const thumbSizeOf = (w: WinIdx): ThumbSize => get().view[w].size ?? defaultThumbSize();
+  const viewKeys: [string | null, string | null] = [null, null];
+
+  /** Schreibt die Ansicht des Ordners in den Speicher, solange „je Ordner merken“ gilt. */
+  function persistView(w: WinIdx): void {
+    const state = get();
+    if (state.settings.thumbRememberView === false || state.view[w].forget) return;
+    const path = activeTabOf(state, w).path;
+    if (state.view[w].mode === "thumbs") rememberView(path, thumbSizeOf(w));
+    else forgetView(path);
+  }
+  function setViewMode(w: WinIdx, mode: ViewMode): void {
+    dispatch({ type: "view", w, patch: { mode } });
+    persistView(w);
+  }
+  function setThumbSize(w: WinIdx, size: ThumbSize): void {
+    dispatch({ type: "view", w, patch: { mode: "thumbs", size } });
+    persistView(w);
+  }
+  function stepThumbSizeBy(w: WinIdx, direction: 1 | -1): void {
+    setThumbSize(w, stepSize(thumbSizeOf(w), direction));
+  }
+  function setViewRemember(w: WinIdx, remember: boolean): void {
+    dispatch({ type: "view", w, patch: { forget: !remember } });
+    if (remember) persistView(w);
+    else forgetView(activeTabOf(get(), w).path);
+  }
+  function reloadThumbnails(w: WinIdx): void {
+    dispatch({ type: "view", w, patch: { reload: get().view[w].reload + 1 } });
+    void reload(w);
+  }
+  /** Leert den Cache der Miniaturen (nach Bestätigung) und lädt die sichtbaren Ansichten neu. */
+  async function clearThumbnailCache(): Promise<void> {
+    dispatch({ type: "dialog", dialog: { kind: "thumbCacheClear", busy: true } });
+    try {
+      await api.thumbnailCacheClear();
+      for (const w of [0, 1] as const) dispatch({ type: "view", w, patch: { reload: get().view[w].reload + 1 } });
+      toast(tr("view.cleared"));
+    } catch (error) { fail(error); }
+    if (get().dialog?.kind === "thumbCacheClear") dispatch({ type: "dialog", dialog: null });
+  }
+  /** Beim Ordner- oder Tabwechsel: die gemerkte Ansicht des neuen Ordners übernehmen (ohne Eintrag: Details). */
+  function applyFolderView(w: WinIdx): void {
+    const state = get();
+    const current = state.view[w];
+    if (state.settings.thumbRememberView === false) {
+      if (current.forget) dispatch({ type: "view", w, patch: { forget: false } });
+      return;
+    }
+    const size = rememberedView(activeTabOf(state, w).path);
+    const mode: ViewMode = size ? "thumbs" : "details";
+    if (current.mode === mode && current.size === size && !current.forget) return;
+    dispatch({ type: "view", w, patch: { mode, size, forget: false } });
+  }
+  function trackFolderViews(): void {
+    const state = get();
+    for (const w of [0, 1] as const) {
+      const key = `${state.windows[w].activeTab}\u0000${activeTabOf(state, w).path}`;
+      if (viewKeys[w] === key) continue;
+      viewKeys[w] = key;
+      applyFolderView(w);
+    }
+  }
+  /** Pfeiltasten im Raster: links/rechts ein Eintrag, auf/ab eine Reihe; in der Detailliste ohne Wirkung (links/rechts). */
+  function moveGrid(w: WinIdx, direction: "left" | "right" | "up" | "down", extend: boolean): void {
+    const horizontal = direction === "left" || direction === "right";
+    if (horizontal && !thumbsOn(w)) return;
+    const step = horizontal || !thumbsOn(w) ? 1 : gridColumns[w];
+    move(w, direction === "left" || direction === "up" ? -step : step, extend);
   }
 
   // ---------------------------------------------------------------- Öffnen
@@ -1232,9 +1310,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "switchPane":
         return dispatch({ type: "active", w: otherWindow(w) });
       case "moveUp":
-        return move(w, -1);
+        return moveGrid(w, "up", false);
       case "moveDown":
-        return move(w, 1);
+        return moveGrid(w, "down", false);
+      case "moveLeft":
+        return moveGrid(w, "left", false);
+      case "moveRight":
+        return moveGrid(w, "right", false);
+      case "extendLeft":
+        return moveGrid(w, "left", true);
+      case "extendRight":
+        return moveGrid(w, "right", true);
       case "home":
         return move(w, "home");
       case "end":
@@ -1244,9 +1330,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "pageDown":
         return move(w, "pageDown");
       case "extendUp":
-        return move(w, -1, true);
+        return moveGrid(w, "up", true);
       case "extendDown":
-        return move(w, 1, true);
+        return moveGrid(w, "down", true);
       case "extendHome":
         return move(w, "home", true);
       case "extendEnd":
@@ -1474,7 +1560,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const size = settingsWindowSizeMode !== "never" && settingsWindowSize && settingsWindowSize.width > 0 && settingsWindowSize.height > 0 ? settingsWindowSize : null;
     try {
       const result = await api.settingsWindowOpen(tab ?? null, tr("settings.title"), { theme, accent, accentAutomatic: accentAutomatic ?? false, density, fontSize, fontWeight, lang: language() }, size);
-      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" ? { tab } : {}) } });
+      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" ? { tab } : {}) } });
     } catch (error) { fail(error); }
   }
 
@@ -1589,6 +1675,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const state = get();
     if (state.phase !== "ready") return;
     syncWatch();
+    trackFolderViews();
     if (state.settings === lastSettingsRef && state.windows === lastWindows && state.active === lastActive) return;
     lastSettingsRef = state.settings;
     lastWindows = state.windows;
@@ -1674,6 +1761,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       lastActive = get().active;
       syncWatch();
       unsubscribeStore = store.subscribe(onStoreChange);
+      trackFolderViews();
       if (outcome.kind === "fresh") {
         dispatch({ type: "settings", update: s => ({ ...s, lastSeenVersion: currentVersion }) });
       } else {
@@ -1744,6 +1832,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     setPageSize: (w: WinIdx, size: number): void => {
       pageSize[w] = Math.max(1, size);
     },
+    setGridColumns: (w: WinIdx, columns: number): void => {
+      gridColumns[w] = Math.max(1, Math.floor(columns));
+    },
+    setViewMode,
+    setThumbSize,
+    stepThumbSize: stepThumbSizeBy,
+    setViewRemember,
+    reloadThumbnails,
+    clearThumbnailCache,
+    thumbSizeOf,
     setActive: (w: WinIdx): void => dispatch({ type: "active", w }),
     clickRow,
     activateRow,
