@@ -146,8 +146,9 @@ export class ThumbLoader {
   }
 
   private arrived(c: ThumbCandidate, batch: number, result: Awaited<ReturnType<DualfileApi["thumbnailGet"]>>): void {
-    if (this.inflight.get(c.key)?.batch === batch) this.inflight.delete(c.key);
-    if (this.disposed) return;
+    // Antworten eines abgebrochenen oder ersetzten Stapels zählen nicht: weder Ergebnis noch Fortschritt ändern sich.
+    if (this.disposed || this.inflight.get(c.key)?.batch !== batch) return;
+    this.inflight.delete(c.key);
     switch (result.status) {
       case "ok":
         if (result.bytes && result.mime) this.put(c.key, { kind: "ok", url: toUrl(result.bytes, result.mime), width: result.width ?? 0, height: result.height ?? 0 }, true);
