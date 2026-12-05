@@ -2,6 +2,13 @@ import type de from "./de";
 
 // Englische Texte. Der Typ erzwingt dieselben Schlüssel wie in `de.ts`.
 const en: Record<keyof typeof de, string> = {
+  "relocation.handoff_failed": "The restart handshake failed. Dualfile has continued starting; the previous AppImage was kept.",
+  "relocation.moving": "Moving …",
+  "relocation.error.busy": "Finish file jobs or updates before moving Dualfile.",
+  "relocation.error.settings_open": "Close Settings before moving Dualfile.",
+  "relocation.error.target_exists": "File already exists.",
+  "relocation.error.permission_denied": "The destination or integration paths cannot be used.",
+  "relocation.error.failed": "Moving failed. Dualfile will continue running here.",
   "relocation.title": "Move Dualfile to your applications folder?",
   "relocation.help": "Dualfile will be copied to ~/Applications and added to your application menu. Updates will be installed there. Dualfile will then restart.",
   "relocation.move": "Move and restart",

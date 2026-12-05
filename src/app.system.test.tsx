@@ -332,3 +332,16 @@ test("unknown status hides start-menu and update controls", async () => {
   expect(dlg.queryByRole("button", { name: "Jetzt prüfen" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Update verfügbar" })).toBeNull();
 });
+
+test.each([false, true])("startup prompts wait behind relocation (menu=%s)", async menu => {
+  const app = await setupApp({ language: "en", settings: { ...neverAsked, startMenuPrompted: false }, wrap: api => ({
+    ...api,
+    systemStatus: async () => ({ ...(await api.systemStatus()), appImage: true, startMenuExists: !menu }),
+    appimageRelocationStatus: async () => ({ needed: true, source: "/Downloads/app", target: "/Applications/app" }),
+  }) });
+  expect(await screen.findByRole("dialog", { name: "Move Dualfile to your applications folder?" })).toBeVisible();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  await app.user.click(screen.getByRole("button", { name: "Not now" }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(screen.queryByRole("dialog", { name: "Move Dualfile to your applications folder?" })).toBeNull();
+});

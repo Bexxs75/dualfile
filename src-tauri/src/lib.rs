@@ -274,8 +274,8 @@ pub(crate) fn deliver_launch(app: &tauri::AppHandle, batch: launch_targets::Laun
 
 pub fn run() {
     if let Err(error) = appimage_relocation::receive_handoff() {
-        eprintln!("AppImage relocation handoff failed: {error}");
-        return;
+        eprintln!("AppImage relocation handoff failed; continuing startup: {error}");
+        appimage_relocation::HANDOFF_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // Wayland application id = start-menu entry name, so the compositor finds the
     // entry (and its icon) for the title bar as well as the task bar.

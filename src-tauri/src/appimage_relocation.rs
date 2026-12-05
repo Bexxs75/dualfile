@@ -11,6 +11,7 @@ use std::{
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     sync::Mutex,
@@ -20,11 +21,15 @@ use tauri::Manager;
 
 const FROM: &str = "DUALFILE_RELOCATED_FROM";
 const HANDOFF: &str = "DUALFILE_RELOCATION_HANDOFF";
+pub static HANDOFF_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static OLD_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[derive(Serialize)]
 pub struct Status {
     needed: bool,
+    blocked: Option<String>,
+    handoff_failed: bool,
     source: Option<PathBuf>,
     target: Option<PathBuf>,
 }
@@ -32,6 +37,8 @@ pub struct Status {
 fn status(home: &Path, image: Option<PathBuf>, flatpak: bool) -> io::Result<Status> {
     let mut result = Status {
         needed: false,
+        blocked: None,
+        handoff_failed: HANDOFF_FAILED.load(std::sync::atomic::Ordering::Relaxed),
         source: None,
         target: None,
     };
@@ -42,12 +49,68 @@ fn status(home: &Path, image: Option<PathBuf>, flatpak: bool) -> io::Result<Stat
         return Ok(result);
     };
     let real_image = fs::canonicalize(&image)?;
-    let applications = fs::canonicalize(home)?.join("Applications");
+    let home = fs::canonicalize(home)?;
+    let applications = home.join("Applications");
     let real_applications = fs::canonicalize(&applications).unwrap_or(applications.clone());
-    result.needed = !real_applications.is_dir() || !real_image.starts_with(real_applications);
+    result.needed = fs::symlink_metadata(&applications).is_ok_and(|m| !m.is_dir())
+        || !real_applications.is_dir()
+        || !real_image.starts_with(real_applications);
     result.source = Some(image);
     result.target = Some(applications.join("Dualfile.AppImage"));
+    if result.needed {
+        if let Err(error) = preflight(
+            &home,
+            result.source.as_ref().unwrap(),
+            result.target.as_ref().unwrap(),
+        ) {
+            eprintln!("AppImage relocation blocked: {error}");
+            result.needed = false;
+            result.blocked = Some(error_code(&error).into());
+        }
+    }
     Ok(result)
+}
+
+fn error_code(error: &io::Error) -> &'static str {
+    eprintln!("AppImage relocation: {error}");
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => "target_exists",
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        _ => "failed",
+    }
+}
+
+fn preflight(home: &Path, source: &Path, target: &Path) -> io::Result<()> {
+    let desktop = DesktopEntry::new(home.to_owned())?;
+    desktop_entry::quote_exec(source)?;
+    desktop_entry::quote_exec(target)?;
+    desktop.safe(target.parent().unwrap())?;
+    desktop.safe(target)?;
+    match fs::symlink_metadata(target.parent().unwrap()) {
+        Ok(m) if !m.is_dir() => return Err(invalid("Applications is not a directory")),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    match fs::symlink_metadata(target) {
+        Ok(m) if !m.is_file() || fingerprint(source)? != fingerprint(target)? => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Target differs",
+            ));
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let config = dualfile_core::packaging::desktop_dir(home, "XDG_CONFIG_HOME", ".config");
+    let snapshots = references(home, &config, &desktop)?;
+    if snapshots[0].bytes.as_ref().is_some_and(|bytes| {
+        !String::from_utf8_lossy(bytes)
+            .lines()
+            .any(|line| line == MARKER)
+    }) {
+        return Err(invalid("Foreign menu entry"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -59,6 +122,8 @@ pub async fn appimage_relocation_status() -> Result<Status, String> {
         {
             return Ok(Status {
                 needed: false,
+                blocked: None,
+                handoff_failed: HANDOFF_FAILED.load(std::sync::atomic::Ordering::Relaxed),
                 source: None,
                 target: None,
             });
@@ -75,8 +140,11 @@ pub async fn appimage_relocation_status() -> Result<Status, String> {
         )
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e: io::Error| e.to_string())
+    .map_err(|e| {
+        eprintln!("AppImage relocation: {e}");
+        "failed".to_owned()
+    })?
+    .map_err(|e: io::Error| error_code(&e).to_owned())
 }
 
 fn copy_image(desktop: &DesktopEntry, source: &Path, target: &Path) -> io::Result<bool> {
@@ -97,6 +165,7 @@ fn copy_image(desktop: &DesktopEntry, source: &Path, target: &Path) -> io::Resul
         }
         Err(e) => return Err(e),
     }
+    remove_stale_copies(dir)?;
     let expected = fingerprint(source)?;
     match fs::symlink_metadata(target) {
         Ok(m) => {
@@ -112,7 +181,9 @@ fn copy_image(desktop: &DesktopEntry, source: &Path, target: &Path) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".Dualfile-relocate-")
+        .tempfile_in(dir)?;
     io::copy(&mut fs::File::open(source)?, &mut temp)?;
     temp.as_file()
         .set_permissions(fs::Permissions::from_mode(0o755))?;
@@ -124,8 +195,34 @@ fn copy_image(desktop: &DesktopEntry, source: &Path, target: &Path) -> io::Resul
     }
     desktop.safe(target)?;
     // Unlike rename(), publication cannot overwrite a file created since our check.
-    temp.persist_noclobber(target).map_err(|e| e.error)?;
+    publish(temp, target)?;
     Ok(true)
+}
+
+fn publish(temp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    temp.persist_noclobber(target).map_err(|e| e.error)?;
+    if let Err(error) = fs::File::open(target.parent().unwrap()).and_then(|dir| dir.sync_all()) {
+        fs::remove_file(target)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn remove_stale_copies(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".Dualfile-relocate-")
+            && meta.is_file()
+            && meta.uid() == unsafe { libc::geteuid() }
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 struct Snapshot {
@@ -133,9 +230,8 @@ struct Snapshot {
     bytes: Option<Vec<u8>>,
 }
 impl Snapshot {
-    fn read(path: PathBuf) -> io::Result<Self> {
-        // Applies the same component validation even to an external XDG_CONFIG_HOME.
-        DesktopEntry::new(PathBuf::from("/"))?.safe(&path)?;
+    fn read(desktop: &DesktopEntry, path: PathBuf) -> io::Result<Self> {
+        desktop.safe(&path)?;
         let bytes = match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -162,7 +258,7 @@ fn references(home: &Path, config: &Path, desktop: &DesktopEntry) -> io::Result<
         home.join(".local/share/dbus-1/services/org.freedesktop.FileManager1.service"),
     ]
     .into_iter()
-    .map(Snapshot::read)
+    .map(|path| Snapshot::read(desktop, path))
     .collect()
 }
 
@@ -274,6 +370,10 @@ fn cleanup_file(home: &Path, old: &Path, current: &Path, uid: u32) -> io::Result
     if !meta.is_file() || meta.uid() != uid || fs::canonicalize(old)? == current {
         return Ok(());
     }
+    if foreign_launcher(home.as_path(), old)? {
+        eprintln!("Keeping previous AppImage: another launcher references it");
+        return Ok(());
+    }
     if fingerprint(old)? == fingerprint(&current)? {
         let now = fs::symlink_metadata(old)?;
         if now.dev() == meta.dev()
@@ -287,6 +387,43 @@ fn cleanup_file(home: &Path, old: &Path, current: &Path, uid: u32) -> io::Result
     }
     Ok(())
 }
+fn foreign_launcher(home: &Path, old: &Path) -> io::Result<bool> {
+    let raw = old.to_string_lossy();
+    let quoted = desktop_entry::quote_exec(old)?;
+    for dir in [home.join(".local/share/applications"), home.join("Desktop")] {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "desktop") {
+                continue;
+            }
+            let text = fs::read_to_string(path)?;
+            if !text.lines().any(|line| line == MARKER)
+                && text.lines().any(|line| {
+                    line.trim_start()
+                        .strip_prefix("Exec=")
+                        .or_else(|| line.trim_start().strip_prefix("TryExec="))
+                        .is_some_and(|value| {
+                            value.contains(raw.as_ref()) || value.contains(&quoted)
+                        })
+                })
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn process_running(stat: &str) -> bool {
+    stat.rsplit_once(") ")
+        .is_none_or(|(_, tail)| !tail.starts_with('Z'))
+}
+
 fn cleanup(old: &Path) -> io::Result<()> {
     if packaging() == Packaging::Flatpak {
         return Ok(());
@@ -317,7 +454,10 @@ pub fn receive_handoff() -> io::Result<()> {
         std::env::var_os("APPIMAGE").map(PathBuf::from),
         false,
     )?;
-    if status.needed || status.source.is_none() {
+    if status.source.is_none()
+        || !fs::canonicalize(status.source.as_ref().unwrap())?
+            .starts_with(fs::canonicalize(desktop_entry::home()?)?.join("Applications"))
+    {
         return Ok(());
     }
     if let Some(socket) = handoff {
@@ -328,7 +468,9 @@ pub fn receive_handoff() -> io::Result<()> {
         stream.read_exact(&mut pid)?;
         let pid = u32::from_le_bytes(pid);
         let deadline = Instant::now() + Duration::from_secs(30);
-        while Path::new(&format!("/proc/{pid}")).exists() {
+        while fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| process_running(&stat))
+        {
             if Instant::now() >= deadline {
                 return Err(io::Error::other("Previous Dualfile did not exit"));
             }
@@ -347,36 +489,45 @@ fn spawn_waiting(source: &Path, target: &Path) -> io::Result<()> {
     let mut command = std::process::Command::new(target);
     dualfile_core::appenv::apply_clean_env(&mut command);
     dualfile_core::appenv::apply_external_current_dir(&mut command);
-    command.env(FROM, source).env(HANDOFF, socket);
+    command
+        .process_group(0)
+        .env(FROM, source)
+        .env(HANDOFF, socket);
     let mut child = command.spawn()?;
-    let result = (|| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-                    let mut ready = [0; 5];
-                    stream.read_exact(&mut ready)?;
-                    if &ready != b"ready" {
-                        return Err(io::Error::other("Invalid relocation handoff"));
-                    }
-                    stream.write_all(&std::process::id().to_le_bytes())?;
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e),
-            }
-            if child.try_wait()?.is_some() || Instant::now() >= deadline {
-                return Err(io::Error::other("New AppImage could not start"));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    })();
+    let result = wait_ready(&listener, &mut child, Duration::from_secs(20));
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
     result
+}
+
+fn wait_ready(
+    listener: &UnixListener,
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                stream.set_read_timeout(Some(timeout.min(Duration::from_secs(5))))?;
+                let mut ready = [0; 5];
+                stream.read_exact(&mut ready)?;
+                if &ready != b"ready" {
+                    return Err(io::Error::other("Invalid relocation handoff"));
+                }
+                stream.write_all(&std::process::id().to_le_bytes())?;
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+        if child.try_wait()?.is_some() || Instant::now() >= deadline {
+            return Err(io::Error::other("New AppImage could not start"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[tauri::command]
@@ -385,23 +536,21 @@ pub async fn appimage_relocate(
     state: tauri::State<'_, std::sync::Arc<crate::state::AppState>>,
 ) -> Result<(), String> {
     {
-        let mut gate = crate::system::INSTALLING
-            .write()
-            .map_err(|_| "Installation gate unavailable")?;
+        let mut gate = crate::system::INSTALLING.write().map_err(|_| "failed")?;
         if *gate
             || state.active_jobs_count() != 0
             || crate::system::DOWNLOAD_CANCEL
                 .lock()
-                .map_err(|_| "Update gate unavailable")?
+                .map_err(|_| "failed")?
                 .is_some()
         {
-            return Err("Finish file jobs or updates before moving Dualfile".into());
+            return Err("busy".into());
         }
         if app
             .get_webview_window(crate::settings_window::SETTINGS_LABEL)
             .is_some()
         {
-            return Err("Close Settings before moving Dualfile".into());
+            return Err("settings_open".into());
         }
         *gate = true;
     }
@@ -423,8 +572,11 @@ pub async fn appimage_relocate(
         })
     })
     .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r.map_err(|e| e.to_string()));
+    .map_err(|e| {
+        eprintln!("AppImage relocation: {e}");
+        "failed".to_owned()
+    })
+    .and_then(|r| r.map_err(|e| error_code(&e).to_owned()));
     if result.is_ok() {
         crate::window_state::save(&app);
         app.exit(0);
@@ -447,6 +599,193 @@ mod tests {
         let target = home.path().join("Applications/Dualfile.AppImage");
         (home, source, target)
     }
+    #[test]
+    fn status_blocks_collisions_invalid_paths_and_foreign_menu() {
+        for case in 0..6 {
+            let (home, source, target) = fixture();
+            match case {
+                0 => {
+                    write(&target, "foreign");
+                }
+                1 => {
+                    fs::write(target.parent().unwrap(), b"file").unwrap();
+                }
+                2 => {
+                    std::os::unix::fs::symlink(
+                        home.path().join("Downloads"),
+                        target.parent().unwrap(),
+                    )
+                    .unwrap();
+                }
+                3 => {
+                    write(
+                        &DesktopEntry::new(home.path().into()).unwrap().entry(),
+                        "foreign",
+                    );
+                }
+                4 => {
+                    std::os::unix::fs::symlink("/tmp", home.path().join(".local")).unwrap();
+                }
+                _ => {
+                    fs::create_dir(target.parent().unwrap()).unwrap();
+                    std::os::unix::fs::symlink(&source, &target).unwrap();
+                }
+            }
+            let result = status(home.path(), Some(source), false).unwrap();
+            assert!(!result.needed, "case {case}");
+            assert!(result.blocked.is_some(), "case {case}");
+        }
+        let (home, source, target) = fixture();
+        write(&target, "AppImage contents");
+        assert!(status(home.path(), Some(source), false).unwrap().needed);
+        let bad = home.path().join("bad\npath");
+        fs::write(&bad, b"image").unwrap();
+        assert!(status(home.path(), Some(bad), false)
+            .unwrap()
+            .blocked
+            .is_some());
+    }
+
+    #[test]
+    fn permits_config_and_local_parent_symlinks_within_home() {
+        let (home, source, target) = fixture();
+        for name in [".config", ".local"] {
+            let real = home.path().join(format!("real{name}"));
+            fs::create_dir(&real).unwrap();
+            std::os::unix::fs::symlink(real, home.path().join(name)).unwrap();
+        }
+        let config = home.path().join(".config");
+        let auto = config.join(format!("autostart/{ID}.desktop"));
+        write(&auto, &crate::autostart::render(&source, true).unwrap());
+        assert!(
+            status(home.path(), Some(source.clone()), false)
+                .unwrap()
+                .needed
+        );
+        relocate(home.path(), &config, &source, &target, || Ok(())).unwrap();
+        assert!(fs::read_to_string(auto)
+            .unwrap()
+            .contains(target.to_str().unwrap()));
+    }
+
+    #[test]
+    fn foreign_exec_and_tryexec_preserve_old_image() {
+        for dir in ["Desktop", ".local/share/applications"] {
+            for key in ["Exec", "TryExec"] {
+                let (home, source, target) = fixture();
+                let desktop = DesktopEntry::new(home.path().into()).unwrap();
+                copy_image(&desktop, &source, &target).unwrap();
+                let launcher = home.path().join(dir).join("gear-lever.desktop");
+                write(
+                    &launcher,
+                    &format!("{key}={} %U\n", desktop_entry::quote_exec(&source).unwrap()),
+                );
+                let uid = fs::metadata(&source).unwrap().uid();
+                cleanup_file(home.path(), &source, &target, uid).unwrap();
+                assert!(source.exists());
+                fs::remove_file(launcher).unwrap();
+                cleanup_file(home.path(), &source, &target, uid).unwrap();
+                assert!(!source.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn identical_distinct_files_outside_applications_are_not_deleted() {
+        let (home, source, _) = fixture();
+        let current = source.with_file_name("other.AppImage");
+        fs::copy(&source, &current).unwrap();
+        fs::create_dir(home.path().join("Applications")).unwrap();
+        cleanup_file(
+            home.path(),
+            &source,
+            &current,
+            fs::metadata(&source).unwrap().uid(),
+        )
+        .unwrap();
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn publication_race_preserves_competing_target_and_cleans_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Dualfile.AppImage");
+        let mut temp = tempfile::Builder::new()
+            .prefix(".Dualfile-relocate-")
+            .tempfile_in(dir.path())
+            .unwrap();
+        temp.write_all(b"ours").unwrap();
+        fs::write(&target, b"competitor").unwrap();
+        assert!(publish(temp, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"competitor");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn next_copy_removes_only_owned_regular_relocation_remnants() {
+        let (home, source, target) = fixture();
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        let stale = target.with_file_name(".Dualfile-relocate-stale");
+        fs::write(&stale, b"partial").unwrap();
+        let unrelated = target.with_file_name(".other-temp");
+        fs::write(&unrelated, b"keep").unwrap();
+        copy_image(
+            &DesktopEntry::new(home.path().into()).unwrap(),
+            &source,
+            &target,
+        )
+        .unwrap();
+        assert!(!stale.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn zombie_is_finished_even_with_parentheses_in_process_name() {
+        assert!(!process_running("123 (app (test)) Z 1 2 3"));
+        assert!(process_running("123 (app) S 1 2 3"));
+    }
+
+    #[test]
+    fn handshake_ready_timeout_early_exit_and_invalid_ready() {
+        for mode in ["ready", "timeout", "exit", "wrong"] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("socket");
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", if mode == "exit" { "exit 0" } else { "sleep 5" }])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            assert_eq!(
+                unsafe { libc::getpgid(child.id() as i32) },
+                child.id() as i32
+            );
+            let peer = if mode == "ready" || mode == "wrong" {
+                Some(std::thread::spawn(move || {
+                    let mut stream = UnixStream::connect(socket).unwrap();
+                    stream
+                        .write_all(if mode == "ready" { b"ready" } else { b"wrong" })
+                        .unwrap();
+                    if mode == "ready" {
+                        let mut pid = [0; 4];
+                        stream.read_exact(&mut pid).unwrap();
+                        assert_eq!(u32::from_le_bytes(pid), std::process::id());
+                    }
+                }))
+            } else {
+                None
+            };
+            let result = wait_ready(&listener, &mut child, Duration::from_millis(200));
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(peer) = peer {
+                peer.join().unwrap();
+            }
+            assert_eq!(result.is_ok(), mode == "ready", "{mode}");
+        }
+    }
+
     #[test]
     fn asks_only_for_regular_appimages_outside_real_applications() {
         let (home, source, target) = fixture();
