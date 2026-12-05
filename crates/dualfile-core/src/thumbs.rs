@@ -8,7 +8,7 @@ use crate::{
     ops::JobHandle,
     similar::{decode_stream, format},
     usage::ScanIssue,
-    vfs::{VPath, Vfs},
+    vfs::{open_regular, FileStat, Scheme, VPath, Vfs},
 };
 use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageEncoder, ImageFormat};
 use serde::Serialize;
@@ -104,6 +104,23 @@ pub struct ThumbLimits {
     pub allow_remote: bool,
     /// Upper limit of the cache in bytes (`thumbCacheLimitMb`).
     pub cache_limit_bytes: u64,
+    /// The path is local but lies on a mounted network location (see
+    /// `is_network_location`); it is treated exactly like a remote location.
+    pub network_mount: bool,
+}
+
+/// True when `path` (or the archive file it lies in, or a symbolic link on the way to it)
+/// is on a network mount according to `mount_table` (`/proc/self/mountinfo` text). Decided
+/// from the table and link targets alone: nothing below a network mount is ever opened.
+pub fn is_network_location(path: &VPath, mount_table: &str) -> bool {
+    let mut local = path;
+    while let Some(outer) = local.outer() {
+        local = outer;
+    }
+    if local.scheme() != Scheme::Local {
+        return false;
+    }
+    crate::drives::path_on_network(local.path(), mount_table)
 }
 
 /// Scales to the cache edge and encodes: PNG when the image has an alpha channel, else JPEG.
@@ -152,18 +169,49 @@ enum Fail {
     Unreadable,
 }
 
+/// Test seam: lets a test change the world between the steps of `generate`.
+#[cfg(test)]
+type Hook = Box<dyn Fn(&str)>;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+}
+fn probe(_stage: &str) {
+    #[cfg(test)]
+    HOOK.with(|hook| {
+        if let Some(f) = &*hook.borrow() {
+            f(_stage);
+        }
+    });
+}
+
+/// Identity of an opened local file: unchanged while size, modification time and inode
+/// stay the same (a path that is replaced meanwhile does not matter: the descriptor is).
+fn fingerprint(meta: &fs::Metadata) -> (u64, Option<SystemTime>, u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.len(), meta.modified().ok(), meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        (meta.len(), meta.modified().ok(), 0, 0)
+    }
+}
+
 fn decode(
     vfs: &dyn Vfs,
     path: &VPath,
+    local: Option<&fs::File>,
     size: u64,
     fmt: ImageFormat,
     job: &JobHandle,
 ) -> Result<DynamicImage, Fail> {
     let bytes = AtomicU64::new(0);
     let issue = |_: ScanIssue| Fail::Unreadable;
-    if path.scheme() == crate::vfs::Scheme::Local {
-        let file = fs::File::open(path.path()).map_err(|_| Fail::Unreadable)?;
-        return decode_stream(&file, size, fmt, job, &bytes).map_err(issue);
+    if let Some(file) = local {
+        // The one descriptor opened (and measured) by `generate`; the path is not reopened.
+        return decode_stream(file, size, fmt, job, &bytes).map_err(issue);
     }
     if size > IN_MEMORY_MAX {
         return Err(Fail::TooLarge);
@@ -193,7 +241,7 @@ pub fn generate(
     cache: &ThumbCache,
     job: &JobHandle,
 ) -> ThumbResult {
-    let remote = path.scheme().is_remote();
+    let remote = path.scheme().is_remote() || limits.network_mount;
     if remote && !limits.allow_remote {
         return ThumbResult::status(ThumbStatus::RemoteOff);
     }
@@ -204,16 +252,30 @@ pub fn generate(
     let Some(fmt) = format(path.path()) else {
         return ThumbResult::status(ThumbStatus::Unsupported);
     };
-    let stat = match vfs.stat_file(path) {
-        Ok(stat) => stat,
-        Err(_) => {
-            return ThumbResult::status(if job.is_cancelled() {
-                ThumbStatus::Cancelled
-            } else {
-                ThumbStatus::Unreadable
-            })
+    // A local file is opened exactly once (regular files only, never blocking); size, cache
+    // key and decoding all use this descriptor. Everything else is measured by the Vfs.
+    let (stat, local, before) = if path.scheme() == Scheme::Local {
+        match open_regular(path.path()) {
+            Ok((file, meta)) => (
+                FileStat {
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                },
+                Some(file),
+                Some(fingerprint(&meta)),
+            ),
+            Err(_) => return failed(job),
+        }
+    } else {
+        match vfs.stat_file(path) {
+            Ok(stat) => (stat, None, None),
+            Err(_) => return failed(job),
         }
     };
+    if job.is_cancelled() {
+        return cancelled();
+    }
+    probe("opened");
     let cap = if remote {
         limits.max_file_bytes.min(REMOTE_MAX_BYTES)
     } else {
@@ -223,11 +285,22 @@ pub fn generate(
         return ThumbResult::status(ThumbStatus::TooLarge);
     }
     cache.begin(limits.cache_limit_bytes);
+    // Without a modification time nothing tells a changed file from the old one: no key,
+    // so the preview is neither served from nor stored in the cache.
     let key = ThumbCache::key(location, stat.modified, stat.size);
-    if let Some(hit) = cache.get(&key) {
-        return ThumbResult::ready(hit);
+    let hit = key.as_deref().and_then(|key| cache.get(key));
+    probe("looked_up");
+    if let Some(hit) = hit {
+        return if job.is_cancelled() {
+            cancelled()
+        } else {
+            ThumbResult::ready(hit)
+        };
     }
-    let img = match decode(vfs, path, stat.size, fmt, job) {
+    if job.is_cancelled() {
+        return cancelled();
+    }
+    let img = match decode(vfs, path, local.as_ref(), stat.size, fmt, job) {
         Ok(img) => img,
         Err(_) if job.is_cancelled() => return cancelled(),
         Err(Fail::TooLarge) => return ThumbResult::status(ThumbStatus::TooLarge),
@@ -236,11 +309,34 @@ pub fn generate(
     if job.is_cancelled() {
         return cancelled();
     }
-    let Some(rendered) = encode(&img) else {
+    let rendered = encode(&img);
+    drop(img);
+    probe("encoded");
+    if job.is_cancelled() {
+        return cancelled();
+    }
+    let Some(rendered) = rendered else {
         return ThumbResult::status(ThumbStatus::Unreadable);
     };
-    cache.put(&key, &rendered, limits.cache_limit_bytes);
+    // The file changed while it was read: the preview may mix two versions, so it is
+    // neither cached nor trusted.
+    if let (Some(file), Some(before)) = (local.as_ref(), before) {
+        if file.metadata().map(|m| fingerprint(&m)).ok() != Some(before) {
+            return ThumbResult::status(ThumbStatus::Unreadable);
+        }
+    }
+    if let Some(key) = &key {
+        cache.put(key, &rendered, limits.cache_limit_bytes);
+    }
     ThumbResult::ready(rendered)
+}
+
+fn failed(job: &JobHandle) -> ThumbResult {
+    ThumbResult::status(if job.is_cancelled() {
+        ThumbStatus::Cancelled
+    } else {
+        ThumbStatus::Unreadable
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
@@ -272,27 +368,29 @@ impl ThumbCache {
         &self.dir
     }
 
-    /// Hash of place, path, modification time, size and cache format version.
-    pub fn key(location: &str, modified: Option<SystemTime>, size: u64) -> String {
-        let stamp = modified
-            .map(|t| match t.duration_since(SystemTime::UNIX_EPOCH) {
-                Ok(d) => format!("{}.{:09}", d.as_secs(), d.subsec_nanos()),
-                Err(e) => format!(
-                    "-{}.{:09}",
-                    e.duration().as_secs(),
-                    e.duration().subsec_nanos()
-                ),
-            })
-            .unwrap_or_else(|| "none".into());
+    /// Hash of place, path, modification time, size and cache format version. `None` when
+    /// the modification time is unknown (for example on WebDAV): such a file has no
+    /// reliable revision, so it must never be matched with a stored preview.
+    pub fn key(location: &str, modified: Option<SystemTime>, size: u64) -> Option<String> {
+        let stamp = match modified?.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(d) => format!("{}.{:09}", d.as_secs(), d.subsec_nanos()),
+            Err(e) => format!(
+                "-{}.{:09}",
+                e.duration().as_secs(),
+                e.duration().subsec_nanos()
+            ),
+        };
         let mut hash = Sha256::new();
         hash.update(format!("dualfile-thumb\0{CACHE_FORMAT}\0{stamp}\0{size}\0").as_bytes());
         hash.update(location.as_bytes());
-        hash.finalize()
-            .iter()
-            .fold(String::with_capacity(64), |mut text, b| {
-                text.push_str(&format!("{b:02x}"));
-                text
-            })
+        Some(
+            hash.finalize()
+                .iter()
+                .fold(String::with_capacity(64), |mut text, b| {
+                    text.push_str(&format!("{b:02x}"));
+                    text
+                }),
+        )
     }
 
     fn file(&self, key: &str) -> Option<PathBuf> {

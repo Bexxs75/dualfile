@@ -8,13 +8,16 @@ use dualfile_core::{
     vfs::{VPath, Vfs},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Mutex,
 };
 
-/// Batches remembered (running or cancelled); the oldest are forgotten beyond this.
+/// Batches kept while idle (finished or cancelled); the oldest idle ones are retired beyond
+/// this. A batch with a request in flight is never retired.
 const MAX_BATCHES: usize = 256;
+/// Retired batch ids remembered (bounded): requests for them answer `cancelled`.
+const MAX_RETIRED: usize = 8192;
 const MB: u64 = 1 << 20;
 
 /// Limits taken from the settings when a batch starts.
@@ -37,21 +40,26 @@ struct Batch {
     limits: BatchLimits,
     /// Remote files admitted so far (cache hits count too).
     remote: usize,
+    /// Requests of this batch that are waiting or running.
+    active: usize,
 }
 
 #[derive(Default)]
 struct Batches {
     order: VecDeque<u64>,
     map: HashMap<u64, Batch>,
+    retired: VecDeque<u64>,
+    retired_set: HashSet<u64>,
 }
 impl Batches {
-    fn entry(&mut self, id: u64, limits: impl FnOnce() -> BatchLimits) -> &mut Batch {
+    /// The state of batch `id`; `None` when the id was retired (its work is cancelled and it
+    /// must not start over with fresh counters).
+    fn entry(&mut self, id: u64, limits: impl FnOnce() -> BatchLimits) -> Option<&mut Batch> {
+        if self.retired_set.contains(&id) {
+            return None;
+        }
         if !self.map.contains_key(&id) {
-            if self.order.len() >= MAX_BATCHES {
-                if let Some(old) = self.order.pop_front() {
-                    self.map.remove(&old);
-                }
-            }
+            self.retire_idle();
             self.order.push_back(id);
             self.map.insert(
                 id,
@@ -59,10 +67,50 @@ impl Batches {
                     job: JobHandle::silent(),
                     limits: limits(),
                     remote: 0,
+                    active: 0,
                 },
             );
         }
-        self.map.get_mut(&id).expect("batch was just inserted")
+        self.map.get_mut(&id)
+    }
+
+    /// Makes room: the oldest batches without running requests are cancelled and retired.
+    fn retire_idle(&mut self) {
+        while self.map.len() >= MAX_BATCHES {
+            let Some(at) = self
+                .order
+                .iter()
+                .position(|id| self.map.get(id).is_none_or(|b| b.active == 0))
+            else {
+                return;
+            };
+            let Some(old) = self.order.remove(at) else {
+                return;
+            };
+            if let Some(batch) = self.map.remove(&old) {
+                batch.job.cancel();
+            }
+            self.retired.push_back(old);
+            self.retired_set.insert(old);
+            while self.retired.len() > MAX_RETIRED {
+                if let Some(oldest) = self.retired.pop_front() {
+                    self.retired_set.remove(&oldest);
+                }
+            }
+        }
+    }
+}
+
+/// Counts a request as running for as long as it lives.
+struct Running<'a> {
+    batches: &'a Mutex<Batches>,
+    id: u64,
+}
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Some(batch) = self.batches.lock_unpoisoned().map.get_mut(&self.id) {
+            batch.active = batch.active.saturating_sub(1);
+        }
     }
 }
 
@@ -87,8 +135,10 @@ impl ThumbService {
         }
     }
 
-    /// One thumbnail of batch `batch`. A remote file is only read when `allow_remote` is
-    /// set, and then at most `REMOTE_BATCH_MAX` of them per batch (the rest is `remote_off`).
+    /// One thumbnail of batch `batch`. A remote file (or a local path on a network mount,
+    /// `network_mount`) is only read when `allow_remote` is set, and then at most
+    /// `REMOTE_BATCH_MAX` of them per batch (the rest is `remote_off`).
+    #[allow(clippy::too_many_arguments)]
     pub fn get(
         &self,
         batch: u64,
@@ -96,22 +146,33 @@ impl ThumbService {
         path: &VPath,
         location: &str,
         allow_remote: bool,
+        network_mount: bool,
         limits: impl FnOnce() -> BatchLimits,
     ) -> ThumbResult {
-        let remote = path.scheme().is_remote();
+        let remote = path.scheme().is_remote() || network_mount;
         if remote && !allow_remote {
             return ThumbResult::status(ThumbStatus::RemoteOff);
         }
-        let (job, limits) = {
+        let (job, limits, _running) = {
             let mut table = self.batches.lock_unpoisoned();
-            let entry = table.entry(batch, limits);
+            let Some(entry) = table.entry(batch, limits) else {
+                return ThumbResult::status(ThumbStatus::Cancelled);
+            };
             if remote {
                 if entry.remote >= thumbs::REMOTE_BATCH_MAX {
                     return ThumbResult::status(ThumbStatus::RemoteOff);
                 }
                 entry.remote += 1;
             }
-            (entry.job.clone(), entry.limits)
+            entry.active += 1;
+            (
+                entry.job.clone(),
+                entry.limits,
+                Running {
+                    batches: &self.batches,
+                    id: batch,
+                },
+            )
         };
         let Ok(_permit) = self.gate.acquire(&job) else {
             return ThumbResult::status(ThumbStatus::Cancelled);
@@ -124,6 +185,7 @@ impl ThumbService {
                 max_file_bytes: limits.max_file_bytes,
                 allow_remote,
                 cache_limit_bytes: limits.cache_limit_bytes,
+                network_mount,
             },
             &self.cache,
             &job,
@@ -133,11 +195,9 @@ impl ThumbService {
     /// Stops waiting and running jobs of the batch; jobs that arrive later answer
     /// `cancelled` too.
     pub fn cancel_batch(&self, batch: u64, limits: impl FnOnce() -> BatchLimits) {
-        self.batches
-            .lock_unpoisoned()
-            .entry(batch, limits)
-            .job
-            .cancel();
+        if let Some(entry) = self.batches.lock_unpoisoned().entry(batch, limits) {
+            entry.job.cancel();
+        }
     }
 
     pub fn cache_info(&self) -> CacheInfo {
@@ -232,7 +292,7 @@ pub(crate) mod tests {
         std::fs::write(path, PNG).unwrap();
     }
     fn get(s: &ThumbService, batch: u64, vfs: &dyn Vfs, path: &VPath, allow: bool) -> ThumbResult {
-        s.get(batch, vfs, path, "loc", allow, || LIMITS)
+        s.get(batch, vfs, path, "loc", allow, false, || LIMITS)
     }
 
     #[test]
@@ -318,7 +378,13 @@ pub(crate) mod tests {
         let path = picture(dir.path(), "a.png");
         let s = ThumbService::with_limit(dir.path().join("cache2"), 1);
         let held = s.gate.acquire(&JobHandle::silent()).unwrap();
-        let job = s.batches.lock_unpoisoned().entry(5, || LIMITS).job.clone();
+        let job = s
+            .batches
+            .lock_unpoisoned()
+            .entry(5, || LIMITS)
+            .unwrap()
+            .job
+            .clone();
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| get(&s, 5, &LocalVfs, &path, false).status);
             std::thread::sleep(std::time::Duration::from_millis(60));
@@ -331,14 +397,70 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_oldest_batches_are_forgotten() {
+    fn the_oldest_idle_batches_are_retired_and_cancelled_and_never_restart() {
         let mut table = Batches::default();
-        for id in 0..(MAX_BATCHES as u64 + 10) {
+        let first = table.entry(0, || LIMITS).unwrap().job.clone();
+        for id in 1..(MAX_BATCHES as u64 + 10) {
             table.entry(id, || LIMITS);
         }
         assert_eq!(table.map.len(), MAX_BATCHES);
         assert!(!table.map.contains_key(&0));
         assert!(table.map.contains_key(&(MAX_BATCHES as u64 + 9)));
+        assert!(first.is_cancelled(), "the retired batch is cancelled");
+        assert!(table.entry(0, || LIMITS).is_none(), "and stays retired");
+    }
+
+    #[test]
+    fn a_batch_with_running_requests_is_not_retired() {
+        let mut table = Batches::default();
+        table.entry(0, || LIMITS).unwrap().active = 1;
+        for id in 1..(MAX_BATCHES as u64 + 10) {
+            table.entry(id, || LIMITS);
+        }
+        assert!(table.map.contains_key(&0));
+        assert!(!table.map[&0].job.is_cancelled());
+        assert!(!table.map.contains_key(&1), "an idle one went instead");
+    }
+
+    #[test]
+    fn a_retired_batch_does_not_get_a_fresh_remote_quota_and_cancel_still_works() {
+        let (_dir, s) = service();
+        let server = Silent::default();
+        let path = parse_ipc_path("webdav:c1!/a.jpg").unwrap();
+        for _ in 0..thumbs::REMOTE_BATCH_MAX {
+            get(&s, 0, &server, &path, true);
+        }
+        for id in 1..(MAX_BATCHES as u64 + 5) {
+            get(
+                &s,
+                id,
+                &LocalVfs,
+                &VPath::local("/nonexistent/a.txt").unwrap(),
+                false,
+            );
+        }
+        let asked = server.asked.load(Ordering::SeqCst);
+        assert_eq!(asked, thumbs::REMOTE_BATCH_MAX);
+        let r = get(&s, 0, &server, &path, true);
+        assert_eq!(r.status, ThumbStatus::Cancelled);
+        assert_eq!(server.asked.load(Ordering::SeqCst), asked);
+        s.cancel_batch(0, || LIMITS);
+    }
+
+    #[test]
+    fn local_paths_on_a_network_mount_obey_the_remote_rules() {
+        let (dir, s) = service();
+        let path = picture(dir.path(), "a.png");
+        let net = |s: &ThumbService, batch, allow| {
+            s.get(batch, &LocalVfs, &path, "loc", allow, true, || LIMITS)
+        };
+        assert_eq!(net(&s, 1, false).status, ThumbStatus::RemoteOff);
+        assert_eq!(s.cache_info().files, 0);
+        for n in 0..thumbs::REMOTE_BATCH_MAX {
+            assert_eq!(net(&s, 2, true).status, ThumbStatus::Ok, "file {n}");
+        }
+        assert_eq!(net(&s, 2, true).status, ThumbStatus::RemoteOff);
+        assert_eq!(net(&s, 3, true).status, ThumbStatus::Ok);
     }
 
     #[test]

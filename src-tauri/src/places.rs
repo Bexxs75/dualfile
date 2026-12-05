@@ -152,6 +152,10 @@ fn mount_table() -> &'static drives::MountTableCache {
     static TABLE: OnceLock<drives::MountTableCache> = OnceLock::new();
     TABLE.get_or_init(drives::MountTableCache::default)
 }
+/// The kernel mount table (cached, bounded read); `None` where there is none.
+pub(crate) fn current_mount_table() -> Option<Arc<str>> {
+    cached_mount_table()
+}
 fn cached_mount_table() -> Option<Arc<str>> {
     mount_table().get_or_read(|| bounded_read("/proc/self/mountinfo".into(), 4 * 1024 * 1024))
 }

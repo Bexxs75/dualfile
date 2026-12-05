@@ -10,7 +10,10 @@ impl AppState {
         let Ok(path) = self.path(raw) else {
             return unreadable();
         };
-        if path.scheme().is_remote() && !allow_remote {
+        // Mounted network locations (SMB/NFS/GVfs/sshfs ...) look like local paths: they are
+        // recognized from the mount table before the file is touched.
+        let network = !path.scheme().is_remote() && self.on_network_mount(&path);
+        if (path.scheme().is_remote() || network) && !allow_remote {
             return ThumbResult::status(ThumbStatus::RemoteOff);
         }
         let Ok(vfs) = self.vfs_for_read(&path) else {
@@ -23,10 +26,15 @@ impl AppState {
         } else {
             dualfile_core::format_ipc_path(&path)
         };
-        self.thumbs
-            .get(batch, &*vfs, &path, &location, allow_remote, || {
-                self.thumb_limits()
-            })
+        self.thumbs.get(
+            batch,
+            &*vfs,
+            &path,
+            &location,
+            allow_remote,
+            network,
+            || self.thumb_limits(),
+        )
     }
 
     pub fn thumbnail_cancel_batch(&self, batch: u64) {
@@ -39,6 +47,11 @@ impl AppState {
 
     pub fn thumbnail_cache_clear(&self) {
         self.thumbs.cache_clear();
+    }
+
+    fn on_network_mount(&self, path: &dualfile_core::vfs::VPath) -> bool {
+        crate::places::current_mount_table()
+            .is_some_and(|table| dualfile_core::thumbs::is_network_location(path, &table))
     }
 
     fn thumb_limits(&self) -> BatchLimits {

@@ -17,6 +17,7 @@ fn limits(max_mb: u64, allow_remote: bool) -> ThumbLimits {
         max_file_bytes: max_mb * MB,
         allow_remote,
         cache_limit_bytes: 64 * MB,
+        network_mount: false,
     }
 }
 fn jpeg(path: &Path, w: u32, h: u32) {
@@ -56,6 +57,7 @@ struct Remote {
     stats: AtomicUsize,
     opens: AtomicUsize,
     cancel_on_open: Option<JobHandle>,
+    modified: Option<SystemTime>,
 }
 impl Remote {
     fn new(data: Vec<u8>) -> Arc<Self> {
@@ -66,6 +68,7 @@ impl Remote {
             stats: AtomicUsize::new(0),
             opens: AtomicUsize::new(0),
             cancel_on_open: None,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1000)),
         })
     }
 }
@@ -79,7 +82,7 @@ impl Vfs for Arc<Remote> {
             name: p.path().file_name().unwrap().to_string_lossy().into_owned(),
             kind: EntryKind::File,
             size: self.claimed_size,
-            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1000)),
+            modified: self.modified,
             mode: None,
             uid: None,
             gid: None,
@@ -153,17 +156,29 @@ fn remote_run(
 #[test]
 fn key_changes_with_place_path_mtime_size_and_is_stable() {
     let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let base = ThumbCache::key("/a/b.jpg", Some(t), 100);
-    assert_eq!(base, ThumbCache::key("/a/b.jpg", Some(t), 100));
+    let base = ThumbCache::key("/a/b.jpg", Some(t), 100).unwrap();
+    assert_eq!(
+        Some(&base),
+        ThumbCache::key("/a/b.jpg", Some(t), 100).as_ref()
+    );
     assert_eq!(base.len(), 64);
-    assert_ne!(base, ThumbCache::key("/a/c.jpg", Some(t), 100));
-    assert_ne!(base, ThumbCache::key("sftp:c1!/a/b.jpg", Some(t), 100));
-    assert_ne!(base, ThumbCache::key("/a/b.jpg", Some(t), 101));
     assert_ne!(
-        base,
+        Some(base.clone()),
+        ThumbCache::key("/a/c.jpg", Some(t), 100)
+    );
+    assert_ne!(
+        Some(base.clone()),
+        ThumbCache::key("sftp:c1!/a/b.jpg", Some(t), 100)
+    );
+    assert_ne!(
+        Some(base.clone()),
+        ThumbCache::key("/a/b.jpg", Some(t), 101)
+    );
+    assert_ne!(
+        Some(base),
         ThumbCache::key("/a/b.jpg", Some(t + Duration::from_nanos(1)), 100)
     );
-    assert_ne!(base, ThumbCache::key("/a/b.jpg", None, 100));
+    assert_eq!(ThumbCache::key("/a/b.jpg", None, 100), None);
 }
 
 #[test]
@@ -450,7 +465,7 @@ fn a_link_to_an_image_is_followed() {
 }
 
 fn put(cache: &ThumbCache, name: &str, size: usize, age_secs: u64) -> String {
-    let key = ThumbCache::key(name, None, size as u64);
+    let key = ThumbCache::key(name, Some(SystemTime::UNIX_EPOCH), size as u64).unwrap();
     cache.put(
         &key,
         &Rendered {
@@ -510,7 +525,7 @@ fn writing_prunes_after_every_hundred_writes() {
     let one = (HEADER + 100) as u64;
     for n in 0..PRUNE_EVERY_WRITES {
         cache.put(
-            &ThumbCache::key(&format!("f{n}"), None, 1),
+            &ThumbCache::key(&format!("f{n}"), Some(SystemTime::UNIX_EPOCH), 1).unwrap(),
             &rendered,
             10 * one,
         );
@@ -643,4 +658,193 @@ fn results_serialize_the_way_the_ui_expects() {
     ] {
         assert_eq!(serde_json::to_value(s).unwrap(), text);
     }
+}
+
+/// Runs `f` while `hook` is called at every step of `generate` (test seam).
+fn with_hook<T>(hook: impl Fn(&str) + 'static, f: impl FnOnce() -> T) -> T {
+    HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    let out = f();
+    HOOK.with(|h| *h.borrow_mut() = None);
+    out
+}
+
+const TABLE_NFS: &str = "36 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+40 36 0:40 / MNT rw - nfs4 server:/x rw\n";
+fn table_for(mount: &Path) -> String {
+    TABLE_NFS.replace("MNT", &mount.to_string_lossy())
+}
+
+// THUMB-001
+#[test]
+fn network_mounts_are_found_by_path_table_links_and_archives() {
+    let d = tempfile::tempdir().unwrap();
+    let mnt = d.path().join("net");
+    let loc = d.path().join("disk");
+    fs::create_dir_all(&mnt).unwrap();
+    fs::create_dir_all(&loc).unwrap();
+    let table = table_for(&mnt);
+    assert!(is_network_location(&local(&mnt.join("a/b.jpg")), &table));
+    assert!(!is_network_location(&local(&loc.join("b.jpg")), &table));
+    // A mount point whose name only starts like another one is not inside it.
+    assert!(!is_network_location(
+        &local(&d.path().join("network/b.jpg")),
+        &table
+    ));
+    #[cfg(unix)]
+    {
+        let link = loc.join("to-net");
+        std::os::unix::fs::symlink(&mnt, &link).unwrap();
+        assert!(is_network_location(&local(&link.join("b.jpg")), &table));
+        let rel = loc.join("rel");
+        std::os::unix::fs::symlink("../net/x.jpg", &rel).unwrap();
+        assert!(is_network_location(&local(&rel), &table));
+        let chain = loc.join("chain");
+        std::os::unix::fs::symlink(&link, &chain).unwrap();
+        assert!(is_network_location(&local(&chain), &table));
+        let fine = loc.join("fine");
+        std::os::unix::fs::symlink(loc.join("b.jpg"), &fine).unwrap();
+        assert!(!is_network_location(&local(&fine), &table));
+    }
+    let on_net = VPath::archive(local(&mnt.join("pack.zip")), "/x.png").unwrap();
+    assert!(is_network_location(&on_net, &table));
+    let on_disk = VPath::archive(local(&loc.join("pack.zip")), "/x.png").unwrap();
+    assert!(!is_network_location(&on_disk, &table));
+    // FUSE bridges count, FUSE drivers for local disks do not.
+    let fuse = |fs: &str| format!("1 0 0:1 / / rw - {fs} x rw\n");
+    for (fs, network) in [
+        ("fuse.sshfs", true),
+        ("fuse.gvfsd-fuse", true),
+        ("cifs", true),
+        ("autofs", true),
+        ("fuse.ntfs-3g", false),
+        ("ext4", false),
+    ] {
+        assert_eq!(
+            is_network_location(&local(Path::new("/a/b.jpg")), &fuse(fs)),
+            network,
+            "{fs}"
+        );
+    }
+}
+
+// THUMB-001
+#[test]
+fn a_local_path_on_a_network_mount_follows_the_remote_rules() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let small = d.path().join("a.jpg");
+    jpeg(&small, 64, 64);
+    let mut net = limits(1024, false);
+    net.network_mount = true;
+    assert_eq!(status(&run(&small, &net, &cache)), ThumbStatus::RemoteOff);
+    assert!(!cache.dir().exists());
+    net.allow_remote = true;
+    assert_eq!(status(&run(&small, &net, &cache)), ThumbStatus::Ok);
+    let big = d.path().join("b.jpg");
+    fs::write(&big, vec![0u8; REMOTE_MAX_BYTES as usize + 1]).unwrap();
+    assert_eq!(status(&run(&big, &net, &cache)), ThumbStatus::TooLarge);
+    // The same file on a local disk is only limited by the setting (then undecodable).
+    assert_eq!(
+        status(&run(&big, &limits(1024, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+}
+
+// THUMB-002
+#[cfg(unix)]
+#[test]
+fn the_opened_file_is_decoded_even_when_the_path_is_swapped_for_a_pipe() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let src = d.path().join("a.jpg");
+    jpeg(&src, 64, 48);
+    let path = src.clone();
+    let r = with_hook(
+        move |stage| {
+            if stage == "opened" {
+                fs::remove_file(&path).unwrap();
+                assert!(std::process::Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        },
+        || run(&src, &limits(256, false), &cache),
+    );
+    assert_eq!(status(&r), ThumbStatus::Ok);
+    assert_eq!((r.width, r.height), (Some(64), Some(48)));
+}
+
+// THUMB-002
+#[test]
+fn a_file_changed_while_it_is_read_is_not_cached() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let src = d.path().join("a.jpg");
+    jpeg(&src, 64, 48);
+    let path = src.clone();
+    let r = with_hook(
+        move |stage| {
+            if stage == "encoded" {
+                let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                std::io::Write::write_all(&mut f, b"x").unwrap();
+            }
+        },
+        || run(&src, &limits(256, false), &cache),
+    );
+    assert_ne!(status(&r), ThumbStatus::Ok);
+    assert_eq!(cache.info().files, 0);
+}
+
+// THUMB-003
+#[test]
+fn a_file_without_modification_time_is_never_cached_or_served_from_the_cache() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let mut remote = Remote::new(small_jpeg_bytes());
+    Arc::get_mut(&mut remote).unwrap().modified = None;
+    for round in 1..=2 {
+        let r = remote_run(
+            &remote,
+            "a.jpg",
+            &limits(256, true),
+            &cache,
+            &JobHandle::silent(),
+        );
+        assert_eq!(status(&r), ThumbStatus::Ok);
+        assert_eq!(remote.opens.load(Ordering::SeqCst), round);
+        assert_eq!(cache.info().files, 0);
+    }
+}
+
+// THUMB-005
+#[test]
+fn cancelling_before_a_cache_hit_or_after_encoding_answers_cancelled() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let src = d.path().join("a.jpg");
+    jpeg(&src, 300, 200);
+    let lim = limits(256, false);
+    let run_with = |stage: &'static str, job: JobHandle| {
+        let (src, cache, lim) = (&src, &cache, &lim);
+        let hook_job = job.clone();
+        with_hook(
+            move |s| {
+                if s == stage {
+                    hook_job.cancel();
+                }
+            },
+            || generate(&LocalVfs, &local(src), "x", lim, cache, &job),
+        )
+    };
+    // After encoding, before the cache write.
+    let r = run_with("encoded", JobHandle::silent());
+    assert_eq!(status(&r), ThumbStatus::Cancelled);
+    assert_eq!(cache.info().files, 0);
+    // A cache hit that is cancelled meanwhile.
+    assert_eq!(status(&run(&src, &lim, &cache)), ThumbStatus::Ok);
+    assert_eq!(cache.info().files, 1);
+    let r = run_with("looked_up", JobHandle::silent());
+    assert_eq!(status(&r), ThumbStatus::Cancelled);
 }
