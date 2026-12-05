@@ -221,13 +221,12 @@ describe("loading and states (#43)", () => {
     await waitFor(() => expect(app.calls.cancels).toContain(second));
   });
   test("reload thumbnails asks again under a new batch", async () => {
-    const app = await setup();
-    show(app, pics(2));
+    const app = await setup({ left: `${HOME}/Bilder` });
     thumbsOn(app);
     await app.runJobs();
     const before = app.calls.gets.length;
     act(() => app.runtime.controller.reloadThumbnails(0));
-    await waitFor(() => expect(app.calls.gets.length).toBe(before + 2));
+    await waitFor(() => expect(app.calls.gets.length).toBe(before + 3));
   });
 });
 
@@ -450,5 +449,74 @@ describe("review findings THUMB-001..006 (#43)", () => {
         delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
       }
     });
+  });
+});
+
+describe("frozen p2 regressions (#43)", () => {
+  test.each(["ask", "never", "always"] as const)("network mount uses %s policy after remote_off", async mode => {
+    const gets = vi.fn<DualfileApi["thumbnailGet"]>(async (_batch, _path, allow) => ({ status: allow ? "unreadable" : "remote_off" }));
+    const app = await setupApp({ language: "en", left: DOCS, settings: { thumbRemote: mode }, wrap: api => ({ ...api, thumbnailGet: gets }) });
+    show(app, pics(2));
+    thumbsOn(app);
+    await waitFor(() => expect(gets).toHaveBeenCalled());
+    if (mode === "ask") {
+      await app.user.click(await screen.findByRole("button", { name: "Load for this folder" }));
+    }
+    if (mode !== "never") await waitFor(() => expect(gets.mock.calls.filter(c => c[2])).toHaveLength(2));
+    else {
+      await app.runJobs();
+      expect(gets.mock.calls.every(c => !c[2])).toBe(true);
+      expect(screen.queryByRole("note")).toBeNull();
+    }
+    await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+    expect(screen.queryByText("Thumbnails are off on remote locations.")).toBeNull();
+  });
+
+  test("initial batch waits for a pending Details limit save to be acknowledged", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let block = false;
+    const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unreadable" }));
+    const app = await setupApp({ language: "en", left: DOCS, settings: { thumbMaxFileMb: 64 }, wrap: api => ({ ...api,
+      thumbnailGet: gets,
+      saveSettings: async settings => { if (block) await pending; return api.saveSettings(settings); },
+    }) });
+    block = true;
+    show(app, [entry("big.jpg", "file", 100 * MB)]);
+    act(() => app.runtime.controller.updateSettings(s => ({ ...s, thumbMaxFileMb: 256 })));
+    thumbsOn(app);
+    await act(async () => { await Promise.resolve(); });
+    expect(gets).not.toHaveBeenCalled();
+    await act(async () => { release(); await pending; });
+    await waitFor(() => expect(gets).toHaveBeenCalledTimes(1));
+  });
+
+  test("failed strict synchronization blocks loading and reload retries successfully", async () => {
+    let fail = false;
+    const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unreadable" }));
+    const app = await setupApp({ language: "en", left: `${HOME}/Bilder`, wrap: api => ({ ...api,
+      thumbnailGet: gets,
+      saveSettings: async settings => { if (fail) throw new Error("save blocked"); return api.saveSettings(settings); },
+    }) });
+    fail = true;
+    act(() => app.runtime.controller.updateSettings(s => ({ ...s, thumbCacheLimitMb: 1024 })));
+    thumbsOn(app);
+    await waitFor(() => expect(app.runtime.store.getState().toasts.some(t => t.text.includes("save blocked"))).toBe(true));
+    expect(gets).not.toHaveBeenCalled();
+    fail = false;
+    act(() => app.runtime.controller.reloadThumbnails(0));
+    await waitFor(() => expect(gets).toHaveBeenCalledTimes(3));
+  });
+
+  test("archive pictures use symbols without thumbnail_get", async () => {
+    const app = await setup();
+    const path = `archive:${DOCS}/photos.zip!/`;
+    act(() => app.runtime.store.dispatch({ type: "window", w: 0, update: win => ({ ...win, tabs: win.tabs.map((t, i) => i === win.activeTab ? { ...t, path } : t) }) }));
+    show(app, pics(1));
+    thumbsOn(app);
+    await app.runJobs();
+    expect(tiles(app).some(t => t.getAttribute("aria-label") === "pic00000.jpg")).toBe(true);
+    expect(app.pane(0).querySelector(".tp img")).toBeNull();
+    expect(app.calls.gets).toHaveLength(0);
   });
 });

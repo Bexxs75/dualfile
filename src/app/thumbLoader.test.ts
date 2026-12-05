@@ -199,3 +199,31 @@ describe("ThumbLoader on remote locations (#43)", () => {
     expect(loader.get("k249")).toEqual({ kind: "remote_off" });
   });
 });
+
+test("TH43-002: unexpected cancellation renews the batch and retries all pending pictures", async () => {
+  const api = fakeApi();
+  const loader = new ThumbLoader(api, { remote: true, allowRemote: true, maxMb: 256 });
+  loader.update(range(0, 4));
+  const old = api.calls.slice();
+  old[0]!.resolve({ status: "cancelled" });
+  await settle();
+  expect(api.cancelled).toEqual([old[0]!.batch]);
+  expect(api.calls.slice(4).map(c => c.path)).toEqual(range(0, 4).map(c => c.path));
+  expect(api.calls[4]!.batch).not.toBe(old[0]!.batch);
+  old[1]!.resolve({ status: "cancelled" });
+  await settle();
+  expect(api.calls).toHaveLength(8);
+  loader.dispose();
+});
+
+test("THUMB-R201: a local remote_off identifies a network folder and stops prefetch", async () => {
+  const api = fakeApi();
+  let detected = 0;
+  const loader = new ThumbLoader(api, { ...local, onNetworkLocation: () => { detected++; } });
+  loader.update(range(0, 30));
+  api.calls.forEach(c => c.resolve({ status: "remote_off" }));
+  await settle();
+  expect(detected).toBe(1);
+  expect(api.calls).toHaveLength(THUMB_CONCURRENCY);
+  loader.dispose();
+});

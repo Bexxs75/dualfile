@@ -15,6 +15,7 @@ Vorschau, darunter Dateiname, darunter Endung; Ordner und „..“ als Kacheln).
 - Fernziele (SFTP, WebDAV, SMB, NFS …): Standard **fragen**. Nie automatisch Bilder herunterladen.
 - **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP (das kann der vorhandene `image`-Crate in `dualfile-core`).
   SVG, HEIC, RAW (CR3/…), TIFF, Video bekommen vorerst die Symbolkachel mit Endung. Keine neuen schweren Abhängigkeiten.
+  Dateien innerhalb von Archiven zeigen vorerst die Symbolkachel; ein Folge-Issue folgt.
   Folge-Issues für SVG/HEIC/RAW/Video legt der Auftraggeber an.
 
 ## Vertrag Backend ⇄ Oberfläche

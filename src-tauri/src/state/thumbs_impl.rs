@@ -26,19 +26,14 @@ impl AppState {
         } else {
             dualfile_core::format_ipc_path(&path)
         };
-        self.thumbs.get(
-            batch,
-            &*vfs,
-            &path,
-            &location,
-            allow_remote,
-            network,
-            || self.thumb_limits(),
-        )
+        self.thumbs
+            .get(batch, vfs, &path, &location, allow_remote, network, || {
+                self.thumb_limits()
+            })
     }
 
     pub fn thumbnail_cancel_batch(&self, batch: u64) {
-        self.thumbs.cancel_batch(batch, || self.thumb_limits());
+        self.thumbs.cancel_batch(batch);
     }
 
     pub fn thumbnail_cache_info(&self) -> CacheInfo {

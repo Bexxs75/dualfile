@@ -10,12 +10,17 @@ use dualfile_core::{
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
-/// Batches kept while idle (finished or cancelled); the oldest idle ones are retired beyond
-/// this. A batch with a request in flight is never retired.
-const MAX_BATCHES: usize = 256;
+/// Safety net for unreleased UI batches; running requests are never evicted.
+const MAX_BATCHES: usize = 4096;
+/// Includes active workers, so even simultaneous cancellations cannot exceed this bound.
+const MAX_WORKERS: usize = 16;
 /// Retired batch ids remembered (bounded): requests for them answer `cancelled`.
 const MAX_RETIRED: usize = 8192;
 const MB: u64 = 1 << 20;
@@ -59,7 +64,7 @@ impl Batches {
             return None;
         }
         if !self.map.contains_key(&id) {
-            self.retire_idle();
+            self.enforce_cap();
             self.order.push_back(id);
             self.map.insert(
                 id,
@@ -75,7 +80,7 @@ impl Batches {
     }
 
     /// Makes room: the oldest batches without running requests are cancelled and retired.
-    fn retire_idle(&mut self) {
+    fn enforce_cap(&mut self) {
         while self.map.len() >= MAX_BATCHES {
             let Some(at) = self
                 .order
@@ -87,15 +92,20 @@ impl Batches {
             let Some(old) = self.order.remove(at) else {
                 return;
             };
-            if let Some(batch) = self.map.remove(&old) {
-                batch.job.cancel();
-            }
-            self.retired.push_back(old);
-            self.retired_set.insert(old);
-            while self.retired.len() > MAX_RETIRED {
-                if let Some(oldest) = self.retired.pop_front() {
-                    self.retired_set.remove(&oldest);
-                }
+            self.retire(old);
+        }
+    }
+    fn retire(&mut self, id: u64) {
+        if let Some(batch) = self.map.remove(&id) {
+            batch.job.cancel();
+        }
+        self.order.retain(|&other| other != id);
+        if self.retired_set.insert(id) {
+            self.retired.push_back(id);
+        }
+        while self.retired.len() > MAX_RETIRED {
+            if let Some(oldest) = self.retired.pop_front() {
+                self.retired_set.remove(&oldest);
             }
         }
     }
@@ -114,8 +124,17 @@ impl Drop for Running<'_> {
     }
 }
 
+struct WorkerCount(Arc<AtomicUsize>);
+impl Drop for WorkerCount {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub struct ThumbService {
-    cache: ThumbCache,
+    cache: Arc<ThumbCache>,
+    workers: Arc<AtomicUsize>,
+    timeout: Duration,
     gate: ThumbnailGate,
     batches: Mutex<Batches>,
 }
@@ -129,7 +148,9 @@ impl ThumbService {
 
     fn with_limit(cache_dir: impl Into<PathBuf>, limit: usize) -> Self {
         Self {
-            cache: ThumbCache::new(cache_dir),
+            cache: Arc::new(ThumbCache::new(cache_dir)),
+            workers: Arc::new(AtomicUsize::new(0)),
+            timeout: Duration::from_secs(30),
             gate: ThumbnailGate::with_limit(limit),
             batches: Mutex::new(Batches::default()),
         }
@@ -142,7 +163,7 @@ impl ThumbService {
     pub fn get(
         &self,
         batch: u64,
-        vfs: &dyn Vfs,
+        vfs: Arc<dyn Vfs>,
         path: &VPath,
         location: &str,
         allow_remote: bool,
@@ -177,27 +198,77 @@ impl ThumbService {
         let Ok(_permit) = self.gate.acquire(&job) else {
             return ThumbResult::status(ThumbStatus::Cancelled);
         };
-        thumbs::generate(
-            vfs,
-            path,
-            location,
-            &ThumbLimits {
-                max_file_bytes: limits.max_file_bytes,
-                allow_remote,
-                cache_limit_bytes: limits.cache_limit_bytes,
-                network_mount,
-            },
-            &self.cache,
-            &job,
-        )
+        if self
+            .workers
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_WORKERS).then_some(n + 1)
+            })
+            .is_err()
+        {
+            return ThumbResult::status(ThumbStatus::Unreadable);
+        }
+        let worker_count = WorkerCount(self.workers.clone());
+        let request = JobHandle::silent();
+        let worker_job = request.clone();
+        let cache = self.cache.clone();
+        let path = path.clone();
+        let location = location.to_owned();
+        let (send, receive) = mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new()
+            .name("thumbnail-source".into())
+            .spawn(move || {
+                let _count = worker_count;
+                let mut pending = None;
+                let result = thumbs::generate_with_store(
+                    &*vfs,
+                    &path,
+                    &location,
+                    &ThumbLimits {
+                        max_file_bytes: limits.max_file_bytes,
+                        allow_remote,
+                        cache_limit_bytes: limits.cache_limit_bytes,
+                        network_mount,
+                    },
+                    &cache,
+                    &worker_job,
+                    &mut |key, rendered| {
+                        pending = Some((key.to_owned(), rendered.clone()));
+                    },
+                );
+                let _ = send.send((result, pending));
+            });
+        if spawned.is_err() {
+            return ThumbResult::status(ThumbStatus::Unreadable);
+        }
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            if job.is_cancelled() || Instant::now() >= deadline {
+                request.cancel();
+                return ThumbResult::status(ThumbStatus::Cancelled);
+            }
+            match receive.recv_timeout(Duration::from_millis(10)) {
+                Ok((result, pending)) => {
+                    if job.is_cancelled() || Instant::now() >= deadline {
+                        request.cancel();
+                        return ThumbResult::status(ThumbStatus::Cancelled);
+                    }
+                    if let Some((key, rendered)) = pending {
+                        self.cache.put(&key, &rendered, limits.cache_limit_bytes);
+                    }
+                    return result;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return ThumbResult::status(ThumbStatus::Unreadable)
+                }
+            }
+        }
     }
 
     /// Stops waiting and running jobs of the batch; jobs that arrive later answer
     /// `cancelled` too.
-    pub fn cancel_batch(&self, batch: u64, limits: impl FnOnce() -> BatchLimits) {
-        if let Some(entry) = self.batches.lock_unpoisoned().entry(batch, limits) {
-            entry.job.cancel();
-        }
+    pub fn cancel_batch(&self, batch: u64) {
+        self.batches.lock_unpoisoned().retire(batch);
     }
 
     pub fn cache_info(&self) -> CacheInfo {
@@ -227,6 +298,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     struct Silent {
         asked: AtomicUsize,
+        block: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
     }
     impl Vfs for Silent {
         fn list(&self, _: &VPath) -> Result<Vec<Entry>> {
@@ -234,6 +306,10 @@ pub(crate) mod tests {
             Err(Error::Disconnected)
         }
         fn stat(&self, _: &VPath) -> Result<Entry> {
+            if let Some((entered, release)) = &self.block {
+                entered.send(()).unwrap();
+                let _ = release.lock_unpoisoned().recv();
+            }
             self.asked.fetch_add(1, Ordering::SeqCst);
             Err(Error::Disconnected)
         }
@@ -291,15 +367,103 @@ pub(crate) mod tests {
         ];
         std::fs::write(path, PNG).unwrap();
     }
-    fn get(s: &ThumbService, batch: u64, vfs: &dyn Vfs, path: &VPath, allow: bool) -> ThumbResult {
+    fn get(
+        s: &ThumbService,
+        batch: u64,
+        vfs: Arc<dyn Vfs>,
+        path: &VPath,
+        allow: bool,
+    ) -> ThumbResult {
         s.get(batch, vfs, path, "loc", allow, false, || LIMITS)
+    }
+
+    #[test]
+    fn unreleased_idle_batches_survive_more_than_256_new_batches() {
+        let mut table = Batches::default();
+        table.entry(0, || LIMITS).unwrap().remote = 123;
+        for id in 1..1000 {
+            table.entry(id, || LIMITS);
+        }
+        assert_eq!(table.entry(0, || LIMITS).unwrap().remote, 123);
+        table.retire(0);
+        assert!(!table.map.contains_key(&0));
+        assert!(table.entry(0, || LIMITS).is_none());
+    }
+
+    #[test]
+    fn blocked_source_releases_gate_on_cancel_and_timeout_and_workers_are_bounded() {
+        let (dir, _) = service();
+        let mut s = ThumbService::with_limit(dir.path().join("blocked-cache"), 1);
+        let local = picture(dir.path(), "local.png");
+        let remote = parse_ipc_path("sftp:c1!/blocked.jpg").unwrap();
+        let mut releases = Vec::new();
+        for id in 0..MAX_WORKERS {
+            s.timeout = if id == 1 {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(30)
+            };
+            let (entered, waiting) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            releases.push(release);
+            let server = Arc::new(Silent {
+                asked: AtomicUsize::new(0),
+                block: Some((entered, Mutex::new(blocked))),
+            });
+            std::thread::scope(|scope| {
+                let (finished, result) = mpsc::channel();
+                let service = &s;
+                let path = &remote;
+                let request = scope.spawn(move || {
+                    finished
+                        .send(get(service, id as u64, server, path, true).status)
+                        .unwrap();
+                });
+                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+                if id != 1 {
+                    s.cancel_batch(id as u64);
+                } // one request expires without cancellation
+                let outcome = result.recv_timeout(Duration::from_secs(2));
+                // Release the fake source even on failure, so the regression fails instead of hanging.
+                if outcome.is_err() {
+                    let _ = releases[id].send(());
+                }
+                request.join().unwrap();
+                assert_eq!(outcome.unwrap(), ThumbStatus::Cancelled);
+            });
+            if id == 0 {
+                assert_eq!(
+                    get(&s, 100, Arc::new(LocalVfs), &local, false).status,
+                    ThumbStatus::Ok
+                );
+                s.cache_clear();
+            }
+        }
+        let server = Arc::new(Silent::default());
+        assert_eq!(
+            get(&s, 200, server.clone(), &remote, true).status,
+            ThumbStatus::Unreadable
+        );
+        assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+        assert_eq!(s.workers.load(Ordering::SeqCst), MAX_WORKERS);
+        drop(releases);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while s.workers.load(Ordering::SeqCst) != 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(s.cache_info().files, 0);
+        assert_eq!(
+            get(&s, 201, Arc::new(LocalVfs), &local, false).status,
+            ThumbStatus::Ok
+        );
     }
 
     #[test]
     fn local_files_are_served_and_cached() {
         let (dir, s) = service();
         let path = picture(dir.path(), "a.png");
-        let r = get(&s, 1, &LocalVfs, &path, false);
+        let r = get(&s, 1, Arc::new(LocalVfs), &path, false);
         assert_eq!(r.status, ThumbStatus::Ok, "{r:?}");
         assert_eq!(s.cache_info().files, 1);
         s.cache_clear();
@@ -309,9 +473,9 @@ pub(crate) mod tests {
     #[test]
     fn remote_without_permission_is_remote_off_and_never_asks_the_server() {
         let (_dir, s) = service();
-        let server = Silent::default();
+        let server = Arc::new(Silent::default());
         let path = parse_ipc_path("sftp:c1!/a.jpg").unwrap();
-        let r = get(&s, 1, &server, &path, false);
+        let r = get(&s, 1, server.clone(), &path, false);
         assert_eq!(r.status, ThumbStatus::RemoteOff);
         assert_eq!(server.asked.load(Ordering::SeqCst), 0);
     }
@@ -319,24 +483,24 @@ pub(crate) mod tests {
     #[test]
     fn at_most_200_remote_files_per_batch_and_a_new_batch_starts_again() {
         let (_dir, s) = service();
-        let server = Silent::default();
+        let server = Arc::new(Silent::default());
         let path = parse_ipc_path("webdav:c1!/a.jpg").unwrap();
         for n in 0..thumbs::REMOTE_BATCH_MAX {
-            let r = get(&s, 7, &server, &path, true);
+            let r = get(&s, 7, server.clone(), &path, true);
             assert_eq!(r.status, ThumbStatus::Unreadable, "file {n}");
         }
         assert_eq!(
             server.asked.load(Ordering::SeqCst),
             thumbs::REMOTE_BATCH_MAX
         );
-        let over = get(&s, 7, &server, &path, true);
+        let over = get(&s, 7, server.clone(), &path, true);
         assert_eq!(over.status, ThumbStatus::RemoteOff);
         assert_eq!(
             server.asked.load(Ordering::SeqCst),
             thumbs::REMOTE_BATCH_MAX
         );
         assert_eq!(
-            get(&s, 8, &server, &path, true).status,
+            get(&s, 8, server.clone(), &path, true).status,
             ThumbStatus::Unreadable
         );
     }
@@ -346,7 +510,10 @@ pub(crate) mod tests {
         let (dir, s) = service();
         let path = picture(dir.path(), "a.png");
         for _ in 0..thumbs::REMOTE_BATCH_MAX + 5 {
-            assert_eq!(get(&s, 1, &LocalVfs, &path, true).status, ThumbStatus::Ok);
+            assert_eq!(
+                get(&s, 1, Arc::new(LocalVfs), &path, true).status,
+                ThumbStatus::Ok
+            );
         }
     }
 
@@ -354,20 +521,23 @@ pub(crate) mod tests {
     fn a_cancelled_batch_answers_cancelled_now_and_later_but_others_are_unaffected() {
         let (dir, s) = service();
         let path = picture(dir.path(), "a.png");
-        s.cancel_batch(3, || LIMITS);
+        s.cancel_batch(3);
         assert_eq!(
-            get(&s, 3, &LocalVfs, &path, false).status,
+            get(&s, 3, Arc::new(LocalVfs), &path, false).status,
             ThumbStatus::Cancelled
         );
         assert_eq!(
-            get(&s, 3, &LocalVfs, &path, false).status,
+            get(&s, 3, Arc::new(LocalVfs), &path, false).status,
             ThumbStatus::Cancelled
         );
-        assert_eq!(get(&s, 4, &LocalVfs, &path, false).status, ThumbStatus::Ok);
+        assert_eq!(
+            get(&s, 4, Arc::new(LocalVfs), &path, false).status,
+            ThumbStatus::Ok
+        );
         // Cancelling a batch that already served files stops the rest.
-        s.cancel_batch(4, || LIMITS);
+        s.cancel_batch(4);
         assert_eq!(
-            get(&s, 4, &LocalVfs, &path, false).status,
+            get(&s, 4, Arc::new(LocalVfs), &path, false).status,
             ThumbStatus::Cancelled
         );
     }
@@ -386,14 +556,17 @@ pub(crate) mod tests {
             .job
             .clone();
         std::thread::scope(|scope| {
-            let waiter = scope.spawn(|| get(&s, 5, &LocalVfs, &path, false).status);
+            let waiter = scope.spawn(|| get(&s, 5, Arc::new(LocalVfs), &path, false).status);
             std::thread::sleep(std::time::Duration::from_millis(60));
             job.cancel();
             assert_eq!(waiter.join().unwrap(), ThumbStatus::Cancelled);
         });
         drop(held);
         // With the slot free again another batch is served.
-        assert_eq!(get(&s, 6, &LocalVfs, &path, false).status, ThumbStatus::Ok);
+        assert_eq!(
+            get(&s, 6, Arc::new(LocalVfs), &path, false).status,
+            ThumbStatus::Ok
+        );
     }
 
     #[test]
@@ -425,26 +598,26 @@ pub(crate) mod tests {
     #[test]
     fn a_retired_batch_does_not_get_a_fresh_remote_quota_and_cancel_still_works() {
         let (_dir, s) = service();
-        let server = Silent::default();
+        let server = Arc::new(Silent::default());
         let path = parse_ipc_path("webdav:c1!/a.jpg").unwrap();
         for _ in 0..thumbs::REMOTE_BATCH_MAX {
-            get(&s, 0, &server, &path, true);
+            get(&s, 0, server.clone(), &path, true);
         }
         for id in 1..(MAX_BATCHES as u64 + 5) {
             get(
                 &s,
                 id,
-                &LocalVfs,
+                Arc::new(LocalVfs),
                 &VPath::local("/nonexistent/a.txt").unwrap(),
                 false,
             );
         }
         let asked = server.asked.load(Ordering::SeqCst);
         assert_eq!(asked, thumbs::REMOTE_BATCH_MAX);
-        let r = get(&s, 0, &server, &path, true);
+        let r = get(&s, 0, server.clone(), &path, true);
         assert_eq!(r.status, ThumbStatus::Cancelled);
         assert_eq!(server.asked.load(Ordering::SeqCst), asked);
-        s.cancel_batch(0, || LIMITS);
+        s.cancel_batch(0);
     }
 
     #[test]
@@ -452,7 +625,9 @@ pub(crate) mod tests {
         let (dir, s) = service();
         let path = picture(dir.path(), "a.png");
         let net = |s: &ThumbService, batch, allow| {
-            s.get(batch, &LocalVfs, &path, "loc", allow, true, || LIMITS)
+            s.get(batch, Arc::new(LocalVfs), &path, "loc", allow, true, || {
+                LIMITS
+            })
         };
         assert_eq!(net(&s, 1, false).status, ThumbStatus::RemoteOff);
         assert_eq!(s.cache_info().files, 0);

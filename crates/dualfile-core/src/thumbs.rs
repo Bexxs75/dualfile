@@ -17,7 +17,10 @@ use std::{
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Mutex,
+    },
     time::{Duration, SystemTime},
 };
 
@@ -26,7 +29,7 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 1;
+pub const CACHE_FORMAT: u32 = 2;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.
@@ -241,6 +244,31 @@ pub fn generate(
     cache: &ThumbCache,
     job: &JobHandle,
 ) -> ThumbResult {
+    generate_with_store(
+        vfs,
+        path,
+        location,
+        limits,
+        cache,
+        job,
+        &mut |key, rendered| {
+            cache.put(key, rendered, limits.cache_limit_bytes);
+        },
+    )
+}
+
+/// Generates a preview but delegates publication to the caller. Detached workers must
+/// return pending writes to their owner so cancelled results can never populate the cache.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_with_store(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    location: &str,
+    limits: &ThumbLimits,
+    cache: &ThumbCache,
+    job: &JobHandle,
+    store: &mut dyn FnMut(&str, &Rendered),
+) -> ThumbResult {
     let remote = path.scheme().is_remote() || limits.network_mount;
     if remote && !limits.allow_remote {
         return ThumbResult::status(ThumbStatus::RemoteOff);
@@ -326,7 +354,7 @@ pub fn generate(
         }
     }
     if let Some(key) = &key {
-        cache.put(key, &rendered, limits.cache_limit_bytes);
+        store(key, &rendered);
     }
     ThumbResult::ready(rendered)
 }
@@ -353,6 +381,7 @@ pub struct ThumbCache {
     writes: AtomicU32,
     started: AtomicBool,
     tmp: AtomicU64,
+    writing: Mutex<()>,
 }
 
 impl ThumbCache {
@@ -362,6 +391,7 @@ impl ThumbCache {
             writes: AtomicU32::new(0),
             started: AtomicBool::new(false),
             tmp: AtomicU64::new(0),
+            writing: Mutex::new(()),
         }
     }
     pub fn dir(&self) -> &Path {
@@ -383,20 +413,34 @@ impl ThumbCache {
         let mut hash = Sha256::new();
         hash.update(format!("dualfile-thumb\0{CACHE_FORMAT}\0{stamp}\0{size}\0").as_bytes());
         hash.update(location.as_bytes());
-        Some(
+        let source = Sha256::digest(location.as_bytes())[..8].iter().fold(
+            String::with_capacity(16),
+            |mut text, b| {
+                text.push_str(&format!("{b:02x}"));
+                text
+            },
+        );
+        Some(format!(
+            "{}-{}",
+            &source[..16],
             hash.finalize()
                 .iter()
                 .fold(String::with_capacity(64), |mut text, b| {
                     text.push_str(&format!("{b:02x}"));
                     text
                 }),
-        )
+        ))
     }
 
     fn file(&self, key: &str) -> Option<PathBuf> {
         // Only names made by `key`: a caller can never address another path.
-        (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| self.dir.join(format!("{key}.{EXTENSION}")))
+        (key.len() == 81
+            && key.as_bytes()[16] == b'-'
+            && key
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| i == 16 || b.is_ascii_hexdigit()))
+        .then(|| self.dir.join(format!("{key}.{EXTENSION}")))
     }
 
     /// The first job after the start cleans the cache up once.
@@ -430,6 +474,7 @@ impl ThumbCache {
         let Some(target) = self.file(key) else {
             return;
         };
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         if self.ensure_dir().is_err() {
             return;
         }
@@ -448,6 +493,16 @@ impl ThumbCache {
         if write_private(&temp, &data).is_err() || fs::rename(&temp, &target).is_err() {
             let _ = fs::remove_file(&temp);
             return;
+        }
+        for (path, _, _) in self.entries() {
+            if path != target
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|name| name.starts_with(&key[..17]) && name.ends_with(".t"))
+            {
+                let _ = fs::remove_file(path);
+            }
         }
         if (self.writes.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(PRUNE_EVERY_WRITES) {
             self.prune(limit_bytes);
@@ -494,10 +549,14 @@ impl ThumbCache {
         let mut kept = Vec::new();
         for (path, len, time) in self.entries() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.ends_with(&format!(".{EXTENSION}")) {
+            if name
+                .strip_suffix(".t")
+                .is_some_and(|key| self.file(key).is_some())
+            {
                 kept.push((path, len, time));
-            } else if name.starts_with(".tmp-")
-                && now.duration_since(time).is_ok_and(|age| age > STALE_TMP)
+            } else if name.ends_with(".t")
+                || name.starts_with(".tmp-")
+                    && now.duration_since(time).is_ok_and(|age| age > STALE_TMP)
             {
                 let _ = fs::remove_file(&path);
             }

@@ -161,7 +161,7 @@ fn key_changes_with_place_path_mtime_size_and_is_stable() {
         Some(&base),
         ThumbCache::key("/a/b.jpg", Some(t), 100).as_ref()
     );
-    assert_eq!(base.len(), 64);
+    assert_eq!(base.len(), 81);
     assert_ne!(
         Some(base.clone()),
         ThumbCache::key("/a/c.jpg", Some(t), 100)
@@ -210,7 +210,7 @@ fn a_changed_file_gets_a_new_preview_and_small_images_are_not_enlarged() {
     jpeg(&src, 200, 100);
     let b = run(&src, &limits(256, false), &cache);
     assert_eq!((b.width, b.height), (Some(200), Some(100)));
-    assert_eq!(cache.info().files, 2);
+    assert_eq!(cache.info().files, 1);
 }
 
 #[test]
@@ -610,6 +610,8 @@ fn keys_cannot_address_other_paths() {
         "",
         "ZZ",
         &"a".repeat(63),
+        &"a".repeat(64),
+        &format!("{}-{}", "a".repeat(16), "z".repeat(64)),
         &"../".repeat(30),
         &format!("{}/x", "a".repeat(62)),
     ] {
@@ -629,7 +631,7 @@ fn keys_cannot_address_other_paths() {
     assert!(outside.exists());
     assert!(!cache.dir().exists());
     assert!(cache
-        .file(&"a".repeat(64))
+        .file(&format!("{}-{}", "a".repeat(16), "a".repeat(64)))
         .unwrap()
         .starts_with(cache.dir()));
 }
@@ -847,4 +849,39 @@ fn cancelling_before_a_cache_hit_or_after_encoding_answers_cancelled() {
     assert_eq!(cache.info().files, 1);
     let r = run_with("looked_up", JobHandle::silent());
     assert_eq!(status(&r), ThumbStatus::Cancelled);
+}
+
+#[test]
+fn deferred_generation_never_publishes_worker_results() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("p.jpg");
+    jpeg(&src, 100, 50);
+    let cache = cache_in(d.path());
+    let mut pending = None;
+    let result = generate_with_store(
+        &LocalVfs,
+        &local(&src),
+        &src.to_string_lossy(),
+        &limits(256, false),
+        &cache,
+        &JobHandle::silent(),
+        &mut |key, rendered| pending = Some((key.to_owned(), rendered.clone())),
+    );
+    assert_eq!(result.status, ThumbStatus::Ok);
+    assert!(pending.is_some());
+    assert_eq!(cache.info().files, 0);
+    // Dropping a detached worker's pending write must leave the cache empty.
+    drop(pending);
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn old_cache_names_are_removed_even_below_the_size_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    cache.ensure_dir().unwrap();
+    let old = cache.dir().join(format!("{}.t", "a".repeat(64)));
+    fs::write(&old, b"old preview").unwrap();
+    cache.prune(64 * MB);
+    assert!(!old.exists());
 }

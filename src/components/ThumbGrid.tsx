@@ -99,7 +99,9 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const size = view.size ?? settings.thumbSize ?? "m";
   const metrics = THUMB_METRICS[size];
   const archive = isArchivePath(path);
-  const remote = parseRemotePath(path) !== null;
+  const [networkPath, setNetworkPath] = useState<string | null>(null);
+  const remote = parseRemotePath(path) !== null || networkPath === path;
+  useEffect(() => { setNetworkPath(null); setLoadedRemote(null); }, [path]);
   const remoteMode = settings.thumbRemote ?? "ask";
   const maxMb = settings.thumbMaxFileMb ?? 256;
   const cacheMb = settings.thumbCacheLimitMb ?? 512;
@@ -185,19 +187,19 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   // Laden: ein Lader je Ordner, Neuladen und Erlaubnis; beim Verlassen wird sein Stapel abgebrochen.
   // Das Backend liest die Grenzen beim Anlegen eines Stapels aus den gespeicherten Einstellungen: ein neuer Lader
   // startet erst, nachdem geänderte Grenzen gespeichert sind.
-  const limitKey = `${maxMb}/${cacheMb}`;
-  const [syncedKey, setSyncedKey] = useState(limitKey);
+  const limitKey = `${path}\u0000${maxMb}/${cacheMb}/${view.reload}`;
+  const [syncedKey, setSyncedKey] = useState<string | null>(null);
   useEffect(() => {
-    if (syncedKey === limitKey) return;
     let live = true;
-    void controller.saveNow().catch(() => {}).then(() => { if (live) setSyncedKey(limitKey); });
+    setSyncedKey(null);
+    void controller.saveNow(true).then(() => { if (live) setSyncedKey(limitKey); }).catch(() => { /* saveNow reports the error through the existing toast. */ });
     return () => { live = false; };
-  }, [controller, limitKey, syncedKey]);
+  }, [controller, limitKey, path, view.reload]);
   const [loader, setLoader] = useState<ThumbLoader | null>(null);
   const [, repaint] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     if (archive || syncedKey !== limitKey) { setLoader(null); return; }
-    const next = new ThumbLoader(api, { remote, allowRemote, maxMb });
+    const next = new ThumbLoader(api, { remote, allowRemote, maxMb, onNetworkLocation: () => setNetworkPath(path) });
     setLoader(next);
     return () => next.dispose();
   }, [api, path, archive, remote, allowRemote, maxMb, syncedKey, limitKey, view.reload]);
