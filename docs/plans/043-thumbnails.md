@@ -14,7 +14,7 @@ Vorschau, darunter Dateiname, darunter Endung; Ordner und „..“ als Kacheln).
 - Größen: `s` (Kachel 104 px, Vorschau 74 px hoch), `m` (152/112), `l` (226/168) – Werte aus dem Mockup, Standard `m`.
 - Fernziele (SFTP, WebDAV, SMB, NFS …): Standard **fragen**. Nie automatisch Bilder herunterladen.
 - **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP sowie seit Paket A SVG (begrenzte Vektorgrafik ohne Text/Ressourcen) und TIFF (erste Seite).
-  SVGZ, HEIC, RAW (CR3/…), Video behalten die Symbolkachel. SVG nutzt `resvg` ohne optionale Features; TIFF nutzt den begrenzten `image`-Decoder.
+  SVGZ, HEIC, RAW (CR3/…), Video behalten die Symbolkachel. SVG nutzt `resvg` ohne optionale Features und nur mit einer Attribut-Erlaubnisliste (keine Styles/Filter/Verläufe/fremden Namensräume; Details und Budgets in `docs/wiki/thumbnails.md`); TIFF nutzt den begrenzten `image`-Decoder.
   Dateien innerhalb von Archiven zeigen vorerst die Symbolkachel; ein Folge-Issue folgt.
   Folge-Issues für SVG/HEIC/RAW/Video legt der Auftraggeber an.
 

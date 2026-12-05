@@ -14,6 +14,7 @@ use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageEncoder, ImageFormat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
@@ -29,7 +30,7 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 4;
+pub const CACHE_FORMAT: u32 = 5;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.
@@ -363,6 +364,31 @@ pub fn generate_with_store(
     if job.is_cancelled() {
         return cancelled();
     }
+    // Keep an attempt until publication: detached/expired work must never render again.
+    // Without a timestamp, conservatively remember the location and size for this session.
+    let svg_key = fmt.is_none().then(|| {
+        key.clone().unwrap_or_else(|| {
+            ThumbCache::key(location, Some(SystemTime::UNIX_EPOCH), stat.size).unwrap()
+        })
+    });
+    if let Some(key) = &svg_key {
+        let mut attempts = cache.svg_attempts.lock().unwrap_or_else(|e| e.into_inner());
+        // Fail closed rather than evict a timed-out revision and start it again.
+        if attempts
+            .get(key)
+            .is_some_and(|a| !a.completed || a.job.is_cancelled())
+            || (attempts.len() >= 8192 && !attempts.contains_key(key))
+        {
+            return ThumbResult::status(ThumbStatus::Unreadable);
+        }
+        attempts.insert(
+            key.clone(),
+            SvgAttempt {
+                job: job.clone(),
+                completed: false,
+            },
+        );
+    }
     let img = match decode(vfs, path, local.as_ref(), stat.size, fmt, job) {
         Ok(img) => img,
         Err(_) if job.is_cancelled() => return cancelled(),
@@ -390,6 +416,16 @@ pub fn generate_with_store(
     }
     if let Some(key) = &key {
         store(key, &rendered);
+    } else if let Some(key) = &svg_key {
+        // No disk-cache revision. Keep the job so a later service timeout still blocks retries.
+        if let Some(attempt) = cache
+            .svg_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(key)
+        {
+            attempt.completed = true;
+        }
     }
     ThumbResult::ready(rendered)
 }
@@ -408,6 +444,19 @@ pub struct CacheInfo {
     pub files: u64,
 }
 
+struct SvgAttempt {
+    job: JobHandle,
+    completed: bool,
+}
+impl std::fmt::Debug for SvgAttempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SvgAttempt")
+            .field("cancelled", &self.job.is_cancelled())
+            .field("completed", &self.completed)
+            .finish()
+    }
+}
+
 /// The disk cache: one file per preview, named by the hash of its key (so a name never
 /// contains a path component). Files 0600, folder 0700.
 #[derive(Debug)]
@@ -417,6 +466,7 @@ pub struct ThumbCache {
     started: Once,
     tmp: AtomicU64,
     writing: Mutex<()>,
+    svg_attempts: Mutex<HashMap<String, SvgAttempt>>,
 }
 
 impl ThumbCache {
@@ -427,6 +477,7 @@ impl ThumbCache {
             started: Once::new(),
             tmp: AtomicU64::new(0),
             writing: Mutex::new(()),
+            svg_attempts: Mutex::new(HashMap::new()),
         }
     }
     pub fn dir(&self) -> &Path {
@@ -519,6 +570,10 @@ impl ThumbCache {
 
     /// Stores a preview atomically; errors are ignored (the cache is an optimisation).
     pub fn put(&self, key: &str, rendered: &Rendered, limit_bytes: u64) {
+        self.svg_attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
         let Some(target) = self.file(key) else {
             return;
         };

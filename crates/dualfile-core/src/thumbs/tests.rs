@@ -1292,3 +1292,143 @@ fn tiff_multipage_uses_first_page_and_tile_buffers_are_bounded() {
         ThumbStatus::Unreadable
     );
 }
+
+#[test]
+fn svg_review_fixtures_are_rejected_before_rendering() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/thumbs/fixtures/svg");
+    for entry in fs::read_dir(fixtures).unwrap() {
+        let source = entry.unwrap().path();
+        let path = dir.path().join(source.file_name().unwrap());
+        fs::copy(&source, &path).unwrap();
+        let start = std::time::Instant::now();
+        let result = run(&path, &limits(256, false), &cache);
+        assert_eq!(
+            result.status,
+            if source.file_name().unwrap() == "ok.svg" {
+                ThumbStatus::Ok
+            } else {
+                ThumbStatus::Unreadable
+            },
+            "{}",
+            source.display()
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{}",
+            source.display()
+        );
+    }
+}
+
+#[test]
+fn svg_allowlist_budgets_and_vector_upscaling() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    for (i, attr) in [
+        "filter='blur(5000)'",
+        "mask='none'",
+        "clip-path='none'",
+        "marker-start='none'",
+        "style='fill:red'",
+        "class='a'",
+        "unknown='a'",
+        "xmlns:foreign='urn:foreign'",
+        "xml:lang='en'",
+        "stroke-dasharray='0 1'",
+        "stroke-dasharray='.00001'",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = dir.path().join(format!("attr{i}.svg"));
+        fs::write(&path, format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'><path d='M0 0L10 5' stroke='red' {attr}/></svg>")).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "{attr}"
+        );
+    }
+    let path = dir.path().join("small.svg");
+    fs::write(&path, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'><path d='M0 0L10 5' stroke='red' stroke-dasharray='1 2'/></svg>").unwrap();
+    let result = run(&path, &limits(256, false), &cache);
+    assert_eq!(result.status, ThumbStatus::Ok);
+    assert_eq!((result.width, result.height), (Some(320), Some(160)));
+}
+
+#[test]
+fn svg_unpublished_revision_is_not_rendered_again_but_changed_revision_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    let path = dir.path().join("late.svg");
+    let data = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'><rect width='10' height='5'/></svg>";
+    fs::write(&path, data).unwrap();
+    let job = JobHandle::silent();
+    let result = generate_with_store(
+        &LocalVfs,
+        &local(&path),
+        &path.to_string_lossy(),
+        &limits(256, false),
+        &cache,
+        &job,
+        &mut |_, _| {},
+    );
+    assert_eq!(result.status, ThumbStatus::Ok);
+    job.cancel(); // The service deadline discards the pending store.
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Unreadable
+    );
+    cache.clear();
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Unreadable
+    );
+    fs::write(&path, format!("{data} ")).unwrap();
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Ok
+    );
+}
+
+#[test]
+fn svg_without_timestamp_retries_success_but_remembers_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    let mut remote =
+        Remote::new(b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'/>".to_vec());
+    Arc::get_mut(&mut remote).unwrap().modified = None;
+    for _ in 0..2 {
+        assert_eq!(
+            remote_run(
+                &remote,
+                "no-time.svg",
+                &limits(256, true),
+                &cache,
+                &JobHandle::silent()
+            )
+            .status,
+            ThumbStatus::Ok
+        );
+    }
+    let job = JobHandle::silent();
+    assert_eq!(
+        remote_run(&remote, "no-time.svg", &limits(256, true), &cache, &job).status,
+        ThumbStatus::Ok
+    );
+    job.cancel();
+    assert_eq!(
+        remote_run(
+            &remote,
+            "no-time.svg",
+            &limits(256, true),
+            &cache,
+            &JobHandle::silent()
+        )
+        .status,
+        ThumbStatus::Unreadable
+    );
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 3);
+    assert_eq!(cache.info().files, 0);
+}

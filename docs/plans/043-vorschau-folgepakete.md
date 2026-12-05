@@ -277,3 +277,122 @@ Die neue Frist-/Abbruchprüfung ist daher noch nicht durch einen Tauri-Testlauf 
 Offen für die unabhängige Prüfung: vollständiger Workspace-Testlauf in einer
 Umgebung mit Unix-Sockets sowie Tauri-Build/-Tests mit GTK. Keine Freigabe,
 kein Commit, Push oder Veröffentlichung durch diesen Bericht.
+
+## Korrekturrunde Paket A3 (2026-12-05)
+
+Beratender Bericht für die unabhängige Prüfung, keine Abnahme.
+`PLAN-A3.md`, SHA256
+`6829f77c3d06d6388a410338c670dbb4b00564e3a79259b6c3b1e7c1fcb1ec6e`
+bestätigt; COMMON, A, A2 und der bestehende Bericht gelesen. Ausschließlich dieser
+Checkout wurde bearbeitet. Kein Commit, Push, Veröffentlichen oder Netzzugriff.
+Keine neuen Abhängigkeiten oder Lockfile-Änderungen. TIFF bleibt unverändert.
+
+### Umsetzung der fünf Befunde
+
+1. SVG-Attribute sind jetzt ausschließlich per Erlaubnisliste zulässig. Auch
+   namensraumqualifizierte Attribute und fremde Namensraumdeklarationen werden
+   abgewiesen. `filter`, `mask`, `clip-path`, alle Marker, `style`, `class` und
+   unbekannte Attribute erreichen den Renderer nicht. Zusätzlich gelten insgesamt
+   4096 Bytes für `d`/`points`, maximal acht Transformationsebenen und acht Funktionen
+   je Transformationsattribut. Die aufgelösten Transformationsmatrizen müssen endlich
+   und je Komponente höchstens 16384 sein. Dash-Listen: höchstens 256 Bytes/32 Zahlen,
+   strikt positive Segmente. Nach dem begrenzten usvg-Parsing, vor dem Rendern,
+   wird über alle gestrichelten Pfade die obere Längenschranke ihrer Kontrollpolygone
+   durch das kleinste Dash-Segment geteilt; Gesamtbudget 4096 Schritte. Das gilt
+   auch für geerbte Striche und in Pfade umgewandelte Formen.
+2. SVG-Worker haben einen eigenen atomaren Zähler, Grenze vier einschließlich
+   abgekoppelter Threads. Andere Fernziel-Worker behalten unabhängig ihre Grenze 16.
+   Cache merkt SVG-Versuche vor dem Rendern für die Sitzung. Erst die rechtzeitige
+   Veröffentlichung hebt den Eintrag auf; Fristüberschreitung, Abbruch, Fehler oder
+   verworfene Veröffentlichung lassen ihn bestehen. Auch Cache-Leeren hebt diese
+   Sperre nicht auf. Neue Revisionen (Änderungszeit/Größe) dürfen starten.
+   Gleichzeitige Versuche derselben Revision werden ebenfalls unterdrückt.
+3. Kleine SVGs werden auf längste Kante 320 hochskaliert; Pixmap höchstens 320×320.
+   Cache-Format 4 → 5 verhindert die Nutzung alter, kleiner oder inzwischen
+   unzulässiger SVG-Vorschauen.
+4. Lizenzinventar auf `main` zurückgeführt und nur um die 23 gegenüber dessen
+   Lockfiles neuen Pakete ergänzt (859 → 882). Alle übrigen Zeilen von `main`
+   unverändert. Die in A2 genannten `bitflags 1.3.2` und `siphasher 1.0.4` sind
+   gegenüber dem heutigen `main` bereits vorhanden. Bibliotheken/Lizenzen wie A2;
+   keine neue Bibliothek in A3.
+5. Wiki DE+EN, Umfang und englisches Changelog aktualisiert. Die Teilmenge ist
+   ausdrücklich dokumentiert: keine fremden Namensräume, kein `&`, `@`, `<style>`,
+   Inline-Stile, Verläufe, `<use>`, Filter oder Ressourcenverweise. Inkscape- und
+   Illustrator-Dateien erhalten deshalb häufig nur das Symbol („Nicht lesbar“).
+
+### Grenzen und konkretisierte Entscheidungen
+
+- Kein gewaltsamer Threadabbruch: resvg bietet ihn nicht. Zeitgrenze verwirft
+  Ergebnisse; maximal vier SVG-Threads dürfen bis zur Rückkehr weiterlaufen.
+- Ohne Änderungszeit ist keine zuverlässige Revision erkennbar. Fehlgeschlagene
+  SVGs werden deshalb konservativ nach Ort/Größe gesperrt. Erfolgreiche Vorschauen
+  ohne Zeitstempel bleiben ungespeichert und können erneut erzeugt werden; ein
+  späterer Fristablauf des zugehörigen Jobs sperrt auch diesen Versuch.
+- Die Sitzung merkt maximal 8192 Versuche. Danach werden neue SVG-Revisionen
+  abgewiesen, statt alte Fristüberschreiter zu vergessen und erneut zu starten.
+  Diese zusätzliche Speichergrenze sowie die strengeren Dash-/Transformations-
+  Grenzen sind im Wiki ausgewiesen. Keine Aufweichung des gefrorenen Auftrags.
+
+### Tests und geänderte Dateien
+
+- `crates/dualfile-core/src/thumbs/svg.rs`: Erlaubnisliste, Rechenbudgets, Skalierung.
+- `crates/dualfile-core/src/thumbs.rs`: revisionsbezogene Sitzungssperre, Cache-Version.
+- `crates/dualfile-core/src/thumbs/tests.rs`: zwölf Bomben aus dem bereitgestellten
+  Ordner jeweils `unreadable` unter einer Sekunde; normales Beispiel bleibt OK.
+  Zusätzlich verbotene Attribute/Namensräume, Dash-Nullsegmente/kleinste Segmente,
+  Hochskalierung, verworfene Veröffentlichung, Cache-Leeren, neue Revision und
+  fehlender Zeitstempel.
+- `crates/dualfile-core/src/thumbs/fixtures/svg/`: alle 13 bereitgestellten SVGs
+  unverändert übernommen (ein normales, zwölf Bomben), jedes unter 50 KB.
+- `src-tauri/src/thumbnails.rs`: eigener SVG-Zähler; bestehender Frist-/Abbruchtest
+  angepasst; neuer Test hält vier erfolgreiche Renderer künstlich zurück, prüft
+  Ablehnung des fünften, freien Fernzielzugriff und unterdrückten Wiederholungsversuch
+  nach Freigabe der alten Worker.
+- `THIRD-PARTY-LICENSES.md`, `CHANGELOG.md`, `docs/plans/043-thumbnails.md`,
+  `docs/wiki/thumbnails.md`, `docs/plans/043-vorschau-folgepakete.md`.
+
+### Prüfergebnisse und blockierte Aktionen
+
+Gezielter Zwischenlauf: `cargo test --offline -p dualfile-core thumbs:: --lib`,
+40 bestanden, 0 fehlgeschlagen (1,71 s), inklusive aller Bomben-Fixtures.
+Danach wurde der Test für SVGs ohne Zeitstempel ergänzt; Endnachweis unten.
+
+Tauri-Fallback aus COMMON: `cargo fmt --manifest-path src-tauri/Cargo.toml --check`
+erfolgreich. `pkg-config` fehlt; `docker info --format '{{.ServerVersion}}'` endet
+mit Exit 1: `permission denied while trying to connect to the docker API at
+unix:///var/run/docker.sock`. Keine Eskalation versucht (Genehmigungen nicht erlaubt).
+**Tauri-Build und Tauri-Service-Tests nicht ausgeführt; dem Auftraggeber überlassen.**
+Der neue Worker-Test ist daher noch nicht durch einen Tauri-Testlauf belegt.
+
+Die vereinbarte vollständige Prüfkette wurde unverändert gestartet:
+
+```sh
+npm run typecheck && npm test && npm run build && cargo fmt --check && cargo clippy --workspace --all-targets --offline -- -D warnings && cargo test --workspace --offline
+```
+
+#### Endergebnis der vollständigen Prüfkette
+
+- **Gesamtexit 101, nicht vollständig grün.** Vollständige Ausgabe:
+  `/tmp/dualfile-a3-proof.log`.
+- Typecheck: Exit 0.
+- Vitest: Exit 0; `97 passed | 1 skipped (98)` Dateien,
+  `1867 passed | 1 skipped (1868)` Tests, 115,63 s.
+- Build: Exit 0; 2237 Module. Bestehende Warnungen zum zugleich statischen/
+  dynamischen Tauri-window-Import und zu Chunks über 500 kB.
+- Workspace-Formatprüfung: Exit 0.
+- Workspace-Clippy, offline mit `-D warnings`: Exit 0.
+- Workspace-Tests, offline: Exit 101; Core **615 bestanden, 1 fehlgeschlagen**.
+  Alle neuen SVG-Tests bestanden. Vorhandener Test
+  `lister::tests::a_unix_socket_is_refused` scheitert in `lister.rs:542` beim
+  Anlegen eines Unix-Sockets: `PermissionDenied: Operation not permitted`.
+  Derselbe Umgebungsbefund wie A/A2. Test unverändert und nicht übersprungen;
+  nach dem Fehler wurden weitere Workspace-Testprogramme nicht ausgeführt.
+- Finaler gezielter Core-Lauf: **41 Miniaturtests bestanden**, 0 fehlgeschlagen,
+  2,30 s; Ausgabe `/tmp/dualfile-a3-focused-final.log`. Beinhaltet den nachträglich
+  ergänzten Test für fehlenden Zeitstempel.
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check` und `git diff --check`:
+  Exit 0. Alle 13 SVG-Fixtures bytegleich mit den bereitgestellten Originalen
+  geprüft; jedes unter 50 KB.
+
+Offen für den unabhängigen Prüfer: Tauri-Build/-Tests mit GTK und vollständiger
+Workspace-Testlauf mit erlaubten Unix-Sockets. Keine Freigabe durch diesen Bericht.
