@@ -646,3 +646,42 @@ test("device commands are main-only, registered and pass opaque keys", async () 
     await call(); expect(invokeMock).toHaveBeenLastCalledWith(command, args);
   }
 });
+
+
+describe("installation gate", () => {
+  const cases: [string, (api: ReturnType<typeof createTauriApi>) => Promise<unknown>, unknown][] = [
+    ["status", api => api.systemStatus(), "Installation in progress"],
+    ["start menu", api => api.startMenuSet(true), "Installation in progress"],
+    ["autostart", api => api.autostartSet("minimized"), "Installation in progress"],
+    ["folder integration", api => api.folderIntegrationSet(true), "Installation in progress"],
+    ["core calls", api => api.list("/home"), { kind: "updateBusy", message: "Update installation in progress" }],
+  ];
+  test.each(cases)("%s waits without reporting an error, then resumes", async (_name, run, busy) => {
+    vi.useFakeTimers();
+    const reportError = vi.fn(); // The caller's toast / frontend ERROR reporting path.
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      invokeMock.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy).mockResolvedValueOnce("done");
+      const pending = run(createTauriApi()).catch(reportError);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(reportError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(251);
+      expect(await pending).toBe("done");
+      expect(invokeMock).toHaveBeenCalledTimes(3);
+      expect(invokeMock.mock.calls[1]).toEqual(invokeMock.mock.calls[0]);
+      expect(invokeMock.mock.calls[2]).toEqual(invokeMock.mock.calls[0]);
+      expect(reportError).not.toHaveBeenCalled();
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  test("real integration errors still reach the caller", async () => {
+    invokeMock.mockRejectedValueOnce("Permission denied");
+    await expect(createTauriApi().startMenuSet(true)).rejects.toThrow("Permission denied");
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+});

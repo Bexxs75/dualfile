@@ -260,7 +260,7 @@ pub fn status() -> Status {
     let result = (|| -> io::Result<()> {
         let entry = Integration::new(desktop_entry::home()?)?;
         status.enabled = entry.saved()?.is_some();
-        entry.refresh(&desktop_entry::executable()?)?;
+        entry.refresh(&desktop_entry::integration_executable()?)?;
         Ok(())
     })();
     status.error = result.err().map(|e| e.to_string());
@@ -279,7 +279,11 @@ pub async fn folder_integration_set(enabled: bool) -> Result<(), String> {
         let _gate = crate::system::integration_gate()?;
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let entry = Integration::new(desktop_entry::home()?)?;
-        entry.set(enabled, &desktop_entry::executable()?, &Xdg(&entry))
+        entry.set(
+            enabled,
+            &desktop_entry::integration_executable()?,
+            &Xdg(&entry),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -304,6 +308,92 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn installed_appimage_keeps_all_launchers_when_another_copy_runs() {
+        use crate::autostart::{Autostart, Mode};
+        for case in [
+            "downloads",
+            "other-name",
+            "target",
+            "missing",
+            "symlink",
+            "other-symlink",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let target = home.path().join("Applications/Dualfile.AppImage");
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            if case != "missing" {
+                fs::write(&target, b"installed").unwrap();
+            }
+            let download = home.path().join("Downloads/Dualfile.AppImage");
+            fs::create_dir_all(download.parent().unwrap()).unwrap();
+            fs::write(&download, b"download").unwrap();
+            let running = match case {
+                "target" => target.clone(),
+                "other-name" => {
+                    let path = target.with_file_name("Dualfile-new.AppImage");
+                    fs::write(&path, b"other").unwrap();
+                    path
+                }
+                "symlink" | "other-symlink" => {
+                    let link = home.path().join("link.AppImage");
+                    std::os::unix::fs::symlink(
+                        if case == "symlink" {
+                            &target
+                        } else {
+                            &download
+                        },
+                        &link,
+                    )
+                    .unwrap();
+                    link
+                }
+                _ => download,
+            };
+            let protected = matches!(case, "downloads" | "other-name" | "other-symlink");
+            let initial = if protected {
+                target.clone()
+            } else {
+                home.path().join("old.AppImage")
+            };
+            let entry = Integration::new(home.path().into()).unwrap();
+            let mime = Fake(RefCell::new("org.kde.dolphin.desktop".into()));
+            entry.set(true, &initial, &mime).unwrap();
+            let autostart = Autostart::new(&home.path().join(".config"));
+            autostart.set(Mode::Minimized, &initial).unwrap();
+            let paths = [
+                entry.desktop.entry(),
+                entry.service(),
+                home.path().join(format!(".config/autostart/{ID}.desktop")),
+            ];
+            let before = paths.each_ref().map(|p| fs::read(p).unwrap());
+
+            let exe =
+                desktop_entry::integration_executable_from(home.path(), running.clone()).unwrap();
+            assert_eq!(exe, if protected { target } else { running }, "{case}");
+            entry.desktop.migrate(&exe).unwrap();
+            autostart.migrate(&exe).unwrap();
+            entry.desktop.refresh(&exe).unwrap();
+            autostart.refresh(&exe).unwrap();
+            entry.refresh(&exe).unwrap();
+            for (path, original) in paths.iter().zip(before) {
+                let after = fs::read(path).unwrap();
+                if protected {
+                    assert_eq!(after, original, "{case}: {}", path.display());
+                } else {
+                    assert_ne!(after, original, "{case}");
+                    assert!(
+                        String::from_utf8(after)
+                            .unwrap()
+                            .contains(&desktop_entry::quote_exec(&exe).unwrap()),
+                        "{case}"
+                    );
+                }
+            }
+            assert_eq!(autostart.mode().unwrap(), Mode::Minimized);
+        }
+    }
+
     #[test]
     fn opt_in_refresh_and_one_click_undo() {
         let home = tempfile::tempdir().unwrap();

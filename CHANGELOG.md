@@ -11,6 +11,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Fixed
 
+- Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
+- Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.
+
 - Opening folders from other programs: if Dualfile was already the default for folders when the setting is turned on, turning it off now clears that default instead of leaving Dualfile in place.
 - Checking the setting no longer rewrites the start-menu entry and the service file every time; they are only written when they changed.
 - When another program owns the `org.freedesktop.FileManager1` name, a failing bus query no longer reports it as taken.
