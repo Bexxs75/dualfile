@@ -546,7 +546,13 @@ fn old_settings_migrate_and_openssh_keeps_pins_without_secrets() {
     )
     .unwrap();
     let (loaded, outcome) = settings::load(&f.state.config_dir);
-    assert_eq!(outcome, LoadOutcome::Migrated { from: 3, to: 6 });
+    assert_eq!(
+        outcome,
+        LoadOutcome::Migrated {
+            from: 3,
+            to: settings::SETTINGS_VERSION
+        }
+    );
     assert_eq!(loaded.connections[0].transport, SshTransport::Builtin);
     p.id = id.clone();
     p.transport = SshTransport::Openssh;

@@ -587,7 +587,19 @@ mod plugin_impl;
 mod search_impl;
 mod similar_impl;
 mod space_impl;
+mod thumbs_impl;
 mod undo_impl;
+
+/// Where previews are cached: the app's cache folder when the configuration is in its normal
+/// place; a configuration folder given explicitly (tests, portable setups) keeps its cache
+/// beside it, so nothing outside it is written.
+fn thumb_cache_dir(config_dir: &Path) -> PathBuf {
+    if config_dir == settings::config_dir() {
+        dualfile_core::thumbs::default_cache_dir()
+    } else {
+        config_dir.join("cache").join("thumbnails")
+    }
+}
 
 pub struct AppState {
     pub(crate) discovery: Arc<crate::discovery::Discovery>,
@@ -602,6 +614,8 @@ pub struct AppState {
     dupes: crate::space::ScanStore<dualfile_core::dupes::DupeResult>,
     similar: crate::space::ScanStore<dualfile_core::similar::SimilarResult>,
     thumbnails: crate::similar_space::ThumbnailGate,
+    /// Thumbnail view: batches, decoder limit and the disk cache (see `state/thumbs_impl.rs`).
+    thumbs: crate::thumbnails::ThumbService,
     compares: Arc<CompareStore>,
     /// Results of the search over many files (see `state/search_impl.rs`).
     searches: Arc<SearchStore>,
@@ -662,6 +676,7 @@ impl AppState {
         let jobs = Arc::new(JobManager::new(2, shared.clone()));
         let _ = shared.manager.set(Arc::downgrade(&jobs));
         let router = Arc::new(VfsRouter::new());
+        let thumb_cache = thumb_cache_dir(&config_dir);
         let state = Self {
             discovery: Arc::default(),
             undo: Arc::default(),
@@ -675,6 +690,7 @@ impl AppState {
             dupes: Default::default(),
             similar: Default::default(),
             thumbnails: Default::default(),
+            thumbs: crate::thumbnails::ThumbService::new(thumb_cache),
             compares: Arc::default(),
             searches: Arc::default(),
             syncs: SyncStore::default(),

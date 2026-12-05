@@ -1495,3 +1495,97 @@ fn watching_an_archive_location_watches_the_folder_of_its_archive_file() {
     pack_zip(&f, "w.zip", &["x.txt"]);
     f.state.watch(&[arch(&f.p("w.zip"), "/")]).unwrap();
 }
+
+mod thumbnail_commands {
+    use super::*;
+    use dualfile_core::thumbs::ThumbStatus;
+
+    fn status(f: &Fixture, batch: u64, raw: &str, allow: bool) -> ThumbStatus {
+        f.state.thumbnail_get(batch, raw, allow).status
+    }
+
+    #[test]
+    fn local_pictures_are_served_and_the_cache_lies_beside_an_explicit_config_dir() {
+        let f = fixture();
+        crate::thumbnails::tests::image_bytes(&f.root.path().join("a.png"));
+        assert_eq!(status(&f, 1, &f.p("a.png"), false), ThumbStatus::Ok);
+        let info = f.state.thumbnail_cache_info();
+        assert_eq!(info.files, 1);
+        assert!(f.root.path().join("config/cache/thumbnails").is_dir());
+        f.state.thumbnail_cache_clear();
+        assert_eq!(f.state.thumbnail_cache_info().files, 0);
+    }
+
+    #[test]
+    fn bad_locations_answer_without_error_and_without_network() {
+        let f = fixture();
+        f.file("note.txt", "x");
+        assert_eq!(
+            status(&f, 1, &f.p("note.txt"), false),
+            ThumbStatus::Unsupported
+        );
+        assert_eq!(
+            status(&f, 1, &f.p("missing.png"), false),
+            ThumbStatus::Unreadable
+        );
+        for raw in ["", "relative/a.png", "../a.png", "/a/../b.png", "/a\0b.png"] {
+            assert_eq!(
+                status(&f, 1, raw, false),
+                ThumbStatus::Unreadable,
+                "{raw:?}"
+            );
+        }
+        // Remote locations: off without permission, whether or not the connection exists.
+        for raw in [
+            "sftp:c1!/a.png",
+            "webdav:c1!/a.png",
+            "smb:c1!/a.png",
+            "conn:p1!/a.png",
+        ] {
+            let expected = if raw.starts_with("conn:") {
+                // A profile path that does not resolve (not connected) is unreadable.
+                ThumbStatus::Unreadable
+            } else {
+                ThumbStatus::RemoteOff
+            };
+            assert_eq!(status(&f, 1, raw, false), expected, "{raw}");
+        }
+        // With permission a location without an open connection fails without a connect.
+        assert_eq!(
+            status(&f, 1, "sftp:c1!/a.png", true),
+            ThumbStatus::Unreadable
+        );
+    }
+
+    #[test]
+    fn the_size_limit_comes_from_the_settings_and_applies_per_batch() {
+        let f = fixture();
+        let big = f.root.path().join("big.jpg");
+        fs::File::create(&big).unwrap().set_len(65 << 20).unwrap();
+        // Default 256 MB: read (and found unreadable, it is no image).
+        assert_eq!(
+            status(&f, 1, &f.p("big.jpg"), false),
+            ThumbStatus::Unreadable
+        );
+        let s = settings::Settings {
+            thumb_max_file_mb: 64,
+            ..settings::Settings::default()
+        };
+        settings::save(&f.state.config_dir, &s, false).unwrap();
+        // The batch that already started keeps its limits; a new batch uses the new ones.
+        assert_eq!(
+            status(&f, 1, &f.p("big.jpg"), false),
+            ThumbStatus::Unreadable
+        );
+        assert_eq!(status(&f, 2, &f.p("big.jpg"), false), ThumbStatus::TooLarge);
+    }
+
+    #[test]
+    fn cancelling_a_batch_stops_its_files() {
+        let f = fixture();
+        crate::thumbnails::tests::image_bytes(&f.root.path().join("a.png"));
+        f.state.thumbnail_cancel_batch(9);
+        assert_eq!(status(&f, 9, &f.p("a.png"), false), ThumbStatus::Cancelled);
+        assert_eq!(status(&f, 10, &f.p("a.png"), false), ThumbStatus::Ok);
+    }
+}

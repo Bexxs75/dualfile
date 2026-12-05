@@ -916,6 +916,70 @@ pub async fn similar_thumbnail(
     .await
 }
 
+/// One thumbnail (main window only). Failures are part of the answer (`status`), not errors.
+#[tauri::command]
+pub async fn thumbnail_get(
+    window: tauri::Window,
+    state: Shared<'_>,
+    batch: u64,
+    location: String,
+    allow_remote: bool,
+) -> Result<dualfile_core::thumbs::ThumbResult, UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| {
+        Ok(s.thumbnail_get(batch, &location, allow_remote))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn thumbnail_cancel_batch(
+    window: tauri::Window,
+    state: Shared<'_>,
+    batch: u64,
+) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| {
+        s.thumbnail_cancel_batch(batch);
+        Ok(())
+    })
+    .await
+}
+
+/// Also available to the settings window, which shows the size of the cache.
+#[tauri::command]
+pub async fn thumbnail_cache_info(
+    window: tauri::Window,
+    state: Shared<'_>,
+) -> Result<dualfile_core::thumbs::CacheInfo, UiError> {
+    thumb_cache_window(window.label())?;
+    run(state, |s| Ok(s.thumbnail_cache_info())).await
+}
+
+#[tauri::command]
+pub async fn thumbnail_cache_clear(
+    window: tauri::Window,
+    state: Shared<'_>,
+) -> Result<(), UiError> {
+    thumb_cache_window(window.label())?;
+    run(state, |s| {
+        s.thumbnail_cache_clear();
+        Ok(())
+    })
+    .await
+}
+
+fn thumb_cache_window(label: &str) -> Result<(), UiError> {
+    if label == "main" || label == crate::settings_window::SETTINGS_LABEL {
+        Ok(())
+    } else {
+        Err(UiError::new(
+            "permission",
+            "Der Miniatur-Cache ist nur im Haupt- und Einstellungsfenster verfügbar",
+        ))
+    }
+}
+
 #[tauri::command]
 pub async fn local_drives(
     window: tauri::WebviewWindow,
