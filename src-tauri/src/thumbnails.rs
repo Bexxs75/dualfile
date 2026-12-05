@@ -249,6 +249,7 @@ impl ThumbService {
                 },
                 &self.cache,
                 &job,
+                None,
                 &mut |key, rendered| pending = Some((key.to_owned(), rendered.clone())),
             );
             #[cfg(test)]
@@ -280,6 +281,8 @@ impl ThumbService {
         let worker_count = WorkerCount(workers.clone());
         let request = JobHandle::silent();
         let worker_job = request.clone();
+        let svg_deadline = Arc::new(thumbs::SvgDeadline::default());
+        let worker_deadline = svg_deadline.clone();
         let cache = self.cache.clone();
         let path = path.clone();
         let location = location.to_owned();
@@ -307,6 +310,7 @@ impl ThumbService {
                     },
                     &cache,
                     &worker_job,
+                    Some(&worker_deadline),
                     &mut |key, rendered| {
                         pending = Some((key.to_owned(), rendered.clone()));
                     },
@@ -323,6 +327,9 @@ impl ThumbService {
         let deadline = Instant::now() + self.timeout;
         loop {
             if job.is_cancelled() || Instant::now() >= deadline {
+                if !job.is_cancelled() {
+                    svg_deadline.expire(&self.cache);
+                }
                 request.cancel();
                 return ThumbResult::status(if job.is_cancelled() {
                     ThumbStatus::Cancelled
@@ -333,6 +340,9 @@ impl ThumbService {
             match receive.recv_timeout(Duration::from_millis(10)) {
                 Ok((result, pending)) => {
                     if job.is_cancelled() || Instant::now() >= deadline {
+                        if !job.is_cancelled() {
+                            svg_deadline.expire(&self.cache);
+                        }
                         request.cancel();
                         return ThumbResult::status(if job.is_cancelled() {
                             ThumbStatus::Cancelled
@@ -696,6 +706,16 @@ pub(crate) mod tests {
                 std::thread::yield_now();
             }
             assert_eq!(s.cache_info().files, 0);
+            s.generated = None;
+            s.timeout = Duration::from_secs(30);
+            assert_eq!(
+                get(&s, 2, Arc::new(LocalVfs), &path, false).status,
+                if cancel {
+                    ThumbStatus::Ok
+                } else {
+                    ThumbStatus::Unreadable
+                }
+            );
         }
     }
 

@@ -18,7 +18,7 @@ use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageEncoder, ImageFormat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::VecDeque,
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
@@ -299,6 +299,7 @@ pub fn generate(
         limits,
         cache,
         job,
+        None,
         &mut |key, rendered| {
             cache.put(key, rendered, limits.cache_limit_bytes);
         },
@@ -315,6 +316,7 @@ pub fn generate_with_store(
     limits: &ThumbLimits,
     cache: &ThumbCache,
     job: &JobHandle,
+    deadline: Option<&SvgDeadline>,
     store: &mut dyn FnMut(&str, &Rendered),
 ) -> ThumbResult {
     let remote = path.scheme().is_remote() || limits.network_mount;
@@ -403,6 +405,20 @@ pub fn generate_with_store(
             stat.size,
         )
     };
+    if fmt.is_none() {
+        // Without a timestamp, conservatively identify the revision by location and size.
+        let svg_key = key.clone().unwrap_or_else(|| {
+            ThumbCache::key(location, Some(SystemTime::UNIX_EPOCH), stat.size).unwrap()
+        });
+        let blocked = if let Some(deadline) = deadline {
+            deadline.register(cache, &svg_key)
+        } else {
+            cache.svg_blocked(&svg_key, false)
+        };
+        if blocked {
+            return ThumbResult::status(ThumbStatus::Unreadable);
+        }
+    }
     let hit = key.as_deref().and_then(|key| cache.get(key));
     probe("looked_up");
     if let Some(hit) = hit {
@@ -417,31 +433,6 @@ pub fn generate_with_store(
     }
     if job.is_cancelled() {
         return cancelled();
-    }
-    // Keep an attempt until publication: detached/expired work must never render again.
-    // Without a timestamp, conservatively remember the location and size for this session.
-    let svg_key = fmt.is_none().then(|| {
-        key.clone().unwrap_or_else(|| {
-            ThumbCache::key(location, Some(SystemTime::UNIX_EPOCH), stat.size).unwrap()
-        })
-    });
-    if let Some(key) = &svg_key {
-        let mut attempts = cache.svg_attempts.lock().unwrap_or_else(|e| e.into_inner());
-        // Fail closed rather than evict a timed-out revision and start it again.
-        if attempts
-            .get(key)
-            .is_some_and(|a| !a.completed || a.job.is_cancelled())
-            || (attempts.len() >= 8192 && !attempts.contains_key(key))
-        {
-            return ThumbResult::status(ThumbStatus::Unreadable);
-        }
-        attempts.insert(
-            key.clone(),
-            SvgAttempt {
-                job: job.clone(),
-                completed: false,
-            },
-        );
     }
     let img = if video {
         match video::decode(local.as_ref().unwrap(), path.path(), job) {
@@ -481,16 +472,6 @@ pub fn generate_with_store(
     }
     if let Some(key) = &key {
         store(key, &rendered);
-    } else if let Some(key) = &svg_key {
-        // No disk-cache revision. Keep the job so a later service timeout still blocks retries.
-        if let Some(attempt) = cache
-            .svg_attempts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(key)
-        {
-            attempt.completed = true;
-        }
     }
     ThumbResult::ready(rendered)
 }
@@ -509,16 +490,25 @@ pub struct CacheInfo {
     pub files: u64,
 }
 
-struct SvgAttempt {
-    job: JobHandle,
-    completed: bool,
+/// Per-request deadline state, shared with the owner even after decoding finishes.
+/// Cancellation never expires this token. Only the owner's actual deadline does.
+#[derive(Debug, Default)]
+pub struct SvgDeadline {
+    state: Mutex<(Option<String>, bool)>,
 }
-impl std::fmt::Debug for SvgAttempt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SvgAttempt")
-            .field("cancelled", &self.job.is_cancelled())
-            .field("completed", &self.completed)
-            .finish()
+impl SvgDeadline {
+    pub fn expire(&self, cache: &ThumbCache) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.1 = true;
+        if let Some(key) = &state.0 {
+            cache.svg_blocked(key, true);
+        }
+    }
+
+    fn register(&self, cache: &ThumbCache, key: &str) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = Some(key.to_owned());
+        cache.svg_blocked(key, state.1)
     }
 }
 
@@ -531,7 +521,7 @@ pub struct ThumbCache {
     started: Once,
     tmp: AtomicU64,
     writing: Mutex<()>,
-    svg_attempts: Mutex<HashMap<String, SvgAttempt>>,
+    svg_timeouts: Mutex<VecDeque<String>>,
 }
 
 impl ThumbCache {
@@ -542,9 +532,25 @@ impl ThumbCache {
             started: Once::new(),
             tmp: AtomicU64::new(0),
             writing: Mutex::new(()),
-            svg_attempts: Mutex::new(HashMap::new()),
+            svg_timeouts: Mutex::new(VecDeque::new()),
         }
     }
+    fn svg_blocked(&self, key: &str, expired: bool) -> bool {
+        let mut timeouts = self.svg_timeouts.lock().unwrap_or_else(|e| e.into_inner());
+        // Cache keys start with the location hash. Retain only its current revision.
+        timeouts.retain(|old| old == key || old[..16] != key[..16]);
+        if timeouts.iter().any(|old| old == key) {
+            return true;
+        }
+        if expired {
+            if timeouts.len() == 8192 {
+                timeouts.pop_front();
+            }
+            timeouts.push_back(key.to_owned());
+        }
+        expired
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -635,10 +641,6 @@ impl ThumbCache {
 
     /// Stores a preview atomically; errors are ignored (the cache is an optimisation).
     pub fn put(&self, key: &str, rendered: &Rendered, limit_bytes: u64) {
-        self.svg_attempts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
         let Some(target) = self.file(key) else {
             return;
         };

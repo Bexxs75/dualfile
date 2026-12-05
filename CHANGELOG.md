@@ -18,7 +18,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Fixed
 
-- Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember failed revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
+- SVG thumbnails can be retried after cancellation or normal errors; only deadline expiry blocks a revision. Stale blocks are removed and the oldest block is evicted at capacity. Limit opacity layers and reject non-finite preview scales.
+
+- Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember timed-out revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
 
 - RAW previews now handle the Canon CR3 preview UUID layout correctly, preserve valid previews alongside malformed optional metadata, and select the smallest embedded JPEG with a shorter side of at least 320 pixels (otherwise the largest).
 
