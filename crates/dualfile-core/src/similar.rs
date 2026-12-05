@@ -99,7 +99,7 @@ impl Reporter<'_> {
         }
     }
 }
-fn format(path: &Path) -> Option<ImageFormat> {
+pub(crate) fn format(path: &Path) -> Option<ImageFormat> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
         "png" => Some(ImageFormat::Png),
@@ -227,14 +227,14 @@ fn unchanged(a: &Meta, b: &Meta) -> bool {
 /// Limits reads to the observed file length even if a writer grows it concurrently.
 /// Checkpoints on every physical read/seek make decoding cooperatively cancellable.
 /// Cancellation is not Interrupted: read_exact would retry that error forever.
-struct CheckedReader<'a> {
-    file: &'a std::fs::File,
+struct CheckedReader<'a, R> {
+    file: R,
     job: &'a JobHandle,
     bytes: &'a AtomicU64,
     position: u64,
     length: u64,
 }
-impl Read for CheckedReader<'_> {
+impl<R: Read> Read for CheckedReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.job.checkpoint() {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -246,7 +246,7 @@ impl Read for CheckedReader<'_> {
         Ok(n)
     }
 }
-impl Seek for CheckedReader<'_> {
+impl<R: Seek> Seek for CheckedReader<'_, R> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         if self.job.checkpoint() {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -261,30 +261,26 @@ fn guarded<T>(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
         .unwrap_or(Err(ScanIssue::Io(io::ErrorKind::InvalidData)))
 }
-fn decode_file(
-    candidate: &Candidate,
+/// Decodes one image from a seekable stream of `length` bytes: bounded reads, cooperative
+/// cancellation, strict dimension and allocation limits, EXIF orientation applied. Shared by
+/// the similar-image scan and the thumbnail view.
+pub(crate) fn decode_stream<R: Read + Seek>(
+    stream: R,
+    length: u64,
+    format: ImageFormat,
     job: &JobHandle,
     bytes: &AtomicU64,
 ) -> std::result::Result<DynamicImage, ScanIssue> {
     guarded(|| {
-        let io = |e: io::Error| ScanIssue::Io(e.kind());
         let invalid = |_| ScanIssue::Io(io::ErrorKind::InvalidData);
-        let file = scan_fs::open_file(&candidate.entry.path).map_err(io)?;
-        let before = Meta::from_std(file.metadata().map_err(io)?);
-        if !unchanged(&candidate.meta, &before) {
-            return Err(ScanIssue::Changed);
-        }
         let input = CheckedReader {
-            file: &file,
+            file: stream,
             job,
             bytes,
             position: 0,
-            length: before.len,
+            length,
         };
-        let mut reader = ImageReader::with_format(
-            BufReader::new(input),
-            format(&candidate.entry.path).ok_or(ScanIssue::Io(io::ErrorKind::InvalidData))?,
-        );
+        let mut reader = ImageReader::with_format(BufReader::new(input), format);
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(MAX_DIMENSION);
         limits.max_image_height = Some(MAX_DIMENSION);
@@ -301,6 +297,24 @@ fn decode_file(
             return Err(ScanIssue::Io(io::ErrorKind::Interrupted));
         }
         img.apply_orientation(orientation);
+        Ok(img)
+    })
+}
+fn decode_file(
+    candidate: &Candidate,
+    job: &JobHandle,
+    bytes: &AtomicU64,
+) -> std::result::Result<DynamicImage, ScanIssue> {
+    guarded(|| {
+        let io = |e: io::Error| ScanIssue::Io(e.kind());
+        let file = scan_fs::open_file(&candidate.entry.path).map_err(io)?;
+        let before = Meta::from_std(file.metadata().map_err(io)?);
+        if !unchanged(&candidate.meta, &before) {
+            return Err(ScanIssue::Changed);
+        }
+        let format =
+            format(&candidate.entry.path).ok_or(ScanIssue::Io(io::ErrorKind::InvalidData))?;
+        let img = decode_stream(&file, before.len, format, job, bytes)?;
         let after = Meta::from_std(file.metadata().map_err(io)?);
         let at_path = scan_fs::metadata(&candidate.entry.path).map_err(io)?;
         if !unchanged(&before, &after) || !unchanged(&before, &at_path) {

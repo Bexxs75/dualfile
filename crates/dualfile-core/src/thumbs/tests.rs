@@ -1,0 +1,646 @@
+use super::*;
+use crate::{
+    error::{Error, Result},
+    similar::MAX_DIMENSION,
+    vfs::{parse_ipc_path, Caps, Entry, EntryKind, LocalVfs, ReplaceMode, WriteFinish, WriteMode},
+};
+use image::{ImageBuffer, Rgb, Rgba};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+const MB: u64 = 1 << 20;
+
+fn limits(max_mb: u64, allow_remote: bool) -> ThumbLimits {
+    ThumbLimits {
+        max_file_bytes: max_mb * MB,
+        allow_remote,
+        cache_limit_bytes: 64 * MB,
+    }
+}
+fn jpeg(path: &Path, w: u32, h: u32) {
+    ImageBuffer::from_fn(w, h, |x, y| Rgb([(x % 256) as u8, (y % 256) as u8, 90u8]))
+        .save(path)
+        .unwrap();
+}
+fn png_alpha(path: &Path, w: u32, h: u32) {
+    ImageBuffer::from_fn(w, h, |x, _| Rgba([200u8, 10, 10, (x % 256) as u8]))
+        .save(path)
+        .unwrap();
+}
+fn local(path: &Path) -> VPath {
+    VPath::local(path).unwrap()
+}
+fn run(path: &Path, limits: &ThumbLimits, cache: &ThumbCache) -> ThumbResult {
+    generate(
+        &LocalVfs,
+        &local(path),
+        &path.to_string_lossy(),
+        limits,
+        cache,
+        &JobHandle::silent(),
+    )
+}
+fn cache_in(dir: &Path) -> ThumbCache {
+    ThumbCache::new(dir.join("cache/thumbnails"))
+}
+fn status(r: &ThumbResult) -> ThumbStatus {
+    r.status
+}
+
+/// A server location held in memory that counts every access.
+struct Remote {
+    data: Vec<u8>,
+    claimed_size: u64,
+    stats: AtomicUsize,
+    opens: AtomicUsize,
+    cancel_on_open: Option<JobHandle>,
+}
+impl Remote {
+    fn new(data: Vec<u8>) -> Arc<Self> {
+        let claimed_size = data.len() as u64;
+        Arc::new(Self {
+            data,
+            claimed_size,
+            stats: AtomicUsize::new(0),
+            opens: AtomicUsize::new(0),
+            cancel_on_open: None,
+        })
+    }
+}
+impl Vfs for Arc<Remote> {
+    fn list(&self, _: &VPath) -> Result<Vec<Entry>> {
+        Err(Error::Unsupported("list"))
+    }
+    fn stat(&self, p: &VPath) -> Result<Entry> {
+        self.stats.fetch_add(1, Ordering::SeqCst);
+        Ok(Entry {
+            name: p.path().file_name().unwrap().to_string_lossy().into_owned(),
+            kind: EntryKind::File,
+            size: self.claimed_size,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1000)),
+            mode: None,
+            uid: None,
+            gid: None,
+            hidden: false,
+            link_target: None,
+            broken_link: false,
+            error: None,
+        })
+    }
+    fn open_read(&self, _: &VPath) -> Result<Box<dyn Read + Send>> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        if let Some(job) = &self.cancel_on_open {
+            job.cancel();
+        }
+        Ok(Box::new(Cursor::new(self.data.clone())))
+    }
+    fn create_write(&self, _: &VPath, _: WriteMode) -> Result<Box<dyn WriteFinish>> {
+        Err(Error::Unsupported("write"))
+    }
+    fn mkdir(&self, _: &VPath) -> Result<()> {
+        Err(Error::Unsupported("mkdir"))
+    }
+    fn rename(&self, _: &VPath, _: &VPath, _: ReplaceMode) -> Result<()> {
+        Err(Error::Unsupported("rename"))
+    }
+    fn read_link(&self, _: &VPath) -> Result<String> {
+        Err(Error::Unsupported("link"))
+    }
+    fn create_symlink(&self, _: &str, _: &VPath) -> Result<()> {
+        Err(Error::Unsupported("symlink"))
+    }
+    fn trash(&self, _: &VPath) -> Result<()> {
+        Err(Error::Unsupported("trash"))
+    }
+    fn remove_permanent(&self, _: &VPath) -> Result<()> {
+        Err(Error::Unsupported("remove"))
+    }
+    fn capabilities(&self) -> Caps {
+        Caps {
+            can_trash: false,
+            can_rename_in_place: false,
+        }
+    }
+}
+fn sftp(name: &str) -> VPath {
+    parse_ipc_path(&format!("sftp:c1!/pics/{name}")).unwrap()
+}
+fn small_jpeg_bytes() -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.jpg");
+    jpeg(&path, 400, 300);
+    fs::read(path).unwrap()
+}
+fn remote_run(
+    remote: &Arc<Remote>,
+    name: &str,
+    limits: &ThumbLimits,
+    cache: &ThumbCache,
+    job: &JobHandle,
+) -> ThumbResult {
+    generate(
+        remote,
+        &sftp(name),
+        &format!("sftp:c1!/pics/{name}"),
+        limits,
+        cache,
+        job,
+    )
+}
+
+#[test]
+fn key_changes_with_place_path_mtime_size_and_is_stable() {
+    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let base = ThumbCache::key("/a/b.jpg", Some(t), 100);
+    assert_eq!(base, ThumbCache::key("/a/b.jpg", Some(t), 100));
+    assert_eq!(base.len(), 64);
+    assert_ne!(base, ThumbCache::key("/a/c.jpg", Some(t), 100));
+    assert_ne!(base, ThumbCache::key("sftp:c1!/a/b.jpg", Some(t), 100));
+    assert_ne!(base, ThumbCache::key("/a/b.jpg", Some(t), 101));
+    assert_ne!(
+        base,
+        ThumbCache::key("/a/b.jpg", Some(t + Duration::from_nanos(1)), 100)
+    );
+    assert_ne!(base, ThumbCache::key("/a/b.jpg", None, 100));
+}
+
+#[test]
+fn local_jpeg_gets_a_320_jpeg_and_the_second_call_comes_from_the_cache() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("big.jpg");
+    jpeg(&src, 1000, 500);
+    let cache = cache_in(d.path());
+    let first = run(&src, &limits(256, false), &cache);
+    assert_eq!(status(&first), ThumbStatus::Ok);
+    assert_eq!(first.mime, Some("image/jpeg"));
+    assert_eq!((first.width, first.height), (Some(320), Some(160)));
+    let bytes = first.bytes.clone().unwrap();
+    assert_eq!(&bytes[..2], [0xff, 0xd8]);
+    assert_eq!(cache.info().files, 1);
+    let second = run(&src, &limits(256, false), &cache);
+    assert_eq!(second, first);
+    assert_eq!(cache.info().files, 1);
+}
+
+#[test]
+fn a_changed_file_gets_a_new_preview_and_small_images_are_not_enlarged() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("p.jpg");
+    jpeg(&src, 100, 50);
+    let cache = cache_in(d.path());
+    let a = run(&src, &limits(256, false), &cache);
+    assert_eq!((a.width, a.height), (Some(100), Some(50)));
+    jpeg(&src, 200, 100);
+    let b = run(&src, &limits(256, false), &cache);
+    assert_eq!((b.width, b.height), (Some(200), Some(100)));
+    assert_eq!(cache.info().files, 2);
+}
+
+#[test]
+fn alpha_png_stays_png_and_opaque_png_becomes_jpeg() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let alpha = d.path().join("a.png");
+    png_alpha(&alpha, 640, 480);
+    let r = run(&alpha, &limits(256, false), &cache);
+    assert_eq!(r.mime, Some("image/png"));
+    assert_eq!(&r.bytes.unwrap()[1..4], b"PNG");
+    let opaque = d.path().join("o.png");
+    ImageBuffer::from_fn(64, 64, |_, _| Rgb([1u8, 2, 3]))
+        .save(&opaque)
+        .unwrap();
+    assert_eq!(
+        run(&opaque, &limits(256, false), &cache).mime,
+        Some("image/jpeg")
+    );
+}
+
+#[test]
+fn too_large_is_answered_without_reading_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    // 2 MB of garbage with a 1 MB limit: too_large, not unreadable (nothing was decoded).
+    let big = d.path().join("big.jpg");
+    fs::write(&big, vec![7u8; (2 * MB) as usize]).unwrap();
+    let tight = ThumbLimits {
+        max_file_bytes: MB,
+        ..limits(256, false)
+    };
+    assert_eq!(status(&run(&big, &tight, &cache)), ThumbStatus::TooLarge);
+    assert_eq!(cache.info().files, 0);
+    // A server file above the limit is not even opened.
+    let mut remote = Remote::new(small_jpeg_bytes());
+    Arc::get_mut(&mut remote).unwrap().claimed_size = 2 * MB;
+    let tight_remote = ThumbLimits {
+        allow_remote: true,
+        ..tight
+    };
+    let r = remote_run(
+        &remote,
+        "x.jpg",
+        &tight_remote,
+        &cache,
+        &JobHandle::silent(),
+    );
+    assert_eq!(status(&r), ThumbStatus::TooLarge);
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn broken_and_unknown_files_are_unreadable_or_unsupported() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let broken = d.path().join("broken.jpg");
+    fs::write(&broken, b"this is not a jpeg").unwrap();
+    assert_eq!(
+        status(&run(&broken, &limits(256, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+    let truncated = d.path().join("cut.png");
+    fs::write(&truncated, [0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0]).unwrap();
+    assert_eq!(
+        status(&run(&truncated, &limits(256, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+    for name in [
+        "note.txt",
+        "scan.tiff",
+        "pic.svg",
+        "raw.cr3",
+        "clip.mp4",
+        "noext",
+    ] {
+        let p = d.path().join(name);
+        fs::write(&p, b"x").unwrap();
+        assert_eq!(
+            status(&run(&p, &limits(256, false), &cache)),
+            ThumbStatus::Unsupported,
+            "{name}"
+        );
+    }
+    let missing = d.path().join("gone.jpg");
+    assert_eq!(
+        status(&run(&missing, &limits(256, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+    let folder = d.path().join("dir.jpg");
+    fs::create_dir(&folder).unwrap();
+    assert_eq!(
+        status(&run(&folder, &limits(256, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+    assert_eq!(cache.info().files, 0);
+}
+
+fn chunk(output: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+    output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    output.extend_from_slice(name);
+    output.extend_from_slice(data);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(name);
+    crc.update(data);
+    output.extend_from_slice(&crc.finalize().to_be_bytes());
+}
+
+#[test]
+fn a_decompression_bomb_is_unreadable() {
+    let d = tempfile::tempdir().unwrap();
+    let mut bomb = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&(MAX_DIMENSION + 1).to_be_bytes());
+    header.extend_from_slice(&1u32.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut bomb, b"IHDR", &header);
+    chunk(&mut bomb, b"IDAT", &[]);
+    chunk(&mut bomb, b"IEND", &[]);
+    let path = d.path().join("bomb.png");
+    fs::write(&path, bomb).unwrap();
+    let cache = cache_in(d.path());
+    assert_eq!(
+        status(&run(&path, &limits(256, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+    // Many pixels within the per-axis limit but above the allocation budget.
+    let mut wide = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&16_000u32.to_be_bytes());
+    header.extend_from_slice(&16_000u32.to_be_bytes());
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut wide, b"IHDR", &header);
+    chunk(&mut wide, b"IDAT", &[]);
+    chunk(&mut wide, b"IEND", &[]);
+    let path = d.path().join("wide.png");
+    fs::write(&path, wide).unwrap();
+    assert_eq!(
+        status(&run(&path, &limits(256, false), &cache)),
+        ThumbStatus::Unreadable
+    );
+}
+
+#[test]
+fn remote_without_permission_answers_remote_off_without_any_access() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let remote = Remote::new(small_jpeg_bytes());
+    for name in ["a.jpg", "notes.txt"] {
+        let r = remote_run(
+            &remote,
+            name,
+            &limits(256, false),
+            &cache,
+            &JobHandle::silent(),
+        );
+        assert_eq!(status(&r), ThumbStatus::RemoteOff, "{name}");
+    }
+    assert_eq!(remote.stats.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 0);
+    assert!(!cache.dir().exists());
+}
+
+#[test]
+fn remote_with_permission_loads_small_files_only() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let remote = Remote::new(small_jpeg_bytes());
+    let ok = remote_run(
+        &remote,
+        "a.jpg",
+        &limits(256, true),
+        &cache,
+        &JobHandle::silent(),
+    );
+    assert_eq!(status(&ok), ThumbStatus::Ok);
+    assert_eq!((ok.width, ok.height), (Some(320), Some(240)));
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 1);
+    // Second time from the cache: still one download.
+    remote_run(
+        &remote,
+        "a.jpg",
+        &limits(256, true),
+        &cache,
+        &JobHandle::silent(),
+    );
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 1);
+    // The 5 MB limit applies even when the setting allows more.
+    let mut big = Remote::new(small_jpeg_bytes());
+    Arc::get_mut(&mut big).unwrap().claimed_size = REMOTE_MAX_BYTES + 1;
+    let r = remote_run(
+        &big,
+        "b.jpg",
+        &limits(1024, true),
+        &cache,
+        &JobHandle::silent(),
+    );
+    assert_eq!(status(&r), ThumbStatus::TooLarge);
+    assert_eq!(big.opens.load(Ordering::SeqCst), 0);
+    // Exactly 5 MB is allowed (it is then smaller than the data we claim: refused as changed).
+    let mut edge = Remote::new(small_jpeg_bytes());
+    Arc::get_mut(&mut edge).unwrap().claimed_size = REMOTE_MAX_BYTES;
+    let r = remote_run(
+        &edge,
+        "c.jpg",
+        &limits(1024, true),
+        &cache,
+        &JobHandle::silent(),
+    );
+    assert_eq!(status(&r), ThumbStatus::Unreadable);
+    assert_eq!(edge.opens.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cancellation_before_and_during_the_read() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let src = d.path().join("a.jpg");
+    jpeg(&src, 300, 200);
+    let job = JobHandle::silent();
+    job.cancel();
+    let r = generate(
+        &LocalVfs,
+        &local(&src),
+        "x",
+        &limits(256, false),
+        &cache,
+        &job,
+    );
+    assert_eq!(status(&r), ThumbStatus::Cancelled);
+    let job = JobHandle::silent();
+    let mut remote = Remote::new(small_jpeg_bytes());
+    Arc::get_mut(&mut remote).unwrap().cancel_on_open = Some(job.clone());
+    let r = remote_run(&remote, "a.jpg", &limits(256, true), &cache, &job);
+    assert_eq!(status(&r), ThumbStatus::Cancelled);
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn a_link_to_an_image_is_followed() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("real.jpg");
+    jpeg(&src, 64, 64);
+    let link = d.path().join("link.jpg");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&src, &link).unwrap();
+    #[cfg(unix)]
+    assert_eq!(
+        status(&run(&link, &limits(256, false), &cache_in(d.path()))),
+        ThumbStatus::Ok
+    );
+}
+
+fn put(cache: &ThumbCache, name: &str, size: usize, age_secs: u64) -> String {
+    let key = ThumbCache::key(name, None, size as u64);
+    cache.put(
+        &key,
+        &Rendered {
+            mime: "image/jpeg",
+            bytes: vec![1u8; size],
+            width: 10,
+            height: 10,
+        },
+        u64::MAX,
+    );
+    let file = fs::File::options()
+        .write(true)
+        .open(cache.dir().join(format!("{key}.t")))
+        .unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
+        .unwrap();
+    key
+}
+
+#[test]
+fn pruning_removes_the_least_recently_used_first_and_a_hit_counts_as_use() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let oldest = put(&cache, "a", 1000, 400);
+    let older = put(&cache, "b", 1000, 300);
+    let newer = put(&cache, "c", 1000, 200);
+    let newest = put(&cache, "d", 1000, 100);
+    // Using the oldest one makes it the newest.
+    assert!(cache.get(&oldest).is_some());
+    let total = cache.info().bytes;
+    assert_eq!(cache.info().files, 4);
+    cache.prune(total - 1);
+    assert!(
+        cache.get(&older).is_none(),
+        "least recently used goes first"
+    );
+    assert!(cache.get(&oldest).is_some());
+    cache.prune(2 * (HEADER as u64 + 1000));
+    assert_eq!(cache.info().files, 2);
+    assert!(cache.get(&newest).is_some());
+    assert!(cache.get(&oldest).is_some());
+    assert!(cache.get(&newer).is_none());
+    cache.prune(0);
+    assert_eq!(cache.info(), CacheInfo::default());
+}
+
+#[test]
+fn writing_prunes_after_every_hundred_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let rendered = Rendered {
+        mime: "image/jpeg",
+        bytes: vec![0u8; 100],
+        width: 4,
+        height: 4,
+    };
+    let one = (HEADER + 100) as u64;
+    for n in 0..PRUNE_EVERY_WRITES {
+        cache.put(
+            &ThumbCache::key(&format!("f{n}"), None, 1),
+            &rendered,
+            10 * one,
+        );
+    }
+    assert_eq!(cache.info().files, 10);
+}
+
+#[test]
+fn the_first_job_prunes_once() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    for n in 0..5 {
+        put(&cache, &format!("f{n}"), 500, 10 + n);
+    }
+    cache.begin(0);
+    assert_eq!(cache.info().files, 0);
+    put(&cache, "again", 500, 1);
+    cache.begin(0);
+    assert_eq!(cache.info().files, 1, "only the first begin cleans up");
+}
+
+#[test]
+fn damaged_cache_files_are_misses_and_removed_and_clear_empties_the_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let key = put(&cache, "a", 100, 1);
+    let file = cache.dir().join(format!("{key}.t"));
+    fs::write(&file, b"junk").unwrap();
+    assert!(cache.get(&key).is_none());
+    assert!(!file.exists());
+    put(&cache, "b", 100, 1);
+    put(&cache, "c", 100, 1);
+    fs::write(cache.dir().join(".tmp-1-1"), b"left over").unwrap();
+    assert_eq!(cache.info().files, 2);
+    cache.clear();
+    assert_eq!(cache.info(), CacheInfo::default());
+    assert_eq!(fs::read_dir(cache.dir()).unwrap().count(), 0);
+}
+
+#[test]
+fn stale_temporary_files_are_pruned_but_fresh_ones_are_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    put(&cache, "a", 100, 1);
+    let stale = cache.dir().join(".tmp-9-1");
+    let fresh = cache.dir().join(".tmp-9-2");
+    fs::write(&stale, b"x").unwrap();
+    fs::write(&fresh, b"x").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(SystemTime::now() - 2 * STALE_TMP)
+        .unwrap();
+    cache.prune(u64::MAX);
+    assert!(!stale.exists());
+    assert!(fresh.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_files_and_folder_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let key = put(&cache, "a", 100, 1);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(cache.dir()), 0o700);
+    assert_eq!(mode(&cache.dir().join(format!("{key}.t"))), 0o600);
+}
+
+#[test]
+fn keys_cannot_address_other_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = d.path().join("secret.t");
+    fs::write(&outside, b"data").unwrap();
+    let cache = cache_in(d.path());
+    for key in [
+        "../../secret",
+        "../secret",
+        "/etc/passwd",
+        "",
+        "ZZ",
+        &"a".repeat(63),
+        &"../".repeat(30),
+        &format!("{}/x", "a".repeat(62)),
+    ] {
+        assert!(cache.file(key).is_none(), "{key}");
+        assert!(cache.get(key).is_none());
+        cache.put(
+            key,
+            &Rendered {
+                mime: "image/jpeg",
+                bytes: vec![1],
+                width: 1,
+                height: 1,
+            },
+            u64::MAX,
+        );
+    }
+    assert!(outside.exists());
+    assert!(!cache.dir().exists());
+    assert!(cache
+        .file(&"a".repeat(64))
+        .unwrap()
+        .starts_with(cache.dir()));
+}
+
+#[test]
+fn results_serialize_the_way_the_ui_expects() {
+    let none = serde_json::to_value(ThumbResult::status(ThumbStatus::TooLarge)).unwrap();
+    assert_eq!(none, serde_json::json!({"status": "too_large"}));
+    let ok = serde_json::to_value(ThumbResult {
+        status: ThumbStatus::Ok,
+        mime: Some("image/png"),
+        bytes: Some(vec![1, 2]),
+        width: Some(3),
+        height: Some(4),
+    })
+    .unwrap();
+    assert_eq!(
+        ok,
+        serde_json::json!({"status":"ok","mime":"image/png","bytes":[1,2],"width":3,"height":4})
+    );
+    for (s, text) in [
+        (ThumbStatus::Unsupported, "unsupported"),
+        (ThumbStatus::Unreadable, "unreadable"),
+        (ThumbStatus::RemoteOff, "remote_off"),
+        (ThumbStatus::Cancelled, "cancelled"),
+    ] {
+        assert_eq!(serde_json::to_value(s).unwrap(), text);
+    }
+}

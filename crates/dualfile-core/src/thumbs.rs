@@ -1,0 +1,480 @@
+//! Thumbnail view: one bounded preview per image file plus a persistent disk cache.
+//!
+//! The decoder is shared with the similar-image scan (`similar::decode_stream`: bounded reads,
+//! cooperative cancellation, strict dimension and allocation limits). Preview edge, format
+//! and cache layout are fixed here; the UI scales the one cached size. No shell, no external
+//! program: only the `image` crate reads the bytes.
+use crate::{
+    ops::JobHandle,
+    similar::{decode_stream, format},
+    usage::ScanIssue,
+    vfs::{VPath, Vfs},
+};
+use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageEncoder, ImageFormat};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, Cursor, Read},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    time::{Duration, SystemTime},
+};
+
+/// Longest edge of the cached preview in pixels (independent of the tile size shown).
+pub const EDGE: u32 = 320;
+/// JPEG quality of previews without an alpha channel.
+pub const JPEG_QUALITY: u8 = 80;
+/// Bumped whenever edge, encoding or the file layout change; part of every cache key.
+pub const CACHE_FORMAT: u32 = 1;
+/// Largest file read from a remote location.
+pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
+/// Most remote files of one batch that are loaded; the rest answer `remote_off`.
+pub const REMOTE_BATCH_MAX: usize = 200;
+/// Files that are not local (archive entries, remote) are held in memory while decoding.
+pub const IN_MEMORY_MAX: u64 = 64 << 20;
+/// Writes between two clean-ups of the cache.
+pub const PRUNE_EVERY_WRITES: u32 = 100;
+
+const MAGIC: [u8; 3] = *b"DFT";
+const HEADER: usize = 3 + 1 + 1 + 4 + 4;
+const EXTENSION: &str = "t";
+/// Leftover temporary files older than this are removed by the clean-up.
+const STALE_TMP: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbStatus {
+    Ok,
+    Unsupported,
+    TooLarge,
+    Unreadable,
+    RemoteOff,
+    Cancelled,
+}
+
+/// What the UI receives: `bytes` is the encoded image (a number array in JSON).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ThumbResult {
+    pub status: ThumbStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+impl ThumbResult {
+    pub fn status(status: ThumbStatus) -> Self {
+        Self {
+            status,
+            mime: None,
+            bytes: None,
+            width: None,
+            height: None,
+        }
+    }
+    fn ready(r: Rendered) -> Self {
+        Self {
+            status: ThumbStatus::Ok,
+            mime: Some(r.mime),
+            width: Some(r.width),
+            height: Some(r.height),
+            bytes: Some(r.bytes),
+        }
+    }
+}
+
+/// An encoded preview.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Rendered {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ThumbLimits {
+    /// Largest source file read (`thumbMaxFileMb`).
+    pub max_file_bytes: u64,
+    /// The caller allows reading remote locations (`allowRemote`, within the remote limits).
+    pub allow_remote: bool,
+    /// Upper limit of the cache in bytes (`thumbCacheLimitMb`).
+    pub cache_limit_bytes: u64,
+}
+
+/// Scales to the cache edge and encodes: PNG when the image has an alpha channel, else JPEG.
+pub fn encode(img: &DynamicImage) -> Option<Rendered> {
+    let edge = EDGE.min(img.width().max(img.height()));
+    let small = img.thumbnail(edge, edge);
+    let (width, height) = (small.width(), small.height());
+    let mut out = Vec::new();
+    let mime = if small.color().has_alpha() {
+        let rgba = small.to_rgba8();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .ok()?;
+        "image/png"
+    } else {
+        let rgb = small.to_rgb8();
+        JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
+            .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .ok()?;
+        "image/jpeg"
+    };
+    Some(Rendered {
+        mime,
+        bytes: out,
+        width,
+        height,
+    })
+}
+
+/// Reads of a non-local file stop as soon as the job is cancelled.
+struct Cancellable<'a, R> {
+    inner: R,
+    job: &'a JobHandle,
+}
+impl<R: Read> Read for Cancellable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.job.checkpoint() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.inner.read(buf)
+    }
+}
+
+enum Fail {
+    TooLarge,
+    Unreadable,
+}
+
+fn decode(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    size: u64,
+    fmt: ImageFormat,
+    job: &JobHandle,
+) -> Result<DynamicImage, Fail> {
+    let bytes = AtomicU64::new(0);
+    let issue = |_: ScanIssue| Fail::Unreadable;
+    if path.scheme() == crate::vfs::Scheme::Local {
+        let file = fs::File::open(path.path()).map_err(|_| Fail::Unreadable)?;
+        return decode_stream(&file, size, fmt, job, &bytes).map_err(issue);
+    }
+    if size > IN_MEMORY_MAX {
+        return Err(Fail::TooLarge);
+    }
+    let reader = vfs.open_read(path).map_err(|_| Fail::Unreadable)?;
+    let mut data = Vec::new();
+    Cancellable { inner: reader, job }
+        .take(size.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(|_| Fail::Unreadable)?;
+    // The file grew since the stat: do not decode a different file than the one measured.
+    if data.len() as u64 != size {
+        return Err(Fail::Unreadable);
+    }
+    decode_stream(Cursor::new(data), size, fmt, job, &bytes).map_err(issue)
+}
+
+/// Produces the thumbnail of `path`: cache first, then decode. `location` is the string the
+/// UI uses for this file (part of the cache key). Remote locations answer `remote_off`
+/// without any access unless `limits.allow_remote`; then only files up to `REMOTE_MAX_BYTES`
+/// are read. A file above `limits.max_file_bytes` is `too_large` without being read.
+pub fn generate(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    location: &str,
+    limits: &ThumbLimits,
+    cache: &ThumbCache,
+    job: &JobHandle,
+) -> ThumbResult {
+    let remote = path.scheme().is_remote();
+    if remote && !limits.allow_remote {
+        return ThumbResult::status(ThumbStatus::RemoteOff);
+    }
+    let cancelled = || ThumbResult::status(ThumbStatus::Cancelled);
+    if job.is_cancelled() {
+        return cancelled();
+    }
+    let Some(fmt) = format(path.path()) else {
+        return ThumbResult::status(ThumbStatus::Unsupported);
+    };
+    let stat = match vfs.stat_file(path) {
+        Ok(stat) => stat,
+        Err(_) => {
+            return ThumbResult::status(if job.is_cancelled() {
+                ThumbStatus::Cancelled
+            } else {
+                ThumbStatus::Unreadable
+            })
+        }
+    };
+    let cap = if remote {
+        limits.max_file_bytes.min(REMOTE_MAX_BYTES)
+    } else {
+        limits.max_file_bytes
+    };
+    if stat.size > cap {
+        return ThumbResult::status(ThumbStatus::TooLarge);
+    }
+    cache.begin(limits.cache_limit_bytes);
+    let key = ThumbCache::key(location, stat.modified, stat.size);
+    if let Some(hit) = cache.get(&key) {
+        return ThumbResult::ready(hit);
+    }
+    let img = match decode(vfs, path, stat.size, fmt, job) {
+        Ok(img) => img,
+        Err(_) if job.is_cancelled() => return cancelled(),
+        Err(Fail::TooLarge) => return ThumbResult::status(ThumbStatus::TooLarge),
+        Err(Fail::Unreadable) => return ThumbResult::status(ThumbStatus::Unreadable),
+    };
+    if job.is_cancelled() {
+        return cancelled();
+    }
+    let Some(rendered) = encode(&img) else {
+        return ThumbResult::status(ThumbStatus::Unreadable);
+    };
+    cache.put(&key, &rendered, limits.cache_limit_bytes);
+    ThumbResult::ready(rendered)
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct CacheInfo {
+    pub bytes: u64,
+    pub files: u64,
+}
+
+/// The disk cache: one file per preview, named by the hash of its key (so a name never
+/// contains a path component). Files 0600, folder 0700.
+#[derive(Debug)]
+pub struct ThumbCache {
+    dir: PathBuf,
+    writes: AtomicU32,
+    started: AtomicBool,
+    tmp: AtomicU64,
+}
+
+impl ThumbCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            writes: AtomicU32::new(0),
+            started: AtomicBool::new(false),
+            tmp: AtomicU64::new(0),
+        }
+    }
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Hash of place, path, modification time, size and cache format version.
+    pub fn key(location: &str, modified: Option<SystemTime>, size: u64) -> String {
+        let stamp = modified
+            .map(|t| match t.duration_since(SystemTime::UNIX_EPOCH) {
+                Ok(d) => format!("{}.{:09}", d.as_secs(), d.subsec_nanos()),
+                Err(e) => format!(
+                    "-{}.{:09}",
+                    e.duration().as_secs(),
+                    e.duration().subsec_nanos()
+                ),
+            })
+            .unwrap_or_else(|| "none".into());
+        let mut hash = Sha256::new();
+        hash.update(format!("dualfile-thumb\0{CACHE_FORMAT}\0{stamp}\0{size}\0").as_bytes());
+        hash.update(location.as_bytes());
+        hash.finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut text, b| {
+                text.push_str(&format!("{b:02x}"));
+                text
+            })
+    }
+
+    fn file(&self, key: &str) -> Option<PathBuf> {
+        // Only names made by `key`: a caller can never address another path.
+        (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| self.dir.join(format!("{key}.{EXTENSION}")))
+    }
+
+    /// The first job after the start cleans the cache up once.
+    pub fn begin(&self, limit_bytes: u64) {
+        if !self.started.swap(true, Ordering::AcqRel) {
+            self.prune(limit_bytes);
+        }
+    }
+
+    /// A stored preview; a hit counts as use (the file's time is refreshed). A damaged file
+    /// is removed and counts as a miss.
+    pub fn get(&self, key: &str) -> Option<Rendered> {
+        let path = self.file(key)?;
+        let data = fs::read(&path).ok()?;
+        match parse(&data) {
+            Some(rendered) => {
+                if let Ok(file) = fs::File::open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                Some(rendered)
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+                None
+            }
+        }
+    }
+
+    /// Stores a preview atomically; errors are ignored (the cache is an optimisation).
+    pub fn put(&self, key: &str, rendered: &Rendered, limit_bytes: u64) {
+        let Some(target) = self.file(key) else {
+            return;
+        };
+        if self.ensure_dir().is_err() {
+            return;
+        }
+        let temp = self.dir.join(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            self.tmp.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut data = Vec::with_capacity(HEADER + rendered.bytes.len());
+        data.extend_from_slice(&MAGIC);
+        data.push(CACHE_FORMAT as u8);
+        data.push(u8::from(rendered.mime == "image/png"));
+        data.extend_from_slice(&rendered.width.to_le_bytes());
+        data.extend_from_slice(&rendered.height.to_le_bytes());
+        data.extend_from_slice(&rendered.bytes);
+        if write_private(&temp, &data).is_err() || fs::rename(&temp, &target).is_err() {
+            let _ = fs::remove_file(&temp);
+            return;
+        }
+        if (self.writes.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(PRUNE_EVERY_WRITES) {
+            self.prune(limit_bytes);
+        }
+    }
+
+    fn ensure_dir(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.dir)
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(&self.dir)
+        }
+    }
+
+    fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return vec![];
+        };
+        dir.filter_map(|e| {
+            let e = e.ok()?;
+            let meta = e.metadata().ok()?;
+            meta.is_file().then(|| {
+                (
+                    e.path(),
+                    meta.len(),
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                )
+            })
+        })
+        .collect()
+    }
+
+    /// Removes the least recently used previews until the total is within `limit_bytes`,
+    /// and temporary files that an interrupted write left behind.
+    pub fn prune(&self, limit_bytes: u64) {
+        let now = SystemTime::now();
+        let mut kept = Vec::new();
+        for (path, len, time) in self.entries() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with(&format!(".{EXTENSION}")) {
+                kept.push((path, len, time));
+            } else if name.starts_with(".tmp-")
+                && now.duration_since(time).is_ok_and(|age| age > STALE_TMP)
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
+        kept.sort_by_key(|(_, _, time)| *time);
+        for (path, len, _) in kept {
+            if total <= limit_bytes {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total -= len;
+            }
+        }
+    }
+
+    pub fn info(&self) -> CacheInfo {
+        let mut info = CacheInfo::default();
+        for (path, len, _) in self.entries() {
+            if path.extension().is_some_and(|e| e == EXTENSION) {
+                info.bytes += len;
+                info.files += 1;
+            }
+        }
+        info
+    }
+
+    /// Removes every preview (and leftover temporary file); the folder itself stays.
+    pub fn clear(&self) {
+        for (path, _, _) in self.entries() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn parse(data: &[u8]) -> Option<Rendered> {
+    if data.len() <= HEADER || data[..3] != MAGIC || u32::from(data[3]) != CACHE_FORMAT {
+        return None;
+    }
+    let mime = match data[4] {
+        0 => "image/jpeg",
+        1 => "image/png",
+        _ => return None,
+    };
+    let width = u32::from_le_bytes(data[5..9].try_into().ok()?);
+    let height = u32::from_le_bytes(data[9..13].try_into().ok()?);
+    if width == 0 || height == 0 || width > EDGE || height > EDGE {
+        return None;
+    }
+    Some(Rendered {
+        mime,
+        bytes: data[HEADER..].to_vec(),
+        width,
+        height,
+    })
+}
+
+fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(data)
+}
+
+/// The app's cache folder for previews: `$XDG_CACHE_HOME/dualfile/thumbnails` (absolute
+/// values only, like `settings::config_dir`), else `~/.cache/dualfile/thumbnails`.
+pub fn default_cache_dir() -> PathBuf {
+    crate::settings::cache_dir().join("thumbnails")
+}
+
+#[cfg(test)]
+mod tests;

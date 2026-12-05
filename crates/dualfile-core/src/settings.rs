@@ -31,7 +31,7 @@ pub const THUMB_CACHE_LIMIT_MB: std::ops::RangeInclusive<u32> = 128..=8192;
 pub const THUMB_CACHE_LIMIT_STEP: u32 = 128;
 /// True for an allowed `thumb_cache_limit_mb` (128 to 8192 in steps of 128).
 pub fn valid_thumb_cache_limit(mb: u32) -> bool {
-    THUMB_CACHE_LIMIT_MB.contains(&mb) && mb % THUMB_CACHE_LIMIT_STEP == 0
+    THUMB_CACHE_LIMIT_MB.contains(&mb) && mb.is_multiple_of(THUMB_CACHE_LIMIT_STEP)
 }
 /// Choices for `settings_window_size_mode`.
 pub const SETTINGS_WINDOW_SIZE_MODES: [&str; 3] = ["ask", "always", "never"];
@@ -290,6 +290,22 @@ pub fn config_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".config/dualfile")
+}
+
+/// Cache folder of the app (`$XDG_CACHE_HOME/dualfile`, else `~/.cache/dualfile`); previews
+/// and other re-creatable data live here, never in the configuration folder. Empty or
+/// relative `XDG_CACHE_HOME` counts as unset (XDG specification).
+pub fn cache_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("XDG_CACHE_HOME") {
+        let p = PathBuf::from(p);
+        if p.is_absolute() {
+            return p.join("dualfile");
+        }
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cache/dualfile")
 }
 
 const DENSITIES: [&str; 3] = ["compact", "normal", "comfortable"];

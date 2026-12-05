@@ -20,6 +20,7 @@ mod scan_fs;
 pub mod search;
 pub mod settings;
 pub mod similar;
+pub mod thumbs;
 pub mod undo;
 pub mod usage;
 pub mod vfs;
