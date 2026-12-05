@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-appimage-relocate"
+description = "Enables the appimage_relocate command without any pre-configured scope."
+commands.allow = ["appimage_relocate"]
+
+[[permission]]
+identifier = "deny-appimage-relocate"
+description = "Denies the appimage_relocate command without any pre-configured scope."
+commands.deny = ["appimage_relocate"]

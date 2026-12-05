@@ -103,28 +103,30 @@ impl DesktopEntry {
         self.home
             .join(format!(".local/share/applications/{ID}.desktop"))
     }
-    fn icon(&self) -> PathBuf {
+    pub(crate) fn icon(&self) -> PathBuf {
         self.home
             .join(format!(".local/share/icons/hicolor/128x128/apps/{ID}.png"))
     }
-    // Refuse symlink components (including the final file); the fixed relative paths
-    // cannot escape HOME even when XDG_DATA_HOME points elsewhere.
+    // Permit parent symlinks only while their resolved paths remain inside HOME.
     pub(crate) fn safe(&self, path: &Path) -> io::Result<()> {
-        let mut current = self.home.clone();
-        for part in path
+        let relative = path
             .strip_prefix(&self.home)
-            .map_err(|_| invalid("Outside home"))?
-            .components()
-        {
+            .map_err(|_| invalid("Outside home"))?;
+        let mut current = self.home.clone();
+        for part in relative.components() {
             if !matches!(part, std::path::Component::Normal(_)) {
                 return Err(invalid("Invalid desktop integration path"));
             }
             current.push(part);
             match fs::symlink_metadata(&current) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(invalid("Symlink in desktop integration path"))
+                Ok(meta) => {
+                    if current == path && meta.file_type().is_symlink() {
+                        return Err(invalid("Symlink at desktop integration path"));
+                    }
+                    if !fs::canonicalize(&current)?.starts_with(&self.home) {
+                        return Err(invalid("Outside home"));
+                    }
                 }
-                Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }

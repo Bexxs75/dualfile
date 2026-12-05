@@ -1,3 +1,4 @@
+export interface AppImageRelocationStatus { needed: boolean; blocked?: string | null; handoff_failed?: boolean; source: string | null; target: string | null }
 /** "Start with the system": off, hidden at login (tray, else task bar) or with the window shown. */
 export type AutostartMode = "off" | "minimized" | "shown";
 /** `autostart` is read from the autostart entry on disk; `startMenuError`/`autostartError` say why reading or refreshing that entry failed; one never hides the other. */
@@ -6,6 +7,8 @@ export interface AvailableUpdate { version: string; notes: string }
 export interface UpdateProgress { downloaded: number; total: number | null; phase: "download" | "install" }
 /** Mockable boundary: no network or desktop side effects in the UI/policy tests. */
 export interface SystemApi {
+  appimageRelocationStatus(): Promise<AppImageRelocationStatus>;
+  appimageRelocate(): Promise<void>;
   systemStatus(): Promise<SystemStatus>;
   folderIntegrationSet(enabled: boolean): Promise<void>;
   startMenuSet(enabled: boolean): Promise<void>;

@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Added
+
+- AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
+
 ### Fixed
 
 - Opening folders from other programs: if Dualfile was already the default for folders when the setting is turned on, turning it off now clears that default instead of leaving Dualfile in place.

@@ -130,6 +130,8 @@
     "allow-thumbnail-cache-info",
     "allow-thumbnail-cache-clear",
     "allow-similar-trash",
+    "allow-appimage-relocation-status",
+    "allow-appimage-relocate",
     "allow-system-status",
     "allow-folder-integration-set",
     "allow-start-menu-set",

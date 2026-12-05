@@ -276,6 +276,7 @@ pub async fn folder_integration_set(enabled: bool) -> Result<(), String> {
         return Err("Unavailable in Flatpak".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let _gate = crate::system::integration_gate()?;
         let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let entry = Integration::new(desktop_entry::home()?)?;
         entry.set(enabled, &desktop_entry::executable()?, &Xdg(&entry))

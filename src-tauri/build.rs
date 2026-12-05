@@ -12,6 +12,8 @@ const COMMANDS: &[&str] = &[
     "terminal_write",
     "terminal_resize",
     "terminal_close",
+    "appimage_relocation_status",
+    "appimage_relocate",
     "system_status",
     "folder_integration_set",
     "start_menu_set",

@@ -105,6 +105,8 @@ export function createTauriApi(): DualfileApi {
          ["setTray", "setStartMenu"].includes(message.kind) && typeof (message as { enabled?: unknown }).enabled === "boolean" ||
          message.kind === "setAutostart" && ["off", "minimized", "shown"].includes(message.mode))) handler(message);
     }),
+    appimageRelocationStatus: () => call("appimage_relocation_status"),
+    appimageRelocate: () => call("appimage_relocate"),
     systemStatus: () => call("system_status"),
     folderIntegrationSet: enabled => call("folder_integration_set", { enabled }),
     startMenuSet: enabled => call("start_menu_set", { enabled }),
