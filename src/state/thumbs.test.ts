@@ -7,7 +7,7 @@ const ctx = { archive: false, remote: false, allowRemote: false, maxMb: 256 };
 
 describe("tile kinds (#43)", () => {
   test.each([["a.jpg", "image"], ["a.JPEG", "image"], ["a.png", "image"], ["a.webp", "image"], ["a.gif", "image"], ["a.bmp", "image"],
-    ["a.svg", "imageOther"], ["a.heic", "imageOther"], ["a.CR3", "imageOther"], ["a.tiff", "imageOther"],
+    ["a.svg", "imageOther"], ["a.heic", "imageOther"], ["a.CR3", "image"], ["a.heif", "imageOther"], ["a.tiff", "imageOther"],
     ["a.mp4", "video"], ["a.mkv", "video"], ["a.txt", "file"], ["Makefile", "file"], [".bashrc", "file"]] as const)("%s is %s", (name, kind) => expect(tileKind(entry(name))).toBe(kind));
   test("folders and the parent entry are not pictures", () => {
     expect(tileKind(entry("photos.jpg", "dir"))).toBe("dir");
@@ -44,4 +44,11 @@ test("columns follow the width and never drop below one", () => {
   expect(thumbColumns(900, 104)).toBe(8);
   expect(thumbColumns(900, 226)).toBe(3);
   expect(thumbColumns(50, 226)).toBe(1);
+});
+
+test.each(["cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pef"])("RAW %s loads or shows unreadable fallback", ext => {
+  const e = entry(`photo.${ext.toUpperCase()}`);
+  expect(tileKind(e)).toBe("image");
+  expect(previewFor(e, ctx, undefined)).toBe("loading");
+  expect(previewFor(e, ctx, { kind: "unreadable" })).toEqual({ kind: "unreadable" });
 });

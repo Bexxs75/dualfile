@@ -179,6 +179,17 @@ describe("keyboard in the grid (#43)", () => {
 });
 
 describe("loading and states (#43)", () => {
+  test("RAW without a preview is unreadable; HEIC and HEIF retain symbol tiles", async () => {
+    const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unreadable" }));
+    const app = await setupApp({ language: "en", left: DOCS, wrap: api => ({ ...api, thumbnailGet: gets }) });
+    show(app, [entry("photo.CR3"), entry("phone.heic"), entry("phone.heif")]);
+    thumbsOn(app);
+    await waitFor(() => expect(within(app.pane(0)).getByText("Can’t be read")).toBeInTheDocument());
+    expect(within(app.pane(0)).getAllByText("No preview")).toHaveLength(2);
+    expect(gets).toHaveBeenCalledTimes(1);
+    expect(gets.mock.calls[0]![1]).toMatch(/photo\.CR3$/);
+  });
+
   test("asks for visible pictures only, never for folders or other formats, with one batch", async () => {
     const app = await setup();
     show(app, [entry("Sub", "dir"), entry("a.jpg"), entry("b.txt"), entry("c.svg"), entry("d.png")]);

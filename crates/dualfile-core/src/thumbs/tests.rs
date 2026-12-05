@@ -279,14 +279,7 @@ fn broken_and_unknown_files_are_unreadable_or_unsupported() {
         status(&run(&truncated, &limits(256, false), &cache)),
         ThumbStatus::Unreadable
     );
-    for name in [
-        "note.txt",
-        "scan.tiff",
-        "pic.svg",
-        "raw.cr3",
-        "clip.mp4",
-        "noext",
-    ] {
+    for name in ["note.txt", "scan.tiff", "pic.svg", "clip.mp4", "noext"] {
         let p = d.path().join(name);
         fs::write(&p, b"x").unwrap();
         assert_eq!(
@@ -1031,4 +1024,456 @@ fn cache_never_follows_unknown_directories_or_symlinks() {
     assert_eq!(fs::read(file).unwrap(), b"untouched");
     assert!(cache.dir().join("unknown/keep.t").exists());
     assert_eq!(cache.info().files, 0);
+}
+
+fn raw_jpeg(w: u32, h: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    let pixels = ImageBuffer::from_pixel(w, h, Rgb([120u8, 40, 20]));
+    JpegEncoder::new(&mut b).encode_image(&pixels).unwrap();
+    b
+}
+
+fn raw_tiff(magic: u16, jpg: &[u8], orientation: u16, be: bool) -> Vec<u8> {
+    let u16b = |v: u16| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let u32b = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+    let mut b = if be { b"MM".to_vec() } else { b"II".to_vec() };
+    b.extend(u16b(magic));
+    b.extend(u32b(8));
+    b.extend(u16b(3));
+    for (tag, typ, val) in [
+        (0x112u16, 3u16, u32::from(orientation)),
+        (0x201, 4, 50),
+        (0x202, 4, jpg.len() as u32),
+    ] {
+        b.extend(u16b(tag));
+        b.extend(u16b(typ));
+        b.extend(u32b(1));
+        if typ == 3 {
+            b.extend(u16b(val as u16));
+            b.extend([0, 0]);
+        } else {
+            b.extend(u32b(val));
+        }
+    }
+    b.extend(u32b(0));
+    b.extend(jpg);
+    b
+}
+fn raw_box(tag: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+    let mut b = ((bytes.len() + 8) as u32).to_be_bytes().to_vec();
+    b.extend(tag);
+    b.extend(bytes);
+    b
+}
+fn raw_cr3(jpg: &[u8]) -> Vec<u8> {
+    let mut b = raw_box(b"ftyp", b"crx \0\0\0\0crx ");
+    let mut p = vec![0; 12];
+    p.extend((jpg.len() as u32).to_be_bytes());
+    p.extend(jpg);
+    let mut uuid = vec![
+        0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d,
+        0x16, 0, 0, 0, 0,
+    ];
+    uuid.extend(raw_box(b"PRVW", &p));
+    b.extend(raw_box(b"uuid", &uuid));
+    b
+}
+fn raw_fixture(ext: &str, jpg: &[u8]) -> Vec<u8> {
+    match ext {
+        "cr3" => raw_cr3(jpg),
+        "raf" => {
+            let mut b = vec![0; 92];
+            b[..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+            b[84..88].copy_from_slice(&92u32.to_be_bytes());
+            b[88..92].copy_from_slice(&(jpg.len() as u32).to_be_bytes());
+            b.extend(jpg);
+            b
+        }
+        _ => raw_tiff(
+            match ext {
+                "orf" => 0x4f52,
+                "rw2" => 85,
+                _ => 42,
+            },
+            jpg,
+            6,
+            ext == "nef",
+        ),
+    }
+}
+const RAW_EXTS: [&str; 9] = [
+    "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pef",
+];
+
+#[test]
+fn raw_formats_use_only_embedded_jpegs_and_obey_all_limits() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    for ext in RAW_EXTS {
+        let path = d.path().join(format!("photo.{ext}"));
+        let good = raw_fixture(ext, &raw_jpeg(40, 20));
+        assert!(good.len() < 50_000);
+        fs::write(&path, &good).unwrap();
+        let r = run(&path, &limits(256, false), &cache);
+        assert_eq!(r.status, ThumbStatus::Ok, "{ext}");
+        assert_eq!(
+            (r.width, r.height),
+            if matches!(ext, "raf" | "cr3") {
+                (Some(40), Some(20))
+            } else {
+                (Some(20), Some(40))
+            },
+            "{ext}"
+        );
+        assert_eq!(run(&path, &limits(256, false), &cache), r);
+        cache.clear();
+        fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "{ext}"
+        );
+        fs::write(&path, raw_fixture(ext, b"no preview")).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "{ext}"
+        );
+        // A genuine JPEG with a forged SOF dimension exceeds the decoder's axis limit.
+        let mut bomb = raw_jpeg(40, 20);
+        let sof = bomb.windows(2).position(|v| v == [0xff, 0xc0]).unwrap();
+        bomb[sof + 5..sof + 7].copy_from_slice(&20_000u16.to_be_bytes());
+        fs::write(&path, raw_fixture(ext, &bomb)).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "{ext}"
+        );
+        let remote = Remote::new(good);
+        let name = format!("photo.{ext}");
+        assert_eq!(
+            remote_run(
+                &remote,
+                &name,
+                &limits(256, false),
+                &cache,
+                &JobHandle::silent()
+            )
+            .status,
+            ThumbStatus::RemoteOff
+        );
+        assert_eq!(remote.opens.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            remote_run(
+                &remote,
+                &name,
+                &limits(256, true),
+                &cache,
+                &JobHandle::silent()
+            )
+            .status,
+            ThumbStatus::Ok
+        );
+        cache.clear();
+        let mut oversized = Remote::new(Vec::new());
+        Arc::get_mut(&mut oversized).unwrap().claimed_size = REMOTE_MAX_BYTES + 1;
+        assert_eq!(
+            remote_run(
+                &oversized,
+                &name,
+                &limits(256, true),
+                &cache,
+                &JobHandle::silent()
+            )
+            .status,
+            ThumbStatus::TooLarge
+        );
+        assert_eq!(oversized.opens.load(Ordering::SeqCst), 0);
+        let job = JobHandle::silent();
+        let mut cancelled = Remote::new(raw_fixture(ext, &raw_jpeg(2, 1)));
+        Arc::get_mut(&mut cancelled).unwrap().cancel_on_open = Some(job.clone());
+        assert_eq!(
+            remote_run(&cancelled, &name, &limits(256, true), &cache, &job).status,
+            ThumbStatus::Cancelled
+        );
+    }
+}
+
+#[test]
+fn raw_tiff_rejects_cycles_bad_offsets_and_excessive_ifds() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("bad.dng");
+    let cache = cache_in(d.path());
+    let good = raw_tiff(42, &raw_jpeg(4, 2), 1, false);
+    for (at, data) in [
+        (4, u32::MAX.to_le_bytes().to_vec()),
+        (30, u32::MAX.to_le_bytes().to_vec()),
+        (46, 8u32.to_le_bytes().to_vec()),
+        (8, 513u16.to_le_bytes().to_vec()),
+        (42, u32::MAX.to_le_bytes().to_vec()),
+    ] {
+        let mut b = good.clone();
+        b[at..at + data.len()].copy_from_slice(&data);
+        fs::write(&path, b).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "offset {at}"
+        );
+    }
+    for n in 0..good.len() {
+        fs::write(&path, &good[..n]).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable,
+            "truncated at {n}"
+        );
+    }
+}
+
+#[test]
+fn raw_selects_largest_pixel_area_not_compressed_length() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("many.dng");
+    let cache = cache_in(d.path());
+    let mut small = raw_jpeg(4, 2);
+    small.extend([0; 1000]);
+    let large = raw_jpeg(40, 20);
+    let mut b = raw_tiff(42, &small, 1, false);
+    let next = b.len() as u32;
+    b[46..50].copy_from_slice(&next.to_le_bytes());
+    let mut second = raw_tiff(42, &large, 8, false).split_off(8);
+    second[22..26].copy_from_slice(&(next + 42).to_le_bytes());
+    b.extend(second);
+    fs::write(&path, b).unwrap();
+    let r = run(&path, &limits(256, false), &cache);
+    assert_eq!(r.status, ThumbStatus::Ok);
+    assert_eq!((r.width, r.height), (Some(20), Some(40)));
+}
+
+#[test]
+fn raw_cr3_rejects_bad_box_lengths_and_deep_nesting() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("bad.cr3");
+    let cache = cache_in(d.path());
+    let mut cases = Vec::new();
+    let good = raw_cr3(&raw_jpeg(4, 2));
+    for n in [1u32, 7, u32::MAX] {
+        let mut b = good.clone();
+        b[20..24].copy_from_slice(&n.to_be_bytes());
+        cases.push(b);
+    }
+    let mut deep = Vec::new();
+    for _ in 0..14 {
+        deep = raw_box(b"moov", &deep);
+    }
+    let mut b = raw_box(b"ftyp", b"crx \0\0\0\0crx ");
+    b.extend(deep);
+    cases.push(b);
+    for b in cases {
+        fs::write(&path, b).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable
+        );
+    }
+}
+
+fn raw_ifd(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+    let mut b = (entries.len() as u16).to_le_bytes().to_vec();
+    for (tag, typ, count, value) in entries {
+        b.extend(tag.to_le_bytes());
+        b.extend(typ.to_le_bytes());
+        b.extend(count.to_le_bytes());
+        b.extend(value.to_le_bytes());
+    }
+    b.extend(0u32.to_le_bytes());
+    b
+}
+
+#[test]
+fn raw_vendor_preview_layouts_are_supported() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let jpg = raw_jpeg(40, 20);
+    let len = jpg.len() as u32;
+    // RW2 JpgFromRaw: one byte array, rather than a JPEGInterchangeFormat pair.
+    let mut rw2 = b"IIU\0\x08\0\0\0".to_vec();
+    rw2.extend(raw_ifd(&[(0x2e, 7, len, 26)]));
+    rw2.extend(&jpg);
+    // DNG SubIFD, one JPEG strip. Raw/sensor strips are deliberately never decoded.
+    let mut dng = b"II\x2a\0\x08\0\0\0".to_vec();
+    dng.extend(raw_ifd(&[(0x14a, 4, 1, 26)]));
+    dng.extend(raw_ifd(&[
+        (0x103, 3, 1, 7),
+        (0x106, 3, 1, 6),
+        (0x111, 4, 1, 80),
+        (0x117, 4, 1, len),
+    ]));
+    dng.extend(&jpg);
+    // MakerNote entry at absolute 26. Olympus offsets are relative to the maker note.
+    let mut olympus = b"OLYMPUS\0II\x03\0".to_vec();
+    olympus.extend(raw_ifd(&[(0x2020, 4, 1, 30)]));
+    olympus.extend(raw_ifd(&[(0x101, 4, 1, 60), (0x102, 4, 1, len)]));
+    olympus.extend(&jpg);
+    // Pentax AOC preview offsets are relative to the original TIFF.
+    let mut pentax = b"AOC\0II".to_vec();
+    pentax.extend(raw_ifd(&[(3, 4, 1, len), (4, 4, 1, 62)]));
+    pentax.extend(&jpg);
+    // Nikon type 3: nested TIFF, then PreviewIFD tag 0x11.
+    let mut nikon = b"Nikon\0\x02\x10\0\0II\x2a\0\x08\0\0\0".to_vec();
+    nikon.extend(raw_ifd(&[(0x11, 4, 1, 26)]));
+    nikon.extend(raw_ifd(&[(0x201, 4, 1, 56), (0x202, 4, 1, len)]));
+    nikon.extend(&jpg);
+    let mut cases = vec![("rw2", rw2), ("dng", dng)];
+    for (ext, magic, maker) in [
+        ("orf", 0x4f52u16, olympus),
+        ("pef", 42, pentax),
+        ("nef", 42, nikon),
+    ] {
+        let mut b = b"II".to_vec();
+        b.extend(magic.to_le_bytes());
+        b.extend(8u32.to_le_bytes());
+        b.extend(raw_ifd(&[(0x927c, 7, maker.len() as u32, 26)]));
+        b.extend(maker);
+        cases.push((ext, b));
+    }
+    for (ext, b) in cases {
+        let path = d.path().join(format!("vendor.{ext}"));
+        fs::write(&path, &b).unwrap();
+        let r = run(&path, &limits(256, false), &cache);
+        assert_eq!(r.status, ThumbStatus::Ok, "{ext}");
+        assert_eq!((r.width, r.height), (Some(40), Some(20)));
+        let detected = crate::lister::detect_kind(&b[..b.len().min(64)], &format!("vendor.{ext}"));
+        assert_eq!(detected.mime, "image/x-camera-raw");
+    }
+}
+
+#[test]
+fn raw_cr3_chooses_full_jpeg_track_and_applies_cmt_orientation() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("track.cr3");
+    let cache = cache_in(d.path());
+    let jpg = raw_jpeg(80, 40);
+    let track = |offset: u64| {
+        let mut entry = raw_box(b"CRAW", &[0; 82]);
+        entry[86..90].copy_from_slice(&[0, 3, 0, 0]);
+        let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        stsd.extend(entry);
+        let mut stsz = vec![0; 4];
+        stsz.extend((jpg.len() as u32).to_be_bytes());
+        stsz.extend(1u32.to_be_bytes());
+        let mut co64 = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        co64.extend(offset.to_be_bytes());
+        let mut stbl = raw_box(b"stsd", &stsd);
+        stbl.extend(raw_box(b"stsz", &stsz));
+        stbl.extend(raw_box(b"co64", &co64));
+        raw_box(
+            b"trak",
+            &raw_box(b"mdia", &raw_box(b"minf", &raw_box(b"stbl", &stbl))),
+        )
+    };
+    let mut b = raw_cr3(&raw_jpeg(4, 2));
+    let mut meta = b"II\x2a\0\x08\0\0\0".to_vec();
+    meta.extend(raw_ifd(&[(0x112, 3, 1, 6)]));
+    let mut uuid = vec![
+        0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a,
+        0x48,
+    ];
+    uuid.extend(raw_box(b"CMT1", &meta));
+    let metadata = raw_box(b"uuid", &uuid);
+    let offset = (b.len() + 8 + metadata.len() + track(0).len() + 8) as u64;
+    let mut moov = metadata;
+    moov.extend(track(offset));
+    b.extend(raw_box(b"moov", &moov));
+    b.extend(raw_box(b"mdat", &jpg));
+    fs::write(&path, &b).unwrap();
+    let r = run(&path, &limits(256, false), &cache);
+    assert_eq!(r.status, ThumbStatus::Ok);
+    assert_eq!((r.width, r.height), (Some(40), Some(80)));
+    assert_eq!(
+        crate::lister::detect_kind(&b[..32], "track.cr3").mime,
+        "image/x-camera-raw"
+    );
+}
+
+#[test]
+fn raw_orientation_is_applied_exactly_once_and_jpeg_exif_is_the_fallback() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let mut jpeg = raw_jpeg(40, 20);
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0".to_vec();
+    exif.extend(raw_ifd(&[(0x112, 3, 1, 6)]));
+    let mut segment = vec![0xff, 0xe1];
+    segment.extend(((exif.len() + 2) as u16).to_be_bytes());
+    segment.extend(exif);
+    jpeg.splice(2..2, segment);
+    for ext in ["raf", "dng"] {
+        let path = d.path().join(format!("oriented.{ext}"));
+        fs::write(&path, raw_fixture(ext, &jpeg)).unwrap();
+        let r = run(&path, &limits(256, false), &cache);
+        assert_eq!(r.status, ThumbStatus::Ok);
+        assert_eq!((r.width, r.height), (Some(20), Some(40)));
+    }
+    for value in 1..=8 {
+        let path = d.path().join(format!("o{value}.dng"));
+        fs::write(&path, raw_tiff(42, &jpeg, value, false)).unwrap();
+        let mut expected = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).unwrap();
+        expected.apply_orientation(image::metadata::Orientation::from_exif(value as u8).unwrap());
+        assert_eq!(
+            run(&path, &limits(256, false), &cache),
+            ThumbResult::ready(encode(&expected).unwrap())
+        );
+    }
+}
+
+#[test]
+fn heic_and_heif_remain_unsupported_without_file_access() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    for ext in ["heic", "heif"] {
+        let remote = Remote::new(Vec::new());
+        assert_eq!(
+            remote_run(
+                &remote,
+                &format!("a.{ext}"),
+                &limits(256, true),
+                &cache,
+                &JobHandle::silent()
+            )
+            .status,
+            ThumbStatus::Unsupported
+        );
+        assert_eq!(remote.stats.load(Ordering::SeqCst), 0);
+        assert_eq!(remote.opens.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn raw_sensor_jpeg_is_never_used_as_a_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("sensor.dng");
+    let cache = cache_in(d.path());
+    let jpeg = raw_jpeg(40, 20);
+    let mut b = b"II\x2a\0\x08\0\0\0".to_vec();
+    b.extend(raw_ifd(&[
+        (0x103, 3, 1, 7),
+        (0x106, 3, 1, 32803),
+        (0x111, 4, 1, 62),
+        (0x117, 4, 1, jpeg.len() as u32),
+    ]));
+    b.extend(&jpeg);
+    fs::write(&path, b).unwrap();
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Unreadable
+    );
+    let mut lossless = jpeg;
+    let sof = lossless.windows(2).position(|v| v == [0xff, 0xc0]).unwrap();
+    lossless[sof + 1] = 0xc3;
+    fs::write(&path, raw_tiff(42, &lossless, 1, false)).unwrap();
+    assert_eq!(
+        run(&path, &limits(256, false), &cache).status,
+        ThumbStatus::Unreadable
+    );
 }

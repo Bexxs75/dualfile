@@ -7,6 +7,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Added
 
+- RAW thumbnails from embedded JPEG previews in CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF and PEF files, with EXIF orientation and bounded parsing. Sensor data is never developed; files without a readable supported JPEG preview show “Can’t be read”. HEIC/HEIF still use symbol tiles.
+
 - AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
 
 ### Fixed

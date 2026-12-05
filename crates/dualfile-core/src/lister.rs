@@ -244,6 +244,19 @@ pub fn detect_kind(first_bytes: &[u8], name: &str) -> Detection {
     if starts(&[0, 0, 1, 0]) && ext == "ico" {
         return det(FileKind::Image, "image/x-icon");
     }
+    if matches!(ext, "cr2" | "nef" | "arw" | "dng" | "orf" | "rw2" | "pef")
+        && (starts(b"II\x2a\0")
+            || starts(b"MM\0\x2a")
+            || starts(b"IIRO")
+            || starts(b"IIRS")
+            || starts(b"MMOR")
+            || starts(b"IIU\0"))
+    {
+        return det(FileKind::Image, "image/x-camera-raw");
+    }
+    if (ext == "raf" && starts(b"FUJIFILMCCD-RAW ")) || (ext == "cr3" && at(4, b"ftypcrx ")) {
+        return det(FileKind::Image, "image/x-camera-raw");
+    }
     if starts(b"ID3") || starts(b"fLaC") || starts(b"OggS") {
         let mime = if starts(b"fLaC") {
             "audio/flac"
