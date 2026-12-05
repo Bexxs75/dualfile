@@ -317,11 +317,14 @@ export function FileList({ w }: { w: WinIdx }) {
   // works for rows the user has not scrolled to yet.
   const prevFocus = useRef(focusIndex);
   const prevPath = useRef(listing.path);
+  // Beim Einhängen (z. B. Wechsel vom Kachelraster) gehört der Cursor ebenfalls in den sichtbaren Bereich.
+  const mounting = useRef(true);
   useEffect(() => {
     const list = ref.current;
     if (!list || entries.length === 0) return;
     const row = document.getElementById(rowId(w, focusIndex));
-    if (prevFocus.current !== focusIndex || prevPath.current !== listing.path) {
+    if (mounting.current || prevFocus.current !== focusIndex || prevPath.current !== listing.path) {
+      mounting.current = false;
       row?.scrollIntoView?.({ block: "nearest" });
       prevFocus.current = focusIndex;
       prevPath.current = listing.path;
