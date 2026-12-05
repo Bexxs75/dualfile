@@ -13,7 +13,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Fixed
 
-- Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember failed revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
+- SVG thumbnails can be retried after cancellation or normal errors; only deadline expiry blocks a revision. Stale blocks are removed and the oldest block is evicted at capacity. Limit opacity layers and reject non-finite preview scales.
+
+- Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember timed-out revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
 
 - Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
 - Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.

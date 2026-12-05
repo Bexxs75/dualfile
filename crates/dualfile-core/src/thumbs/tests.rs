@@ -1358,13 +1358,14 @@ fn svg_allowlist_budgets_and_vector_upscaling() {
 }
 
 #[test]
-fn svg_unpublished_revision_is_not_rendered_again_but_changed_revision_is() {
+fn svg_expired_revision_is_not_rendered_again_but_changed_revision_is() {
     let dir = tempfile::tempdir().unwrap();
     let cache = cache_in(dir.path());
     let path = dir.path().join("late.svg");
     let data = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'><rect width='10' height='5'/></svg>";
     fs::write(&path, data).unwrap();
     let job = JobHandle::silent();
+    let deadline = SvgDeadline::default();
     let result = generate_with_store(
         &LocalVfs,
         &local(&path),
@@ -1372,9 +1373,11 @@ fn svg_unpublished_revision_is_not_rendered_again_but_changed_revision_is() {
         &limits(256, false),
         &cache,
         &job,
+        Some(&deadline),
         &mut |_, _| {},
     );
     assert_eq!(result.status, ThumbStatus::Ok);
+    deadline.expire(&cache);
     job.cancel(); // The service deadline discards the pending store.
     assert_eq!(
         run(&path, &limits(256, false), &cache).status,
@@ -1413,10 +1416,22 @@ fn svg_without_timestamp_retries_success_but_remembers_expiry() {
         );
     }
     let job = JobHandle::silent();
+    let deadline = SvgDeadline::default();
     assert_eq!(
-        remote_run(&remote, "no-time.svg", &limits(256, true), &cache, &job).status,
+        generate_with_store(
+            &remote,
+            &sftp("no-time.svg"),
+            "sftp:c1!/pics/no-time.svg",
+            &limits(256, true),
+            &cache,
+            &job,
+            Some(&deadline),
+            &mut |_, _| {},
+        )
+        .status,
         ThumbStatus::Ok
     );
+    deadline.expire(&cache);
     job.cancel();
     assert_eq!(
         remote_run(
@@ -1431,4 +1446,125 @@ fn svg_without_timestamp_retries_success_but_remembers_expiry() {
     );
     assert_eq!(remote.opens.load(Ordering::SeqCst), 3);
     assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn svg_cancelled_or_unpublished_results_can_be_retried() {
+    for stage in ["looked_up", "encoded", "unpublished"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(dir.path());
+        let path = dir.path().join("retry.svg");
+        fs::write(&path, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='5'><rect width='10' height='5'/></svg>").unwrap();
+        let job = JobHandle::silent();
+        let hook_job = job.clone();
+        let deadline = SvgDeadline::default();
+        let result = with_hook(
+            move |s| {
+                if s == stage {
+                    hook_job.cancel();
+                }
+            },
+            || {
+                generate_with_store(
+                    &LocalVfs,
+                    &local(&path),
+                    &path.to_string_lossy(),
+                    &limits(256, false),
+                    &cache,
+                    &job,
+                    Some(&deadline),
+                    &mut |_, _| {},
+                )
+            },
+        );
+        assert_eq!(
+            result.status,
+            if stage == "unpublished" {
+                ThumbStatus::Ok
+            } else {
+                ThumbStatus::Cancelled
+            }
+        );
+        job.cancel();
+        assert_eq!(cache.info().files, 0);
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Ok
+        );
+        assert!(cache.svg_timeouts.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn svg_normal_errors_do_not_create_timeout_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    let remote = Remote::new(b"broken".to_vec());
+    for _ in 0..2 {
+        assert_eq!(
+            remote_run(
+                &remote,
+                "bad.svg",
+                &limits(256, true),
+                &cache,
+                &JobHandle::silent()
+            )
+            .status,
+            ThumbStatus::Unreadable
+        );
+    }
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 2);
+    assert!(cache.svg_timeouts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn svg_timeout_before_revision_is_known_and_oldest_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    let key = |location: &str, size| {
+        ThumbCache::key(location, Some(SystemTime::UNIX_EPOCH), size).unwrap()
+    };
+    let deadline = SvgDeadline::default();
+    deadline.expire(&cache);
+    assert!(deadline.register(&cache, &key("first", 1)));
+    assert!(!cache.svg_blocked(&key("first", 2), false));
+    assert!(cache.svg_timeouts.lock().unwrap().is_empty());
+    for i in 0..8193 {
+        assert!(cache.svg_blocked(&key(&i.to_string(), 1), true));
+    }
+    assert_eq!(cache.svg_timeouts.lock().unwrap().len(), 8192);
+    assert!(!cache.svg_blocked(&key("0", 1), false));
+    assert!(cache.svg_blocked(&key("1", 1), false));
+    assert!(cache.svg_blocked(&key("8192", 1), false));
+    assert!(!cache.svg_blocked(&key("new", 1), false));
+}
+
+#[test]
+fn svg_opacity_budget_and_nonfinite_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = cache_in(dir.path());
+    for (count, expected) in [
+        (256, ThumbStatus::Ok),
+        (257, ThumbStatus::Unreadable),
+        (2040, ThumbStatus::Unreadable),
+    ] {
+        let path = dir.path().join(format!("opacity{count}.svg"));
+        fs::write(
+            &path,
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{}</svg>",
+                "<rect width='10' height='10' opacity='.5'/>".repeat(count)
+            ),
+        )
+        .unwrap();
+        assert_eq!(run(&path, &limits(256, false), &cache).status, expected);
+    }
+    for exponent in 37..=44 {
+        let path = dir.path().join(format!("tiny{exponent}.svg"));
+        fs::write(&path, format!("<svg xmlns='http://www.w3.org/2000/svg' width='1e-{exponent}' height='1e-{exponent}'/>")).unwrap();
+        assert_eq!(
+            run(&path, &limits(256, false), &cache).status,
+            ThumbStatus::Unreadable
+        );
+    }
 }

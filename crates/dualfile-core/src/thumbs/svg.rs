@@ -43,6 +43,7 @@ fn render_checked(data: &[u8]) -> Option<DynamicImage> {
         regex::Regex::new(r"[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?").ok()?;
     let mut geometry = 0usize;
     let mut path_bytes = 0usize;
+    let mut opacities = 0usize;
     for node in doc.descendants() {
         if node.ancestors().count() > MAX_DEPTH || node.is_pi() {
             return None;
@@ -129,6 +130,12 @@ fn render_checked(data: &[u8]) -> Option<DynamicImage> {
             {
                 return None;
             }
+            if attr.name() == "opacity" {
+                opacities += 1;
+                if opacities > 256 {
+                    return None;
+                }
+            }
             if matches!(attr.name(), "d" | "points") {
                 path_bytes = path_bytes.checked_add(value.len())?;
                 if path_bytes > MAX_PATH_BYTES {
@@ -172,6 +179,9 @@ fn render_checked(data: &[u8]) -> Option<DynamicImage> {
         return None;
     }
     let scale = super::EDGE as f32 / size.width().max(size.height());
+    if !scale.is_finite() {
+        return None;
+    }
     let width = (size.width() * scale).ceil().clamp(1.0, super::EDGE as f32) as u32;
     let height = (size.height() * scale)
         .ceil()

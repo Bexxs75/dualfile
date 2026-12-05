@@ -87,3 +87,16 @@ In use: N MB → Belegt: N MB.
 - Keine neuen Abhängigkeiten ohne Rückfrage; falls doch nötig, `THIRD-PARTY-LICENSES.md` per `scripts/gen-third-party.py`.
 - Nicht pushen, nichts veröffentlichen, kein Forgejo/GitHub; nur lokal committen (Deutsch, Imperativ, wie die bisherigen Commits, Verweis `(#43)`).
 - Tests am besten als Nicht-Root; bei auffälligen Zufallsfehlern (Anakin-RAM) melden statt wiederholen.
+
+## Bekannte Einschränkung des SVG-Panic-Schutzes (Paket A4)
+
+`src-tauri/Cargo.toml` setzt im Release-Profil `panic = "abort"`. Deshalb kann
+`catch_unwind` in `thumbs/svg.rs` dort keine Panics abfangen: ein Renderer-Panic
+beendet den Prozess. Der Schutz greift nur bei Unwinding-Profilen. Vorprüfungen
+und Budgets bleiben aktiv, garantieren aber keine Panic-Isolation. Gemäß A4 kein
+Umbau des Release-Profils oder der Renderer-Isolation.
+
+Nur echte SVG-Fristüberschreitungen erzeugen Sitzungssperren; Abbruch, normale
+Fehler und fertige Worker-Ergebnisse erzeugen keine. Neue Revisionen räumen alte
+Sperren am selben Ort auf; bei 8192 Sperren wird die älteste verdrängt. Zusätzlich
+höchstens 256 `opacity`-Attribute je Dokument und nur endliche Skalierungsfaktoren.
