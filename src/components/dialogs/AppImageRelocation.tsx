@@ -1,0 +1,37 @@
+import { useEffect, useState } from "react";
+import { useRuntime, useT } from "../../app/context";
+import type { AppImageRelocationStatus } from "../../ipc/system";
+import { Modal } from "../Modal";
+
+export function AppImageRelocation({ hidden, onActiveChange }: { hidden: boolean; onActiveChange: (active: boolean) => void }) {
+  const { api } = useRuntime();
+  const tr = useT();
+  const [status, setStatus] = useState<AppImageRelocationStatus | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api.appimageRelocationStatus().then(result => {
+      if (active) { setStatus(result); onActiveChange(result.needed); }
+    }).catch(e => {
+      if (active) { setError(String(e)); onActiveChange(true); }
+    });
+    return () => { active = false; };
+  }, [api, onActiveChange]);
+  const later = () => { if (!busy) { setStatus(null); setError(""); onActiveChange(false); } };
+  const move = async () => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { await api.appimageRelocate(); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }
+  };
+  if (hidden || (!status?.needed && !error)) return null;
+  return <Modal title={tr("relocation.title")} onClose={later} closeDisabled={busy} footer={<>
+    <button className="tb" disabled={busy} onClick={later}>{tr("relocation.later")}</button>
+    <button className="tb primary" data-autofocus disabled={busy || !status?.needed} onClick={() => void move()}>{tr("relocation.move")}</button>
+  </>}>
+    <p className="muted">{tr("relocation.help")}</p>
+    {status && <dl className="props"><dt>{tr("relocation.source")}</dt><dd>{status.source}</dd><dt>{tr("relocation.target")}</dt><dd>{status.target}</dd></dl>}
+    {error && <p role="alert" className="field-error">{tr("relocation.failed", { message: error })}</p>}
+  </Modal>;
+}

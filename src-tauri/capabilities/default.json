@@ -126,6 +126,8 @@
     "allow-similar-suggest",
     "allow-similar-thumbnail",
     "allow-similar-trash",
+    "allow-appimage-relocation-status",
+    "allow-appimage-relocate",
     "allow-system-status",
     "allow-folder-integration-set",
     "allow-start-menu-set",

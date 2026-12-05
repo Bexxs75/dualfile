@@ -7,6 +7,8 @@ function fixture(appImage = true) {
   let settings = { ...defaultSettings };
   let busy = false;
   const api: SystemApi = {
+    appimageRelocationStatus: vi.fn(async () => ({ needed: false, source: null, target: null })),
+    appimageRelocate: vi.fn(async () => {}),
     systemStatus: vi.fn(async () => ({ appImage, startMenuExists: false, autostart: "off" as const })),
     folderIntegrationSet: vi.fn(async () => {}),
     startMenuSet: vi.fn(async () => {}), traySet: vi.fn(async () => true),

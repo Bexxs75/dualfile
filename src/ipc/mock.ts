@@ -2202,6 +2202,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   let autostart: import("./system").AutostartMode = "off";
   const api: MockApi = {
     ...createTerminalMock(),
+    appimageRelocationStatus: async () => ({ needed: false, source: null, target: null }),
+    appimageRelocate: async () => {},
     systemStatus: async () => ({ folderIntegration: { enabled: folderEnabled, otherOwner: false, error: null }, packaging: "plain", appImage: false, startMenuExists, autostart }),
     folderIntegrationSet: async enabled => { folderEnabled = enabled; },
     startMenuSet: async enabled => { startMenuExists = enabled; },

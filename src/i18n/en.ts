@@ -2,6 +2,14 @@ import type de from "./de";
 
 // Englische Texte. Der Typ erzwingt dieselben Schlüssel wie in `de.ts`.
 const en: Record<keyof typeof de, string> = {
+  "relocation.title": "Move Dualfile to your applications folder?",
+  "relocation.help": "Dualfile will be copied to ~/Applications and added to your application menu. Updates will be installed there. Dualfile will then restart.",
+  "relocation.move": "Move and restart",
+  "relocation.later": "Not now",
+  "relocation.source": "Source",
+  "relocation.target": "Destination",
+  "relocation.failed": "Could not move Dualfile: {message}",
+
   "menu.reason.archive": "Archive is read-only",
   "menu.reason.destination": "Destination archive is read-only",
   "menu.reason.single": "One target only",

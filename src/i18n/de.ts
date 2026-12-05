@@ -2,6 +2,13 @@
 // ein Test prüft es zusätzlich zur Laufzeit). Mehrzahl: `schlüssel.one` / `schlüssel.other`,
 // abgerufen über `t("schlüssel", { count })`. Platzhalter stehen in `{geschweiften Klammern}`.
 const de = {
+  "relocation.title": "Dualfile in den Programme-Ordner verschieben?",
+  "relocation.help": "Dualfile wird nach ~/Applications kopiert und ein Menüeintrag wird angelegt. Updates werden dort installiert. Anschließend startet Dualfile neu.",
+  "relocation.move": "Verschieben und neu starten",
+  "relocation.later": "Nicht jetzt",
+  "relocation.source": "Quelle",
+  "relocation.target": "Ziel",
+  "relocation.failed": "Dualfile konnte nicht verschoben werden: {message}",
   "menu.reason.archive": "Archiv ist schreibgeschützt",
   "menu.reason.destination": "Zielarchiv ist schreibgeschützt",
   "menu.reason.single": "Nur ein Ziel",

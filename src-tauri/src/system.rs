@@ -29,12 +29,13 @@ use tokio::sync::watch;
 pub static INSTALLING: RwLock<bool> = RwLock::new(false);
 // The sender exists only while checking/downloading. Removing it under this
 // mutex commits to installation, atomically excluding a late cancellation.
-static DOWNLOAD_CANCEL: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
+pub(crate) static DOWNLOAD_CANCEL: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
 struct InstallGuard;
 impl Drop for InstallGuard {
     fn drop(&mut self) {
+        let mut gate = INSTALLING.write().unwrap_or_else(|e| e.into_inner());
         *DOWNLOAD_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *INSTALLING.write().unwrap_or_else(|e| e.into_inner()) = false;
+        *gate = false;
     }
 }
 
@@ -62,6 +63,16 @@ pub struct UpdateProgress {
     downloaded: u64,
     total: Option<u64>,
     phase: &'static str,
+}
+
+pub(crate) fn integration_gate() -> io::Result<std::sync::RwLockReadGuard<'static, bool>> {
+    let gate = INSTALLING
+        .read()
+        .map_err(|_| io::Error::other("Installation gate unavailable"))?;
+    if *gate {
+        return Err(io::Error::other("Installation in progress"));
+    }
+    Ok(gate)
 }
 
 fn desktop() -> io::Result<DesktopEntry> {
@@ -139,6 +150,7 @@ pub async fn system_status() -> Result<SystemStatus, String> {
         });
     }
     tauri::async_runtime::spawn_blocking(|| {
+        let _gate = integration_gate().map_err(|e| e.to_string())?;
         let mut status = integration_status(
             desktop(),
             Autostart::from_env(),
@@ -153,10 +165,10 @@ pub async fn system_status() -> Result<SystemStatus, String> {
         if let Some(error) = &status.autostart_error {
             log::warn!("Autostart-Eintrag: {error}");
         }
-        status
+        Ok(status)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub async fn start_menu_set(enabled: bool) -> Result<(), String> {
@@ -164,6 +176,7 @@ pub async fn start_menu_set(enabled: bool) -> Result<(), String> {
         return Ok(());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let _gate = integration_gate().map_err(|e| e.to_string())?;
         let d = desktop().map_err(|e| e.to_string())?;
         if enabled {
             d.install(&desktop_entry::executable().map_err(|e| e.to_string())?)
@@ -183,6 +196,7 @@ pub async fn autostart_set(mode: autostart::Mode) -> Result<autostart::Mode, Str
         return crate::background_portal::set(mode).await;
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let _gate = integration_gate().map_err(|e| e.to_string())?;
         let entry = Autostart::from_env().map_err(|e| e.to_string())?;
         entry
             .set(
@@ -513,21 +527,18 @@ async fn install_update(
     // Reject only a second concurrent update here; do NOT raise the file-operation gate yet.
     // The gate (INSTALLING) is raised just before the replace, so the panes keep listing
     // normally during the (large) download instead of erroring for its whole duration.
+    let (cancel, mut cancelled) = watch::channel(false);
     {
-        let downloading = DOWNLOAD_CANCEL
+        let installing = INSTALLING.read().map_err(|_| "Update gate unavailable")?;
+        let mut downloading = DOWNLOAD_CANCEL
             .lock()
-            .map_err(|_| "Update gate unavailable")?
-            .is_some();
-        let installing = *INSTALLING.read().map_err(|_| "Update gate unavailable")?;
-        if downloading || installing {
+            .map_err(|_| "Update gate unavailable")?;
+        if downloading.is_some() || *installing {
             return Err("Update installation in progress".into());
         }
+        *downloading = Some(cancel);
     }
     let guard = InstallGuard;
-    let (cancel, mut cancelled) = watch::channel(false);
-    *DOWNLOAD_CANCEL
-        .lock()
-        .map_err(|_| "Update cancellation unavailable")? = Some(cancel);
     let download = async {
         let update = app
             .updater()
@@ -561,15 +572,6 @@ async fn install_update(
         _ = cancelled.changed() => return Err("Update cancelled".into()),
         result = download => result?,
     };
-    {
-        let mut cancellation = DOWNLOAD_CANCEL
-            .lock()
-            .map_err(|_| "Update cancellation unavailable")?;
-        if *cancelled.borrow() {
-            return Err("Update cancelled".into());
-        }
-        *cancellation = None;
-    }
     let _ = progress.send(UpdateProgress {
         downloaded: 0,
         total: None,
@@ -584,7 +586,14 @@ async fn install_update(
         if state.active_jobs_count() != 0 {
             return Err("File jobs are active".into());
         }
+        let mut cancellation = DOWNLOAD_CANCEL
+            .lock()
+            .map_err(|_| "Update cancellation unavailable")?;
+        if *cancelled.borrow() {
+            return Err("Update cancelled".into());
+        }
         *gate = true;
+        *cancellation = None;
     }
     update.install(bytes).map_err(|e| e.to_string())?;
     // Keep file operations locked until the frontend invokes the process plugin restart.

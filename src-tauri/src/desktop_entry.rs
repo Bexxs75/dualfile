@@ -103,7 +103,7 @@ impl DesktopEntry {
         self.home
             .join(format!(".local/share/applications/{ID}.desktop"))
     }
-    fn icon(&self) -> PathBuf {
+    pub(crate) fn icon(&self) -> PathBuf {
         self.home
             .join(format!(".local/share/icons/hicolor/128x128/apps/{ID}.png"))
     }

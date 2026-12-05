@@ -4,6 +4,7 @@
 mod anonymize;
 #[cfg(target_os = "linux")]
 mod app_id_migration;
+mod appimage_relocation;
 mod autostart;
 mod background_portal;
 mod close;
@@ -272,6 +273,10 @@ pub(crate) fn deliver_launch(app: &tauri::AppHandle, batch: launch_targets::Laun
 }
 
 pub fn run() {
+    if let Err(error) = appimage_relocation::receive_handoff() {
+        eprintln!("AppImage relocation handoff failed: {error}");
+        return;
+    }
     // Wayland application id = start-menu entry name, so the compositor finds the
     // entry (and its icon) for the title bar as well as the task bar.
     #[cfg(target_os = "linux")]
@@ -327,6 +332,8 @@ pub fn run() {
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_close,
+            appimage_relocation::appimage_relocation_status,
+            appimage_relocation::appimage_relocate,
             system::system_status,
             folder_integration::folder_integration_set,
             system::start_menu_set,

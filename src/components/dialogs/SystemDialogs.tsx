@@ -1,3 +1,4 @@
+import { AppImageRelocation } from "./AppImageRelocation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAppState, useLanguage, useRuntime, useT } from "../../app/context";
 import { isFinished } from "../../state/operations";
@@ -180,6 +181,7 @@ function AutostartPrompt() {
 }
 
 export function SystemUpdates() {
+  const [relocating, setRelocating] = useState(true);
   const { system, state } = useSystem();
   const tr = useT();
   const busyJobs = useAppState(s => s.jobs.jobs.some(job => !isFinished(job.state)));
@@ -225,7 +227,8 @@ export function SystemUpdates() {
       <progress ref={progressRef} className="update-progress" aria-label={tr("updates.downloading")} max={100} value={percent} />
       <p role="status" className="muted">{state.installed ? tr(relaunchFailed ? "updates.restartFailed" : "updates.installed") : progress?.phase === "install" ? tr("updates.installing") : <>{percent !== undefined ? `${percent} % · ` : ""}{tr(progress?.total ? "updates.bytes" : "updates.bytesUnknown", { downloaded: ((progress?.downloaded ?? 0) / 1e6).toFixed(1), total: ((progress?.total ?? 0) / 1e6).toFixed(1) })}</>}</p>
     </Modal>}
-    {state.prompt && !otherDialog && !notes && !state.installing && <StartMenuPrompt />}
-    {state.autostartPrompt && !state.prompt && !otherDialog && !notes && !state.installing && <AutostartPrompt />}
+    <AppImageRelocation hidden={otherDialog || notes || state.installing || busyJobs} onActiveChange={setRelocating} />
+    {state.prompt && !relocating && !otherDialog && !notes && !state.installing && <StartMenuPrompt />}
+    {state.autostartPrompt && !relocating && !state.prompt && !otherDialog && !notes && !state.installing && <AutostartPrompt />}
   </>;
 }
