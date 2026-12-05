@@ -647,6 +647,16 @@ pub struct SettingsDto {
     pub accent_automatic: bool,
     #[serde(default = "default_show_parent_entry")]
     pub show_parent_entry: bool,
+    #[serde(default = "default_thumb_size")]
+    pub thumb_size: String,
+    #[serde(default = "default_show_parent_entry")]
+    pub thumb_remember_view: bool,
+    #[serde(default = "default_thumb_max_file_mb")]
+    pub thumb_max_file_mb: u32,
+    #[serde(default = "default_thumb_remote")]
+    pub thumb_remote: String,
+    #[serde(default = "default_thumb_cache_limit_mb")]
+    pub thumb_cache_limit_mb: u32,
     #[serde(default = "default_terminal_height")]
     pub terminal_height: u32,
     #[serde(default = "default_terminal_shell")]
@@ -744,6 +754,22 @@ fn default_show_parent_entry() -> bool {
     true
 }
 
+fn default_thumb_size() -> String {
+    "m".into()
+}
+
+fn default_thumb_max_file_mb() -> u32 {
+    256
+}
+
+fn default_thumb_remote() -> String {
+    "ask".into()
+}
+
+fn default_thumb_cache_limit_mb() -> u32 {
+    512
+}
+
 fn default_terminal_height() -> u32 {
     260
 }
@@ -773,6 +799,11 @@ impl From<&settings::Settings> for SettingsDto {
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            thumb_size: s.thumb_size.clone(),
+            thumb_remember_view: s.thumb_remember_view,
+            thumb_max_file_mb: s.thumb_max_file_mb,
+            thumb_remote: s.thumb_remote.clone(),
+            thumb_cache_limit_mb: s.thumb_cache_limit_mb,
             terminal_height: s.terminal_height,
             terminal_shell: s.terminal_shell.clone(),
             terminal_colors: s.terminal_colors.clone(),
@@ -852,6 +883,11 @@ impl From<&SettingsDto> for settings::Settings {
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            thumb_size: s.thumb_size.clone(),
+            thumb_remember_view: s.thumb_remember_view,
+            thumb_max_file_mb: s.thumb_max_file_mb,
+            thumb_remote: s.thumb_remote.clone(),
+            thumb_cache_limit_mb: s.thumb_cache_limit_mb,
             terminal_height: s.terminal_height,
             terminal_shell: s.terminal_shell.clone(),
             terminal_colors: s.terminal_colors.clone(),
@@ -1548,6 +1584,33 @@ mod tests {
         );
         assert_eq!(value["fontSize"], 15);
         assert_eq!(value["showParentEntry"], false);
+        assert_eq!(value["thumbSize"], "m");
+        assert_eq!(value["thumbRememberView"], true);
+        assert_eq!(value["thumbMaxFileMb"], 256);
+        assert_eq!(value["thumbRemote"], "ask");
+        assert_eq!(value["thumbCacheLimitMb"], 512);
+        // A settings object from before the thumbnail keys still loads, with the defaults.
+        let mut before_thumbs = value.clone();
+        for key in [
+            "thumbSize",
+            "thumbRememberView",
+            "thumbMaxFileMb",
+            "thumbRemote",
+            "thumbCacheLimitMb",
+        ] {
+            before_thumbs.as_object_mut().unwrap().remove(key);
+        }
+        let before_thumbs: SettingsDto = serde_json::from_value(before_thumbs).unwrap();
+        assert_eq!(
+            (
+                before_thumbs.thumb_size.as_str(),
+                before_thumbs.thumb_remember_view,
+                before_thumbs.thumb_max_file_mb,
+                before_thumbs.thumb_remote.as_str(),
+                before_thumbs.thumb_cache_limit_mb
+            ),
+            ("m", true, 256, "ask", 512)
+        );
         assert_eq!(value["terminalHeight"], 420);
         assert_eq!(value["terminalShell"], "login");
         assert_eq!(value["terminalColors"], "amber");

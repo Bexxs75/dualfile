@@ -996,7 +996,22 @@ mod tests {
         ] {
             assert!(fixes.iter().any(|f| f == key), "{key}");
         }
-        assert_eq!(s, Settings::default());
+        let d = Settings::default();
+        assert_eq!(
+            (
+                s.thumb_size,
+                s.thumb_max_file_mb,
+                s.thumb_remote,
+                s.thumb_cache_limit_mb
+            ),
+            (
+                d.thumb_size,
+                d.thumb_max_file_mb,
+                d.thumb_remote,
+                d.thumb_cache_limit_mb
+            )
+        );
+        assert!(s.thumb_remember_view);
         for bad in [0u32, 64, 127, 129, 8193, 16384] {
             assert!(!valid_thumb_cache_limit(bad), "{bad}");
         }

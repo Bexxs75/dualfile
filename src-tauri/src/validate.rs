@@ -245,6 +245,13 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     if !["de", "en", "auto"].contains(&s.language.as_str()) {
         return Err(bad_settings("Sprache"));
     }
+    if !dualfile_core::settings::THUMB_SIZES.contains(&s.thumb_size.as_str())
+        || !dualfile_core::settings::THUMB_MAX_FILE_MB.contains(&s.thumb_max_file_mb)
+        || !dualfile_core::settings::THUMB_REMOTE_MODES.contains(&s.thumb_remote.as_str())
+        || !dualfile_core::settings::valid_thumb_cache_limit(s.thumb_cache_limit_mb)
+    {
+        return Err(bad_settings("Miniaturen"));
+    }
     if !["auto", "bash", "login"].contains(&s.terminal_shell.as_str()) {
         return Err(bad_settings("Terminal-Shell"));
     }
@@ -580,6 +587,32 @@ mod tests {
         assert!(!dto.show_gid_column);
     }
 
+    #[test]
+    fn thumbnail_settings_are_validated_and_roundtrip() {
+        let mut s = settings();
+        validate_settings(&s).unwrap();
+        s.thumb_size = "l".into();
+        s.thumb_remember_view = false;
+        s.thumb_max_file_mb = 1024;
+        s.thumb_remote = "always".into();
+        s.thumb_cache_limit_mb = 8192;
+        validate_settings(&s).unwrap();
+        let core = dualfile_core::settings::Settings::from(&s);
+        assert_eq!(SettingsDto::from(&core), s);
+        for change in [
+            |s: &mut SettingsDto| s.thumb_size = "xl".into(),
+            |s: &mut SettingsDto| s.thumb_max_file_mb = 100,
+            |s: &mut SettingsDto| s.thumb_remote = "maybe".into(),
+            |s: &mut SettingsDto| s.thumb_cache_limit_mb = 100,
+            |s: &mut SettingsDto| s.thumb_cache_limit_mb = 200,
+            |s: &mut SettingsDto| s.thumb_cache_limit_mb = 9000,
+        ] {
+            let mut bad = settings();
+            change(&mut bad);
+            assert!(validate_settings(&bad).is_err());
+        }
+    }
+
     fn settings() -> SettingsDto {
         SettingsDto {
             sidebar_mode: "full".into(),
@@ -595,6 +628,11 @@ mod tests {
             accent: "#4f8cff".into(),
             accent_automatic: false,
             show_parent_entry: true,
+            thumb_size: "m".into(),
+            thumb_remember_view: true,
+            thumb_max_file_mb: 256,
+            thumb_remote: "ask".into(),
+            thumb_cache_limit_mb: 512,
             terminal_height: 260,
             terminal_shell: "auto".into(),
             terminal_colors: "green".into(),
