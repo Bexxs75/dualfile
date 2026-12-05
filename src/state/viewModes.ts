@@ -2,6 +2,7 @@
 // Ordner liegt im localStorage (höchstens 500 Einträge, die ältesten fallen heraus); jeder Zugriff ist
 // abgesichert, denn der Speicher kann gesperrt, voll oder kaputt sein.
 import type { ThumbSize } from "../ipc/types";
+import { parseRemotePath, type RemoteConnections } from "./paths";
 
 export type ViewMode = "details" | "thumbs";
 
@@ -30,14 +31,25 @@ export const THUMB_METRICS: Record<ThumbSize, { tile: number; preview: number }>
 
 export const stepSize = (size: ThumbSize, direction: 1 | -1): ThumbSize => SIZES[Math.max(0, Math.min(2, SIZES.indexOf(size) + direction))]!;
 
-type Stored = [key: string, size: ThumbSize];
+/** Eintrag im Speicher: Schlüssel, Modus, ausdrücklich gewählte Größe (null = Standard). */
+type Stored = [key: string, mode: ViewMode, size: ThumbSize | null];
+export interface RememberedView { mode: ViewMode; size: ThumbSize | null }
+
+const isSize = (value: unknown): value is ThumbSize => SIZES.includes(value as ThumbSize);
 
 function read(): Stored[] {
   try {
     const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(VIEW_STORAGE_KEY);
     const data: unknown = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(data)) return [];
-    return data.filter((item): item is Stored => Array.isArray(item) && typeof item[0] === "string" && SIZES.includes(item[1] as ThumbSize));
+    const out: Stored[] = [];
+    for (const item of data as unknown[]) {
+      if (!Array.isArray(item) || typeof item[0] !== "string") continue;
+      // Alte Form: [Schlüssel, Größe] = Miniaturen in dieser Größe.
+      if (isSize(item[1])) out.push([item[0], "thumbs", item[1]]);
+      else if ((item[1] === "details" || item[1] === "thumbs") && (item[2] === null || isSize(item[2]))) out.push([item[0], item[1], item[2]]);
+    }
+    return out;
   } catch {
     return [];
   }
@@ -51,18 +63,36 @@ function write(entries: Stored[]): void {
   }
 }
 
-/** Gemerkte Thumbnail-Größe des Ordners; null = Standard (Details). Nur Miniaturen werden gespeichert. */
-export function rememberedView(path: string): ThumbSize | null {
-  return read().find(([key]) => key === path)?.[1] ?? null;
+/** Normalisiert einen Pfad für den Schlüssel: doppelte und abschließende Schrägstriche entfallen. */
+const normalizePath = (path: string): string => {
+  const cleaned = path.replace(/\/{2,}/g, "/");
+  return cleaned.length > 1 ? cleaned.replace(/\/+$/, "") || "/" : cleaned;
+};
+
+/**
+ * Stabiler Schlüssel eines Ordners: lokal der normalisierte Pfad, auf einem Fernziel das Verbindungsprofil
+ * samt normalisiertem Innenpfad (die Verbindungs-ID im Pfad ändert sich mit jeder neuen Verbindung).
+ */
+export function viewKey(path: string, connections: RemoteConnections = {}): string {
+  const remote = parseRemotePath(path);
+  if (!remote) return normalizePath(path);
+  const profile = connections[remote.id]?.profile.id;
+  return profile ? `${remote.protocol}:profile=${profile}!${normalizePath(remote.inner)}` : path;
 }
 
-/** Merkt den Ordner mit Miniaturansicht (jüngster Eintrag zuletzt). */
-export function rememberView(path: string, size: ThumbSize): void {
-  write([...read().filter(([key]) => key !== path), [path, size]]);
+/** Gemerkte Ansicht des Ordners; null = nichts gemerkt (Details, Standardgröße). */
+export function rememberedView(key: string): RememberedView | null {
+  const found = read().find(([k]) => k === key);
+  return found ? { mode: found[1], size: found[2] } : null;
 }
 
-export function forgetView(path: string): void {
+/** Merkt Modus und Größe des Ordners (jüngster Eintrag zuletzt). */
+export function rememberView(key: string, mode: ViewMode, size: ThumbSize | null): void {
+  write([...read().filter(([k]) => k !== key), [key, mode, size]]);
+}
+
+export function forgetView(key: string): void {
   const entries = read();
-  const rest = entries.filter(([key]) => key !== path);
+  const rest = entries.filter(([k]) => k !== key);
   if (rest.length !== entries.length) write(rest);
 }

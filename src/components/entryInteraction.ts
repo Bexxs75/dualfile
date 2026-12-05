@@ -17,6 +17,9 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
     if (event.dataTransfer) event.dataTransfer.dropEffect = event.shiftKey ? "move" : "copy";
   };
   return {
+    // Gemeinsame Kennung für Detailzeile und Kachel: native Drops von außen finden damit den Ordner unter dem Zeiger.
+    "data-entry-pane": w,
+    "data-entry-index": index,
     draggable: entry.name !== "..",
     onClick: (event: MouseEvent) => controller.clickRow(w, index, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey }),
     onDoubleClick: () => controller.activateRow(w, index),

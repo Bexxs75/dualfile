@@ -3,8 +3,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { activeTabOf } from "./app/state";
-import type { DualfileApi } from "./ipc/api";
+import type { DualfileApi, NativeDropEvent } from "./ipc/api";
 import type { Entry } from "./ipc/types";
+import { MB, THUMB_GAP, THUMB_PAD } from "./state/thumbs";
 import { VIEW_STORAGE_KEY } from "./state/viewModes";
 import { DOCS, DOWNLOADS, HOME, setupApp } from "./test-utils";
 
@@ -27,7 +28,7 @@ async function setup(opts: { settings?: Parameters<typeof setupApp>[0] extends i
   });
   return { ...app, calls };
 }
-type App = Awaited<ReturnType<typeof setup>>;
+type App = Awaited<ReturnType<typeof setupApp>>;
 const show = (app: App, entries: Entry[], w: 0 | 1 = 0) => {
   const path = activeTabOf(app.runtime.store.getState(), w).path;
   act(() => app.runtime.store.dispatch({ type: "listing", w, path, entries }));
@@ -99,7 +100,7 @@ describe("remembering per folder (#43)", () => {
     const app = await setup();
     thumbsOn(app);
     act(() => app.runtime.controller.setThumbSize(0, "l"));
-    expect(JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY)!)).toEqual([[expect.stringContaining("Dokumente"), "l"]]);
+    expect(JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY)!)).toEqual([[expect.stringContaining("Dokumente"), "thumbs", "l"]]);
     await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
     expect(app.runtime.store.getState().view[0].mode).toBe("details");
     await act(async () => { await app.runtime.controller.navigateTo(0, DOCS); });
@@ -114,7 +115,7 @@ describe("remembering per folder (#43)", () => {
     expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBeNull();
   });
   test("off: an existing entry is not applied", async () => {
-    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify([[DOCS, "s"]]));
+    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify([[DOCS, "thumbs", "s"]]));
     const app = await setup({ settings: { thumbRememberView: false } });
     expect(app.runtime.store.getState().view[0].mode).toBe("details");
   });
@@ -126,7 +127,7 @@ describe("remembering per folder (#43)", () => {
     expect(JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY) ?? "[]")).toEqual([]);
   });
   test("a remembered view is used when the app starts", async () => {
-    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify([[DOCS, "s"]]));
+    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify([[DOCS, "thumbs", "s"]]));
     const app = await setup();
     await waitFor(() => expect(app.runtime.store.getState().view[0]).toMatchObject({ mode: "thumbs", size: "s" }));
   });
@@ -306,5 +307,148 @@ describe("settings (#43)", () => {
     await app.user.click(within(dialog).getByRole("button", { name: /Clear thumbnail cache/ }));
     await app.user.click(within(dialog).getByRole("button", { name: "Clear now" }));
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("review findings THUMB-001..006 (#43)", () => {
+  const profile = (id: string) => ({ profile: { id, name: "NAS", protocol: "sftp", host: "nas" } as never, connected: true, endpoint: "" });
+  const goTo = (app: App, path: string, entries: Entry[]) => {
+    act(() => app.runtime.store.dispatch({ type: "window", w: 0, update: win => ({ ...win, tabs: win.tabs.map((t, i) => (i === win.activeTab ? { ...t, path } : t)) }) }));
+    act(() => app.runtime.store.dispatch({ type: "listing", w: 0, path, entries }));
+  };
+
+  test("THUMB-001: a native drop onto a folder tile targets that folder", async () => {
+    let fire: (e: NativeDropEvent) => void = () => {};
+    const app = await setupApp({ language: "en", left: DOCS, right: DOWNLOADS, wrap: api => ({ ...api, onNativeDrop: h => { fire = h; return () => {}; } }) });
+    const path = activeTabOf(app.runtime.store.getState(), 0).path;
+    act(() => app.runtime.store.dispatch({ type: "listing", w: 0, path, entries: [entry("Alben", "dir"), ...pics(3)] }));
+    act(() => app.runtime.controller.setViewMode(0, "thumbs"));
+    const spy = vi.fn<(x: number, y: number) => Element | null>();
+    (document as unknown as { elementFromPoint: typeof spy }).elementFromPoint = spy;
+    try {
+      spy.mockReturnValue(app.pane(0).querySelector('.tile[aria-label="Alben"]'));
+      act(() => fire({ type: "over", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
+      expect(app.runtime.store.getState().drag).toMatchObject({ external: true, folder: { name: "Alben" } });
+      act(() => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
+      expect(app.runtime.store.getState().dialog).toMatchObject({ kind: "transfer", plan: { destination: `${path}/Alben` } });
+    } finally {
+      delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+    }
+  });
+
+  test("THUMB-002: after changing the largest image the new batch starts only once the setting is saved, and too large tiles are asked again", async () => {
+    const events: string[] = [];
+    const app = await setupApp({
+      language: "en", left: DOCS, right: DOWNLOADS, settings: { thumbMaxFileMb: 64 },
+      wrap: (api): DualfileApi => ({
+        ...api,
+        saveSettings: async settings => { events.push(`save:${settings.thumbMaxFileMb}`); return api.saveSettings(settings); },
+        thumbnailGet: (batch, path, allowRemote) => { events.push(`get:${path.split("/").pop()}`); return api.thumbnailGet(batch, path, allowRemote); },
+      }),
+    });
+    show(app, [entry("big.jpg", "file", 100 * MB)]);
+    act(() => app.runtime.controller.setViewMode(0, "thumbs"));
+    await waitFor(() => expect(within(app.pane(0)).getByText("Larger than 64 MB")).toBeInTheDocument());
+    expect(events).not.toContain("get:big.jpg");
+    act(() => app.runtime.controller.updateSettings(s => ({ ...s, thumbMaxFileMb: 256 })));
+    await waitFor(() => expect(events).toContain("get:big.jpg"));
+    expect(events).toContain("save:256");
+    expect(events.indexOf("save:256")).toBeLessThan(events.indexOf("get:big.jpg"));
+    await waitFor(() => expect(within(app.pane(0)).queryByText("Larger than 64 MB")).toBeNull());
+  });
+
+  test("THUMB-003: a remote folder keeps its view after reconnecting (new connection id, same profile)", async () => {
+    const app = await setup();
+    const connect = (id: string) => act(() => app.runtime.store.dispatch({ type: "connections", entries: [], remote: { [id]: profile("p1") } }));
+    connect("c1");
+    goTo(app, "sftp:c1!/photos", pics(3));
+    act(() => app.runtime.controller.setViewMode(0, "thumbs"));
+    act(() => app.runtime.controller.setThumbSize(0, "l"));
+    await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+    expect(app.runtime.store.getState().view[0].mode).toBe("details");
+    connect("c2");
+    goTo(app, "sftp:c2!/photos", pics(3));
+    await waitFor(() => expect(app.runtime.store.getState().view[0]).toMatchObject({ mode: "thumbs", size: "l" }));
+  });
+
+  test("THUMB-006: size is remembered even when the folder is switched to details", async () => {
+    const app = await setup();
+    act(() => app.runtime.controller.setThumbSize(0, "l"));
+    act(() => app.runtime.controller.setViewMode(0, "details"));
+    await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+    await act(async () => { await app.runtime.controller.navigateTo(0, DOCS); });
+    expect(app.runtime.store.getState().view[0]).toMatchObject({ mode: "details", size: "l" });
+    act(() => app.runtime.controller.setViewMode(0, "thumbs"));
+    expect(app.runtime.controller.thumbSizeOf(0)).toBe("l");
+    expect(JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY)!)).toEqual([[expect.stringContaining("Dokumente"), "thumbs", "l"]]);
+  });
+
+  describe("THUMB-005: the cursor is revealed", () => {
+    const tops = new WeakMap<Element, number>();
+    const protoTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    const protoClient = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+    const protoOffset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!;
+    beforeEach(() => {
+      Object.defineProperty(HTMLElement.prototype, "scrollTop", { configurable: true, get() { return this.classList.contains("thumbs") ? tops.get(this) ?? 0 : protoTop.get!.call(this); }, set(v: number) { if (this.classList.contains("thumbs")) tops.set(this, v); } });
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() { return this.classList.contains("thumbs") ? 400 : protoClient.get!.call(this); } });
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get() { return this.classList.contains("tile") ? 120 : protoOffset.get!.call(this); } });
+    });
+    afterEach(() => {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollTop;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
+    });
+    const focusAt = (app: App, focus: number) => act(() => app.runtime.store.dispatch({ type: "selection", w: 0, update: s => ({ ...s, focus }) }));
+    const grid = (app: App) => app.pane(0).querySelector<HTMLElement>(".thumbs")!;
+    const expectVisible = (app: App, index: number) => {
+      const el = grid(app);
+      const top = THUMB_PAD + Math.floor(index / 5) * (120 + THUMB_GAP);
+      expect(el.scrollTop).toBeGreaterThan(0);
+      expect(top).toBeGreaterThanOrEqual(el.scrollTop);
+      expect(top + 120).toBeLessThanOrEqual(el.scrollTop + 400);
+    };
+
+    test("switching from details with a far cursor scrolls the grid to it", async () => {
+      const app = await setup();
+      show(app, pics(200));
+      focusAt(app, 150);
+      thumbsOn(app);
+      await waitFor(() => expectVisible(app, 150));
+    });
+    test("End on the last entry reveals it again after the grid was scrolled away", async () => {
+      const app = await setup();
+      show(app, pics(200));
+      focusAt(app, 200);
+      thumbsOn(app);
+      await waitFor(() => expectVisible(app, 200));
+      act(() => { grid(app).scrollTop = 0; });
+      fireEvent.keyDown(grid(app), { key: "End" });
+      await waitFor(() => expectVisible(app, 200));
+    });
+    test("scrolling by hand does not snap back to the cursor", async () => {
+      const app = await setup();
+      show(app, pics(200));
+      focusAt(app, 150);
+      thumbsOn(app);
+      await waitFor(() => expectVisible(app, 150));
+      act(() => { grid(app).scrollTop = 0; fireEvent.scroll(grid(app)); });
+      show(app, pics(200));
+      await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+      expect(grid(app).scrollTop).toBe(0);
+    });
+    test("reverse: switching from thumbnails to details scrolls the detail list to the cursor row", async () => {
+      const app = await setup();
+      show(app, pics(200));
+      focusAt(app, 150);
+      thumbsOn(app);
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = function (this: Element) { scrolled(this.id); };
+      try {
+        act(() => app.runtime.controller.setViewMode(0, "details"));
+        await waitFor(() => expect(scrolled).toHaveBeenCalledWith("pane0-row-150"));
+      } finally {
+        delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
+      }
+    });
   });
 });

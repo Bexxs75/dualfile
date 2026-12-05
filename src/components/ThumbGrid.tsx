@@ -102,6 +102,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const remote = parseRemotePath(path) !== null;
   const remoteMode = settings.thumbRemote ?? "ask";
   const maxMb = settings.thumbMaxFileMb ?? 256;
+  const cacheMb = settings.thumbCacheLimitMb ?? 512;
   const [loadedRemote, setLoadedRemote] = useState<string | null>(null);
   const allowRemote = !remote || remoteMode === "always" || (remoteMode === "ask" && loadedRemote === path);
   const ref = useRef<HTMLDivElement>(null);
@@ -155,30 +156,51 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
     controller.setGridColumns(w, cols);
     controller.setPageSize(w, Math.max(1, Math.floor(height / stride) - 1) * cols);
   }, [controller, w, cols, height, stride]);
-  useEffect(() => {
+  // Cursor sichtbar machen: beim Einhängen des Rasters (Wechsel von Details), bei Fokus- und Ordnerwechsel und nach
+  // Navigationstasten (auch Home/End bei unverändertem Fokus). Beim normalen Scrollen springt nichts zurück.
+  const mounting = useRef(true);
+  const reveal = () => {
+    const el = ref.current;
+    if (!el || el.clientHeight <= 0) return;
+    const top = THUMB_PAD + Math.floor(focusIndex / cols) * stride;
+    if (top - THUMB_PAD < el.scrollTop) el.scrollTop = Math.max(0, top - THUMB_PAD);
+    else if (top + stride - THUMB_GAP + THUMB_PAD > el.scrollTop + el.clientHeight) el.scrollTop = top + stride - THUMB_GAP + THUMB_PAD - el.clientHeight;
+    syncScroll();
+  };
+  const revealRef = useRef(reveal);
+  revealRef.current = reveal;
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries.length === 0) return;
-    if (prevFocus.current !== focusIndex || prevPath.current !== listing.path) {
+    if (mounting.current || prevFocus.current !== focusIndex || prevPath.current !== listing.path) {
       prevFocus.current = focusIndex;
       prevPath.current = listing.path;
-      const top = THUMB_PAD + Math.floor(focusIndex / cols) * stride;
-      if (el.clientHeight > 0) {
-        if (top - THUMB_PAD < el.scrollTop) el.scrollTop = Math.max(0, top - THUMB_PAD);
-        else if (top + stride - THUMB_GAP + THUMB_PAD > el.scrollTop + el.clientHeight) el.scrollTop = top + stride - THUMB_GAP + THUMB_PAD - el.clientHeight;
-        syncScroll();
-      }
+      reveal();
+      // Beim Einhängen erst abschließen, wenn Layout und Reihenhöhe gemessen sind.
+      if (mounting.current && el.clientHeight > 0 && measured > 0) mounting.current = false;
     }
-  }, [entries, focusIndex, cols, stride, listing.path]);
+  }, [entries, focusIndex, cols, stride, measured, listing.path]);
+  const NAV_KEYS = new Set(["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
   // Laden: ein Lader je Ordner, Neuladen und Erlaubnis; beim Verlassen wird sein Stapel abgebrochen.
+  // Das Backend liest die Grenzen beim Anlegen eines Stapels aus den gespeicherten Einstellungen: ein neuer Lader
+  // startet erst, nachdem geänderte Grenzen gespeichert sind.
+  const limitKey = `${maxMb}/${cacheMb}`;
+  const [syncedKey, setSyncedKey] = useState(limitKey);
+  useEffect(() => {
+    if (syncedKey === limitKey) return;
+    let live = true;
+    void controller.saveNow().catch(() => {}).then(() => { if (live) setSyncedKey(limitKey); });
+    return () => { live = false; };
+  }, [controller, limitKey, syncedKey]);
   const [loader, setLoader] = useState<ThumbLoader | null>(null);
   const [, repaint] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
-    if (archive) { setLoader(null); return; }
+    if (archive || syncedKey !== limitKey) { setLoader(null); return; }
     const next = new ThumbLoader(api, { remote, allowRemote, maxMb });
     setLoader(next);
     return () => next.dispose();
-  }, [api, path, archive, remote, allowRemote, maxMb, view.reload]);
+  }, [api, path, archive, remote, allowRemote, maxMb, syncedKey, limitKey, view.reload]);
   useEffect(() => loader?.subscribe(repaint), [loader]);
 
   const dir = listing.path ?? path;
@@ -256,6 +278,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
         style={{ "--tc": cols, "--th": `${metrics.preview}px`, "--thumb-gap": `${THUMB_GAP}px`, "--thumb-pad": `${THUMB_PAD}px`, "--stride": `${stride}px` } as CSSProperties}
         onFocus={() => controller.setActive(w)}
         onScroll={syncScroll}
+        onKeyDown={event => { if (NAV_KEYS.has(event.key)) setTimeout(() => revealRef.current(), 0); }}
         onContextMenu={event => {
           event.preventDefault();
           controller.openContextMenu(w, null, event.clientX, event.clientY);

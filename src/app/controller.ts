@@ -29,7 +29,7 @@ import { suggestPackBase } from "../state/pack";
 import * as sel from "../state/selection";
 import { formatSort, toggleSort, visibleSort, type SortKey } from "../state/sort";
 import * as tabs from "../state/tabs";
-import { forgetView, rememberView, rememberedView, stepSize, type ViewMode } from "../state/viewModes";
+import { forgetView, rememberView, rememberedView, stepSize, viewKey, type ViewMode } from "../state/viewModes";
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
 import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
@@ -573,13 +573,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const thumbSizeOf = (w: WinIdx): ThumbSize => get().view[w].size ?? defaultThumbSize();
   const viewKeys: [string | null, string | null] = [null, null];
 
-  /** Schreibt die Ansicht des Ordners in den Speicher, solange „je Ordner merken“ gilt. */
+  /** Stabiler Speicherschlüssel des Ordners (Fernziele über das Verbindungsprofil, nicht über die flüchtige Verbindungs-ID). */
+  const viewKeyOf = (path: string): string => viewKey(path, get().remoteConnections);
+  /** Schreibt Modus und Größe des Ordners in den Speicher, solange „je Ordner merken“ gilt. */
   function persistView(w: WinIdx): void {
     const state = get();
     if (state.settings.thumbRememberView === false || state.view[w].forget) return;
-    const path = activeTabOf(state, w).path;
-    if (state.view[w].mode === "thumbs") rememberView(path, thumbSizeOf(w));
-    else forgetView(path);
+    const key = viewKeyOf(activeTabOf(state, w).path);
+    const { mode, size } = state.view[w];
+    // Details ohne ausdrücklich gewählte Größe sind der Standard und brauchen keinen Eintrag.
+    if (mode === "details" && size === null) forgetView(key);
+    else rememberView(key, mode, mode === "thumbs" ? thumbSizeOf(w) : size);
   }
   function setViewMode(w: WinIdx, mode: ViewMode): void {
     dispatch({ type: "view", w, patch: { mode } });
@@ -595,7 +599,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function setViewRemember(w: WinIdx, remember: boolean): void {
     dispatch({ type: "view", w, patch: { forget: !remember } });
     if (remember) persistView(w);
-    else forgetView(activeTabOf(get(), w).path);
+    else forgetView(viewKeyOf(activeTabOf(get(), w).path));
   }
   function reloadThumbnails(w: WinIdx): void {
     dispatch({ type: "view", w, patch: { reload: get().view[w].reload + 1 } });
@@ -619,8 +623,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (current.forget) dispatch({ type: "view", w, patch: { forget: false } });
       return;
     }
-    const size = rememberedView(activeTabOf(state, w).path);
-    const mode: ViewMode = size ? "thumbs" : "details";
+    const remembered = rememberedView(viewKeyOf(activeTabOf(state, w).path));
+    const mode: ViewMode = remembered?.mode ?? "details";
+    const size = remembered?.size ?? null;
     if (current.mode === mode && current.size === size && !current.forget) return;
     dispatch({ type: "view", w, patch: { mode, size, forget: false } });
   }
@@ -813,8 +818,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const pane = el?.closest<HTMLElement>("[data-pane]");
     if (!el || !pane) return null;
     const w: WinIdx = pane.dataset.pane === "1" ? 1 : 0;
-    const match = /^pane[01]-row-(\d+)$/.exec(el.closest<HTMLElement>('[role="row"]')?.id ?? "");
-    const entry = match ? entriesOf(w)[Number(match[1])] : undefined;
+    const holder = el.closest<HTMLElement>("[data-entry-index]");
+    const index = holder && holder.dataset.entryPane === pane.dataset.pane ? Number(holder.dataset.entryIndex) : NaN;
+    const entry = Number.isInteger(index) ? entriesOf(w)[index] : undefined;
     const folder = entry && entry.kind === "dir" && entry.name !== ".." ? { name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) } : null;
     return { w, folder };
   }

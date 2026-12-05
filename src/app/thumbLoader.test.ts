@@ -86,6 +86,30 @@ describe("ThumbLoader (#43)", () => {
     expect(loader.get("k0")).toBeUndefined();
     expect(loader.done).toBe(0);
   });
+  test("a late answer of a replaced batch neither overwrites a finished picture nor counts (THUMB-004)", async () => {
+    const api = fakeApi();
+    const loader = new ThumbLoader(api, local);
+    loader.update(range(0, 4));
+    const old = api.calls.slice(0, THUMB_CONCURRENCY);
+    loader.update(range(2, 4));
+    const fresh = api.calls.slice(THUMB_CONCURRENCY);
+    expect(fresh.map(c => c.path)).toEqual(["/d/2.jpg", "/d/3.jpg"]);
+    fresh[0]!.resolve(ok());
+    await settle();
+    expect(loader.get("k2")).toMatchObject({ kind: "ok" });
+    expect(loader.done).toBe(1);
+    // the cancelled batch answers late: unreadable must not replace the preview, nothing is counted
+    old[2]!.resolve({ status: "unreadable" });
+    old[0]!.resolve({ status: "unreadable" });
+    await settle();
+    expect(loader.get("k2")).toMatchObject({ kind: "ok" });
+    expect(loader.get("k0")).toBeUndefined();
+    expect(loader.done).toBe(1);
+    // and the still running request of the new batch is not mistaken for the old one
+    fresh[1]!.resolve(ok());
+    await settle();
+    expect(loader.get("k3")).toMatchObject({ kind: "ok" });
+  });
   test("staying within the wanted pictures keeps the batch", () => {
     const api = fakeApi();
     const loader = new ThumbLoader(api, local);
