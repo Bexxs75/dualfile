@@ -5,29 +5,18 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
 ### Added
 
-- Folder thumbnails now support bounded SVG previews (without text or resource references) and the first page of TIFF files, including 16-bit, CMYK and RGB float images. Unsafe or oversized documents fall back to “Can’t be read”.
-
+- Thumbnail view (#43): each pane can now switch between Details and Thumbnails (view menu, command palette). Thumbnails shows a virtualized tile grid with the preview, file name and extension; folders and the parent entry are tiles too. Three sizes (Small, Medium, Large) are available; view and size are remembered per folder (can be switched off with "Remember view per folder"). Previews are cached on disk (longest edge 320 px, user-only permissions) with a configurable limit and a "Clear thumbnail cache" command. New settings: maximum source file size (64, 256 or 1024 MB, `thumbMaxFileMb`), cache limit (128 to 8192 MB, `thumbCacheLimitMb`) and the behaviour on remote locations (ask, never, always; default ask). Remote previews are never loaded automatically, only files up to 5 MB and at most 200 per batch, and network mounts are treated as remote. Unsupported, oversized or damaged files show a symbol or "Can’t be read" instead of a preview.
+- Thumbnails support JPG, PNG, WebP, GIF and BMP, bounded SVG previews (without text or resource references) and the first page of TIFF files, including 16-bit, CMYK and RGB float images.
 - RAW thumbnails from embedded JPEG previews in CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF and PEF files, with EXIF orientation and bounded parsing. Sensor data is never developed; files without a readable supported JPEG preview show “Can’t be read”. HEIC/HEIF still use symbol tiles.
-
-- Image thumbnails inside built-in archives, with bounded extraction, cancellation, compression-ratio protection and archive revision cache keys. Plugin archives remain excluded because their API cannot bound extraction.
+- Image thumbnails inside built-in archives (ZIP, TAR including gzip/bzip2/xz, 7Z, RAR), with bounded extraction, cancellation, compression-ratio protection and archive revision cache keys. Plugin archives remain excluded because their API cannot bound extraction.
 - Optional local video thumbnails for MP4, MKV, MOV, AVI, WebM and M4V using system ffmpeg, with a ten-second deadline and bounded output. No decoder is bundled; remote and archived videos keep their icons.
-
-- AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
+- AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten. The menu entry keeps pointing to `~/Applications/Dualfile.AppImage` while that file exists, and expected installation locks during relocation or updates are retried quietly.
 
 ### Fixed
-
-- SVG thumbnails can be retried after cancellation or normal errors; only deadline expiry blocks a revision. Stale blocks are removed and the oldest block is evicted at capacity. Limit opacity layers and reject non-finite preview scales.
-
-- Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember timed-out revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
-
-- RAW previews now handle the Canon CR3 preview UUID layout correctly, preserve valid previews alongside malformed optional metadata, and select the smallest embedded JPEG with a shorter side of at least 320 pixels (otherwise the largest).
-
-- Fix video thumbnails for MP4/MOV with trailing indexes using seekable ffmpeg input; exempt local videos from the image size limit, harden helper execution, and correct plugin archive fallback and archive replacement invalidation.
-
-- Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
-- Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.
 
 - Opening folders from other programs: if Dualfile was already the default for folders when the setting is turned on, turning it off now clears that default instead of leaving Dualfile in place.
 - Checking the setting no longer rewrites the start-menu entry and the service file every time; they are only written when they changed.
