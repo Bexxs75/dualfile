@@ -271,6 +271,18 @@ pub(crate) fn decode_stream<R: Read + Seek>(
     job: &JobHandle,
     bytes: &AtomicU64,
 ) -> std::result::Result<DynamicImage, ScanIssue> {
+    decode_stream_oriented(stream, length, format, job, bytes, None)
+}
+
+/// An outer RAW orientation overrides JPEG EXIF; apply exactly one transform.
+pub(crate) fn decode_stream_oriented<R: Read + Seek>(
+    stream: R,
+    length: u64,
+    format: ImageFormat,
+    job: &JobHandle,
+    bytes: &AtomicU64,
+    outer_orientation: Option<image::metadata::Orientation>,
+) -> std::result::Result<DynamicImage, ScanIssue> {
     guarded(|| {
         let invalid = |_| ScanIssue::Io(io::ErrorKind::InvalidData);
         let input = CheckedReader {
@@ -296,7 +308,7 @@ pub(crate) fn decode_stream<R: Read + Seek>(
         if job.checkpoint() {
             return Err(ScanIssue::Io(io::ErrorKind::Interrupted));
         }
-        img.apply_orientation(orientation);
+        img.apply_orientation(outer_orientation.unwrap_or(orientation));
         Ok(img)
     })
 }

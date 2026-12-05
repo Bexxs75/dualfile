@@ -3,7 +3,8 @@
 //! The decoder is shared with the similar-image scan (`similar::decode_stream`: bounded reads,
 //! cooperative cancellation, strict dimension and allocation limits). Preview edge, format
 //! and cache layout are fixed here; the UI scales the one cached size. No shell, no external
-//! program: `image` decodes raster images and `resvg` rasterizes bounded SVG documents.
+//! program: `image` decodes raster images, `resvg` rasterizes bounded SVG documents and a
+//! bounded RAW parser extracts embedded JPEG previews.
 use crate::{
     ops::JobHandle,
     similar::{decode_stream, format},
@@ -30,7 +31,7 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 5;
+pub const CACHE_FORMAT: u32 = 6;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.
@@ -168,6 +169,8 @@ impl<R: Read> Read for Cancellable<'_, R> {
     }
 }
 
+mod raw;
+
 enum Fail {
     TooLarge,
     Unreadable,
@@ -236,7 +239,11 @@ fn decode(
     let issue = |_: ScanIssue| Fail::Unreadable;
     if let Some(file) = local {
         // The one descriptor opened (and measured) by `generate`; the path is not reopened.
-        return decode_stream(file, size, fmt, job, &bytes).map_err(issue);
+        return if raw::supported(path.path()) {
+            raw::decode(file, size, job)
+        } else {
+            decode_stream(file, size, fmt, job, &bytes).map_err(issue)
+        };
     }
     if size > IN_MEMORY_MAX {
         return Err(Fail::TooLarge);
@@ -251,7 +258,11 @@ fn decode(
     if data.len() as u64 != size {
         return Err(Fail::Unreadable);
     }
-    decode_stream(Cursor::new(data), size, fmt, job, &bytes).map_err(issue)
+    if raw::supported(path.path()) {
+        raw::decode(Cursor::new(data), size, job)
+    } else {
+        decode_stream(Cursor::new(data), size, fmt, job, &bytes).map_err(issue)
+    }
 }
 
 /// Produces the thumbnail of `path`: cache first, then decode. `location` is the string the
@@ -310,7 +321,9 @@ pub fn generate_with_store(
             .as_deref()
         {
             Some("tif" | "tiff") => Some(ImageFormat::Tiff),
-            _ => match format(path.path()) {
+            _ => match format(path.path())
+                .or_else(|| raw::supported(path.path()).then_some(ImageFormat::Jpeg))
+            {
                 Some(fmt) => Some(fmt),
                 None => return ThumbResult::status(ThumbStatus::Unsupported),
             },

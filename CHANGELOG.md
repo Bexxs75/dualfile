@@ -9,11 +9,15 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 - Folder thumbnails now support bounded SVG previews (without text or resource references) and the first page of TIFF files, including 16-bit, CMYK and RGB float images. Unsafe or oversized documents fall back to “Can’t be read”.
 
+- RAW thumbnails from embedded JPEG previews in CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF and PEF files, with EXIF orientation and bounded parsing. Sensor data is never developed; files without a readable supported JPEG preview show “Can’t be read”. HEIC/HEIF still use symbol tiles.
+
 - AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
 
 ### Fixed
 
 - Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember failed revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
+
+- RAW previews now handle the Canon CR3 preview UUID layout correctly, preserve valid previews alongside malformed optional metadata, and select the smallest embedded JPEG with a shorter side of at least 320 pixels (otherwise the largest).
 
 - Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
 - Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.

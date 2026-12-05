@@ -4,10 +4,10 @@ import type { Entry } from "../ipc/types";
 import { fileType } from "./sort";
 
 export const MB = 1024 * 1024;
-/** Formate, die der Kern als begrenzte Vorschau liest. */
-export const THUMB_EXTENSIONS: ReadonlySet<string> = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "tif", "tiff"]);
-/** Bilder, die vorerst nur ein Symbol bekommen (SVGZ, HEIC, RAW …). */
-const OTHER_IMAGES: ReadonlySet<string> = new Set(["svgz", "heic", "heif", "avif", "jxl", "ico", "raw", "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "rw2", "raf", "psd", "xcf"]);
+/** Rasterbilder, begrenzte SVG- und TIFF-Vorschauen sowie RAW-Dateien mit eingebetteter JPEG-Vorschau. */
+export const THUMB_EXTENSIONS: ReadonlySet<string> = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "tif", "tiff", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pef"]);
+/** Bilder, die vorerst nur ein Symbol bekommen (SVGZ, HEIC, weitere RAW-Formate …). */
+const OTHER_IMAGES: ReadonlySet<string> = new Set(["svgz", "heic", "heif", "avif", "jxl", "ico", "raw", "crw", "nrw", "psd", "xcf"]);
 const VIDEOS: ReadonlySet<string> = new Set(["mp4", "mkv", "webm", "avi", "mov", "m4v", "wmv", "flv", "mpg", "mpeg", "ogv"]);
 /** Grenzen eines Stapels auf einem Fernziel; der Kern erzwingt dieselben. */
 export const REMOTE_MAX_BYTES = 5 * MB;
