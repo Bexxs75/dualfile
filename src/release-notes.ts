@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.5.0": {
+    date: "2026-12-05",
+    de: {
+      new: ["Neue Miniaturansicht: Jede Seite lässt sich zwischen Details und Miniaturen umschalten (Ansichtsmenü oder Befehlspalette). Ordner und Dateien erscheinen als Kacheln in drei Größen; Ansicht und Größe werden je Ordner gemerkt. Vorschauen werden zwischengespeichert; Cache-Grenze, maximale Dateigröße und das Verhalten auf Fernzielen (fragen, nie, immer) stellst du in den Einstellungen ein. Auf Fernzielen werden nie automatisch Bilder geladen.", "Vorschauen für JPG, PNG, WebP, GIF, BMP sowie SVG und TIFF, für RAW-Dateien (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF) über die eingebettete Vorschau, für Bilder in Archiven (ZIP, TAR, 7Z, RAR) und für Videos, wenn ffmpeg installiert ist.", "Wird das AppImage von einem anderen Ort gestartet, bietet Dualfile an, sich nach ~/Applications zu kopieren, den Eintrag im Anwendungsmenü anzulegen und neu zu starten. Lehnst du ab, fragt es beim nächsten Start wieder; vorhandene andere Dateien werden nie überschrieben."],
+      improved: [],
+      fixed: ["Ordner aus anderen Programmen öffnen: Wenn Dualfile beim Einschalten der Einstellung schon Standard für Ordner war, nimmt das Ausschalten diesen Standard jetzt zurück.", "Das Prüfen der Einstellung schreibt Startmenü-Eintrag und Dienstdatei nicht mehr jedes Mal neu, sondern nur bei Änderungen.", "Belegt ein anderes Programm den Namen org.freedesktop.FileManager1, meldet eine fehlgeschlagene Bus-Abfrage ihn nicht mehr fälschlich als vergeben.", "Durch die Ratenbegrenzung verworfene Anfragen stehen jetzt im Protokoll."],
+    },
+    en: {
+      new: ["New thumbnail view: each pane can switch between Details and Thumbnails (view menu or command palette). Folders and files appear as tiles in three sizes; view and size are remembered per folder. Previews are cached; cache limit, maximum file size and the behaviour on remote locations (ask, never, always) are set in Settings. Images are never loaded automatically on remote locations.", "Previews for JPG, PNG, WebP, GIF, BMP, plus SVG and TIFF, for RAW files (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF) from their embedded preview, for images inside archives (ZIP, TAR, 7Z, RAR) and for videos when ffmpeg is installed.", "When the AppImage is started from another location, Dualfile offers to copy itself to ~/Applications, add its application-menu entry and restart. If you decline, it asks again next time; existing different files are never overwritten."],
+      improved: [],
+      fixed: ["Opening folders from other programs: if Dualfile was already the default for folders when the setting was turned on, turning it off now clears that default.", "Checking the setting no longer rewrites the start-menu entry and the service file every time, only when they changed.", "When another program owns the org.freedesktop.FileManager1 name, a failing bus query no longer reports it as taken.", "Requests dropped by the rate limit are now noted in the log."],
+    },
+  },
   "0.4.15": {
     date: "2026-12-03",
     de: {

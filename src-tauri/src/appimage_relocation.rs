@@ -35,6 +35,19 @@ pub struct Status {
 }
 
 fn status(home: &Path, image: Option<PathBuf>, flatpak: bool) -> io::Result<Status> {
+    status_with(home, config_dir, image, flatpak)
+}
+
+fn config_dir(home: &Path) -> PathBuf {
+    dualfile_core::packaging::desktop_dir(home, "XDG_CONFIG_HOME", ".config")
+}
+
+fn status_with(
+    home: &Path,
+    config: fn(&Path) -> PathBuf,
+    image: Option<PathBuf>,
+    flatpak: bool,
+) -> io::Result<Status> {
     let mut result = Status {
         needed: false,
         blocked: None,
@@ -60,6 +73,7 @@ fn status(home: &Path, image: Option<PathBuf>, flatpak: bool) -> io::Result<Stat
     if result.needed {
         if let Err(error) = preflight(
             &home,
+            &config(&home),
             result.source.as_ref().unwrap(),
             result.target.as_ref().unwrap(),
         ) {
@@ -80,7 +94,7 @@ fn error_code(error: &io::Error) -> &'static str {
     }
 }
 
-fn preflight(home: &Path, source: &Path, target: &Path) -> io::Result<()> {
+fn preflight(home: &Path, config: &Path, source: &Path, target: &Path) -> io::Result<()> {
     let desktop = DesktopEntry::new(home.to_owned())?;
     desktop_entry::quote_exec(source)?;
     desktop_entry::quote_exec(target)?;
@@ -101,8 +115,7 @@ fn preflight(home: &Path, source: &Path, target: &Path) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let config = dualfile_core::packaging::desktop_dir(home, "XDG_CONFIG_HOME", ".config");
-    let snapshots = references(home, &config, &desktop)?;
+    let snapshots = references(home, config, &desktop)?;
     if snapshots[0].bytes.as_ref().is_some_and(|bytes| {
         !String::from_utf8_lossy(bytes)
             .lines()
@@ -591,6 +604,10 @@ pub async fn appimage_relocate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The tests use their own home, so they must not read XDG_CONFIG_HOME of the machine.
+    fn status(home: &Path, image: Option<PathBuf>, flatpak: bool) -> io::Result<Status> {
+        status_with(home, |h| h.join(".config"), image, flatpak)
+    }
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let home = tempfile::tempdir().unwrap();
         let source = home.path().join("Downloads/Version.AppImage");
