@@ -13,10 +13,9 @@ Vorschau, darunter Dateiname, darunter Endung; Ordner und „..“ als Kacheln).
   Schlüssel `dualfile.viewmodes.v1`, höchstens 500 Einträge (älteste fliegen raus), alles in try/catch. Ohne Eintrag gilt `details` + Standardgröße.
 - Größen: `s` (Kachel 104 px, Vorschau 74 px hoch), `m` (152/112), `l` (226/168) – Werte aus dem Mockup, Standard `m`.
 - Fernziele (SFTP, WebDAV, SMB, NFS …): Standard **fragen**. Nie automatisch Bilder herunterladen.
-- **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP (das kann der vorhandene `image`-Crate in `dualfile-core`).
-  SVG, HEIC, RAW (CR3/…), TIFF, Video bekommen vorerst die Symbolkachel mit Endung. Keine neuen schweren Abhängigkeiten.
-  Dateien innerhalb von Archiven zeigen vorerst die Symbolkachel; ein Folge-Issue folgt.
-  Folge-Issues für SVG/HEIC/RAW/Video legt der Auftraggeber an.
+- **Umfang:** JPG, PNG, WebP, GIF und BMP, auch innerhalb der eingebauten Archivformate (ZIP, TAR einschließlich gzip/bzip2/xz, 7Z und RAR mit vorhandenem Archivhelfer). Archivvorschauen entpacken höchstens 64 MiB pro Lesevorgang, zusätzlich begrenzt durch `thumbMaxFileMb` bzw. 5 MiB auf Netzwerk-Mounts. Übersprungene TAR-/Solid-Daten zählen mit. Plugin-Archive bleiben ohne Vorschau, da deren Schnittstelle keine begrenzte Extraktion erlaubt.
+- Lokale MP4, MKV, MOV, AVI, WebM und M4V bekommen optional ein Standbild bei 1 s über **systemseitiges ffmpeg im PATH**, ohne gebündelten Dekoder. 10 s Frist, harter Kill, maximal 1 MiB PNG-Ausgabe, längste Kante 320 px. Keine Videos auf Fernzielen, Netzwerk-Mounts oder in Archiven. Fehlt ffmpeg (auch im Flatpak-Sandbox-PATH), bleibt das Symbol. Ein einzelner Hinweis in den Miniatur-Einstellungen erklärt die Voraussetzung (DE/EN).
+- SVG, HEIC, RAW (CR3/…), TIFF und weitere Formate bleiben Symbolkacheln. SFTP-/WebDAV-Archive bleiben wie in der bestehenden Archivansicht nicht adressierbar.
 
 ## Vertrag Backend ⇄ Oberfläche
 
@@ -50,7 +49,7 @@ thumbnailCacheClear(): Promise<void>
 - Gleichzeitigkeit: begrenzt (z. B. höchstens `min(4, Kerne)` Dekodierungen gleichzeitig, bestehende `ThumbnailGate` nutzen/erweitern). `thumbnailCancelBatch` bricht wartende und laufende Aufträge dieses Stapels ab (Ergebnis `cancelled`).
 - **Fernziele:** Ist der Ort nicht lokal und `allowRemote == false` → sofort `remote_off`, ohne Netzzugriff. Mit `allowRemote == true`: nur Dateien bis **5 MB**, höchstens **200** Dateien je Stapel (darüber `remote_off`), nie ganze Ordner, Abbruch über Cancel. Die Frontend-Logik entscheidet über Fragen/Nie/Immer; das Backend erzwingt nur die Grenzen.
 - Nur Fernziele und Netzwerk-Mounts: nach 30 Sekunden `unreadable`; `cancelled` ausschließlich bei Stapelabbruch. Lokale Dateien haben keine Frist und werden nicht abgekoppelt.
-- Pfade/Namen nur über die vorhandene Pfad-Validierung; keine Shell, keine externen Programme.
+- Pfade/Namen nur über die vorhandene Pfad-Validierung; keine Shell. Ausnahme für Video: optionales systemseitiges ffmpeg mit festen Argumenten, nur dem geöffneten lokalen Eingabedeskriptor (`pipe:0`, Protokoll-Whitelist `pipe`) und begrenzter Ausgabe.
 
 ### Ansicht (reines Frontend)
 - Zustand je Pane: `viewMode: "details" | "thumbs"`, `thumbSize`. Wechsel ändert nichts an Auswahl, Cursor, Sortierung, Filter.

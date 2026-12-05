@@ -1365,6 +1365,7 @@ const de = {
   "view.cmd.size.m": "Miniaturgröße: Mittel",
   "view.cmd.size.l": "Miniaturgröße: Groß",
   "view.cleared": "Miniatur-Cache geleert.",
+  "thumb.ffmpeg": "Video-Vorschau braucht ffmpeg (nur lokale Dateien).",
   "thumb.listLabel": "Miniaturen",
   "thumb.remoteOff": "Miniaturen sind an Fernzielen aus.",
   "thumb.remoteHint": "Um Datenverkehr zu sparen, wird nichts automatisch geladen. Nur für diesen Ordner laden: Bilder bis 5 MB, höchstens 200 Dateien.",

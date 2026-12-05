@@ -59,6 +59,7 @@ pub(crate) fn map_io(error: io::Error, path: &Path) -> Error {
 }
 
 struct BudgetInner {
+    cancel: Option<crate::ops::JobHandle>,
     max_bytes: u64,
     max_time: Option<Duration>,
     start: Mutex<Instant>,
@@ -90,6 +91,7 @@ impl Budget {
         time_message: &'static str,
     ) -> Self {
         Self(Arc::new(BudgetInner {
+            cancel: None,
             max_bytes,
             max_time,
             start: Mutex::new(Instant::now()),
@@ -127,7 +129,17 @@ impl Budget {
         self.0.used.store(0, Ordering::Relaxed);
     }
 
+    pub(crate) fn thumbnail(max: u64, job: &crate::ops::JobHandle) -> Self {
+        let mut budget = Self::new(max, Some(Duration::from_secs(30)));
+        Arc::get_mut(&mut budget.0).unwrap().cancel = Some(job.clone());
+        budget
+    }
+
     pub(crate) fn check_time(&self) -> io::Result<()> {
+        if self.0.cancel.as_ref().is_some_and(|job| job.checkpoint()) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+
         match self.0.max_time {
             Some(max) if self.elapsed() >= max => Err(limit(self.0.time_message)),
             _ => Ok(()),

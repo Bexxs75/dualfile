@@ -16,9 +16,13 @@ impl AppState {
         if (path.scheme().is_remote() || network) && !allow_remote {
             return ThumbResult::status(ThumbStatus::RemoteOff);
         }
-        let Ok(vfs) = self.vfs_for_read(&path) else {
-            return unreadable();
-        };
+        if dualfile_core::thumbs::video::supported(path.path())
+            && (network || path.scheme() != dualfile_core::vfs::Scheme::Local)
+        {
+            return ThumbResult::status(ThumbStatus::Unsupported);
+        }
+        self.apply_plugin_failures();
+        let router = self.router.clone();
         // The cache key names the place and path like the list does (profile paths stay in
         // their persistent form; other paths are normalized).
         let location = if raw.starts_with(PROFILE_PATH_PREFIX) {
@@ -26,10 +30,15 @@ impl AppState {
         } else {
             dualfile_core::format_ipc_path(&path)
         };
-        self.thumbs
-            .get(batch, vfs, &path, &location, allow_remote, network, || {
-                self.thumb_limits()
-            })
+        self.thumbs.get_resolved(
+            batch,
+            move |path| router.vfs_for(path).ok(),
+            &path,
+            &location,
+            allow_remote,
+            network,
+            || self.thumb_limits(),
+        )
     }
 
     pub fn thumbnail_cancel_batch(&self, batch: u64) {

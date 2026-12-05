@@ -8,7 +8,7 @@ import { formatBytes, formatDate, type Language } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { isArchivePath, joinPath, parseRemotePath } from "../state/paths";
 import { setThumbProgress } from "../state/thumbProgress";
-import { previewFor, THUMB_GAP, THUMB_PAD, thumbColumns, tileKind, tileLabel, type ThumbState, type TileKind } from "../state/thumbs";
+import { isThumbEntry, previewFor, THUMB_GAP, THUMB_PAD, thumbColumns, tileKind, tileLabel, type ThumbState, type TileKind } from "../state/thumbs";
 import { THUMB_METRICS } from "../state/viewModes";
 import { useEntryInteraction } from "./entryInteraction";
 import { EntryIcon, Icon, type IconName } from "./Icon";
@@ -51,10 +51,10 @@ const Tile = memo(function Tile({ w, index, entry, kind, preview, selected, curr
   const classes = ["tile", kind === "dir" || kind === "up" ? "d" : "", kind === "up" ? "parent-entry" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", dropInto ? "drop-into" : ""].filter(Boolean).join(" ");
   let face;
   if (kind === "up" || kind === "dir") face = <div className="tp plain dir"><Icon name={SYMBOLS[kind]!} size={64} className="big" /></div>;
-  else if (kind === "image" && preview === "loading") face = <div className="tp sk" aria-busy="true"><span className="sr-only">{tr("thumb.loading")}</span></div>;
-  else if (kind === "image" && preview && preview !== "loading" && preview.kind === "ok") face = <div className="tp"><img src={preview.url} alt="" draggable={false} decoding="async" /></div>;
-  else if (kind === "image" && preview && preview !== "loading" && preview.kind === "unreadable") face = <div className="tp plain err"><Icon name="imageOff" size={40} className="big" /><span className="cap">{tr("thumb.unreadable")}</span></div>;
-  else if (kind === "image" && preview && preview !== "loading" && preview.kind === "too_large") face = <div className="tp plain"><Icon name="image" size={40} className="big" /><span className="cap">{tr("thumb.tooLarge", { mb: preview.mb })}</span></div>;
+  else if ((kind === "image" || kind === "video") && preview === "loading") face = <div className="tp sk" aria-busy="true"><span className="sr-only">{tr("thumb.loading")}</span></div>;
+  else if ((kind === "image" || kind === "video") && preview && preview !== "loading" && preview.kind === "ok") face = <div className="tp"><img src={preview.url} alt="" draggable={false} decoding="async" /></div>;
+  else if ((kind === "image" || kind === "video") && preview && preview !== "loading" && preview.kind === "unreadable") face = <div className="tp plain err"><Icon name="imageOff" size={40} className="big" /><span className="cap">{tr("thumb.unreadable")}</span></div>;
+  else if ((kind === "image" || kind === "video") && preview && preview !== "loading" && preview.kind === "too_large") face = <div className="tp plain"><Icon name="image" size={40} className="big" /><span className="cap">{tr("thumb.tooLarge", { mb: preview.mb })}</span></div>;
   else if (kind === "image") face = <div className="tp plain"><Icon name="image" size={40} className="big" />{preview && preview !== "loading" && preview.kind === "unsupported" ? <span className="cap">{tr("thumb.noPreview")}</span> : null}</div>;
   else if (kind === "imageOther" || kind === "video") face = <div className="tp plain"><Icon name={SYMBOLS[kind]!} size={40} className="big" /><span className="cap">{tr("thumb.noPreview")}</span></div>;
   else face = <div className="tp plain"><EntryIcon entry={entry} size={40} /></div>;
@@ -196,7 +196,6 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
     let live = true;
     let next: ThumbLoader | null = null;
     setLoader(null);
-    if (archive) return;
     const start = async () => {
       if (!newerVersion && syncedKey.current !== limitKey) {
         try {
@@ -220,12 +219,12 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   };
   const images = useMemo(() => {
     const found: number[] = [];
-    entries.forEach((entry, index) => { if (tileKind(entry) === "image") found.push(index); });
+    entries.forEach((entry, index) => { if (isThumbEntry(entry) && (tileKind(entry) !== "video" || (!remote && !archive))) found.push(index); });
     return found;
-  }, [entries]);
+  }, [entries, remote, archive]);
   const { first, last } = gridRows(rows, topRow, viewRows);
   useEffect(() => {
-    if (!loader || archive) return;
+    if (!loader) return;
     const inRows = (from: number, to: number) => images.filter(index => index >= Math.max(0, from) * cols && index < Math.max(0, to) * cols);
     // Sichtbar zuerst, dann die Reihen darunter, dann die darüber; der Lader holt den Rest der Reihe nach nach.
     const wanted = [...inRows(topRow, topRow + viewRows), ...inRows(topRow + viewRows, topRow + viewRows * 3), ...inRows(topRow - viewRows, topRow)];
@@ -235,7 +234,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const kinds = useMemo(() => entries.map(tileKind), [entries]);
   const context = { archive, remote, allowRemote, maxMb };
   const previewOf = (index: number): ThumbState | "loading" | null => {
-    if (kinds[index] !== "image") return null;
+    if (!isThumbEntry(entries[index]!)) return null;
     const candidate = candidateAt(index);
     return previewFor(entries[index]!, context, loader?.get(candidate.key));
   };

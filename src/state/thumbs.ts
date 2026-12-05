@@ -8,6 +8,7 @@ export const MB = 1024 * 1024;
 export const THUMB_EXTENSIONS: ReadonlySet<string> = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp"]);
 /** Bilder, die vorerst nur ein Symbol bekommen (SVG, HEIC, RAW, TIFF …). */
 const OTHER_IMAGES: ReadonlySet<string> = new Set(["svg", "svgz", "heic", "heif", "avif", "jxl", "tif", "tiff", "ico", "raw", "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "rw2", "raf", "psd", "xcf"]);
+export const VIDEO_PREVIEWS: ReadonlySet<string> = new Set(["mp4", "mkv", "mov", "avi", "webm", "m4v"]);
 const VIDEOS: ReadonlySet<string> = new Set(["mp4", "mkv", "webm", "avi", "mov", "m4v", "wmv", "flv", "mpg", "mpeg", "ogv"]);
 /** Grenzen eines Stapels auf einem Fernziel; der Kern erzwingt dieselben. */
 export const REMOTE_MAX_BYTES = 5 * MB;
@@ -46,13 +47,13 @@ export type ThumbState =
   | { kind: "remote_off" };
 
 /** Passende Vorschau-Zahl für die Fußzeile: nur Bilder, die der Kern lesen kann. */
-export const isThumbEntry = (entry: Entry): boolean => tileKind(entry) === "image";
+export const isThumbEntry = (entry: Entry): boolean => tileKind(entry) === "image" || (entry.kind === "file" && VIDEO_PREVIEWS.has(fileType(entry.name)));
 
 export interface PreviewContext { archive: boolean; remote: boolean; allowRemote: boolean; maxMb: number }
 
 /** Was die Kachel eines Bildes zeigt: bekannte Gründe ohne Anfrage zuerst, sonst das Ergebnis des Laders. */
 export function previewFor(entry: Entry, context: PreviewContext, loaded: ThumbState | undefined): ThumbState | "loading" {
-  if (context.archive) return { kind: "unsupported" };
+  if (VIDEO_PREVIEWS.has(fileType(entry.name)) && (context.remote || context.archive)) return { kind: "unsupported" };
   if (context.remote && !context.allowRemote) return { kind: "remote_off" };
   if (context.remote && entry.size > REMOTE_MAX_BYTES) return { kind: "too_large", mb: 5 };
   if (entry.size > context.maxMb * MB) return { kind: "too_large", mb: context.maxMb };

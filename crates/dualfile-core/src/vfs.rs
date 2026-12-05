@@ -496,6 +496,21 @@ pub trait Vfs: Send + Sync {
     fn list(&self, p: &VPath) -> Result<Vec<Entry>>;
     fn stat(&self, p: &VPath) -> Result<Entry>;
     fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>>;
+
+    /// Thumbnail reads may impose stricter decompression and cancellation budgets.
+    fn open_thumbnail(
+        &self,
+        p: &VPath,
+        _cap: u64,
+        _job: &crate::ops::JobHandle,
+    ) -> Result<Box<dyn Read + Send>> {
+        self.open_read(p)
+    }
+
+    fn thumbnail_revision(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn create_write(&self, p: &VPath, mode: WriteMode) -> Result<Box<dyn WriteFinish>>;
     fn mkdir(&self, p: &VPath) -> Result<()>;
     fn rename(&self, from: &VPath, to: &VPath, mode: ReplaceMode) -> Result<()>;

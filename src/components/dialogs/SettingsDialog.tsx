@@ -158,6 +158,7 @@ function ThumbCacheSettings({ query }: { query: string }) {
           </div>
         </div>
         : <button type="button" className="tb" onClick={() => setConfirming(true)}><Highlight text={tr("view.clearCache")} query={query} /></button>}
+      <p className="field-help">{tr("thumb.ffmpeg")}</p>
       {info && <p className="field-help" role="status">{tr("settings.thumbCache.use", { size: formatBytes(info.bytes, language) })}</p>}
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>

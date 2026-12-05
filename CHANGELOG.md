@@ -7,6 +7,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Added
 
+- Image thumbnails inside built-in archives, with bounded extraction, cancellation, compression-ratio protection and archive revision cache keys. Plugin archives remain excluded because their API cannot bound extraction.
+- Optional local video thumbnails for MP4, MKV, MOV, AVI, WebM and M4V using system ffmpeg, with a ten-second deadline and bounded output. No decoder is bundled; remote and archived videos keep their icons.
+
 - AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
 
 ### Fixed

@@ -219,6 +219,7 @@ struct Cursor {
 /// `outer` equal to the location this archive was opened from.
 pub struct ArchiveVfs {
     outer: VPath,
+    thumbnail_revision: Option<String>,
     format: Format,
     limits: ArchiveLimits,
     nodes: Vec<Node>,
@@ -272,6 +273,7 @@ impl ArchiveVfs {
         index_budget: Budget,
         packers: &[PackerBinding],
     ) -> Result<Self> {
+        let thumbnail_revision = archive_revision(&outer);
         let packers = packers.to_vec();
         let name = outer
             .path()
@@ -325,6 +327,7 @@ impl ArchiveVfs {
         let job = Budget::job(job_limits.job_bytes, None);
         Ok(Self {
             outer,
+            thumbnail_revision,
             format,
             limits: job_limits,
             nodes,
@@ -462,7 +465,51 @@ impl ArchiveVfs {
     }
 }
 
+fn archive_revision(path: &VPath) -> Option<String> {
+    let mut root = path;
+    while let Some(outer) = root.outer() {
+        root = outer;
+    }
+    let (_, meta) = crate::vfs::open_regular(root.path()).ok()?;
+    Some(format!("{:?}", crate::thumbs::fingerprint(&meta)))
+}
+
 impl Vfs for ArchiveVfs {
+    fn thumbnail_revision(&self) -> Result<Option<String>> {
+        let now = archive_revision(&self.outer);
+        if now != self.thumbnail_revision {
+            return Err(Error::Archive("Archiv wurde geändert"));
+        }
+        Ok(now)
+    }
+
+    fn open_thumbnail(
+        &self,
+        p: &VPath,
+        cap: u64,
+        job: &crate::ops::JobHandle,
+    ) -> Result<Box<dyn Read + Send>> {
+        // Plugin packers return a complete Vec before any budget can intervene.
+        if self.format == Format::Plugin {
+            return Err(Error::Unsupported(
+                "Keine begrenzte Vorschau für Plugin-Archive",
+            ));
+        }
+        let index = self.readable_file(p)?;
+        let mut limits = self.limits.clone();
+        limits.max_file_bytes = cap;
+        limits.ratio_min_bytes = 1 << 20;
+        limits.ratio_max = 1000;
+        let ctx = ReadCtx {
+            job: Budget::thumbnail(cap, job),
+            op: BudgetSlot::unbounded(),
+            limits,
+        };
+        Ok(Box::new(Guarded(
+            self.backend.open_entry(&self.nodes[index], &ctx)?,
+        )))
+    }
+
     fn list(&self, p: &VPath) -> Result<Vec<Entry>> {
         let index = self.lookup(p)?;
         let node = &self.nodes[index];
