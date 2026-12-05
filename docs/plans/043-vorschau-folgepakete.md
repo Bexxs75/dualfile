@@ -99,3 +99,64 @@ Dokumentation:
 - `docs/plans/043-thumbnails.md`
 - `docs/plans/043-vorschau-folgepakete.md` (dieser angehängte Bericht)
 - `docs/wiki/thumbnails.md` (neu, DE+EN)
+
+## Paket C2 – Korrekturrunde (2026-12-05, Codex; beratender Übergabebericht)
+
+Grundlage: COMMON.md und PLAN-C.md gelesen; eingefrorener PLAN-C2.md mit SHA256 `6fdcebf40f415e51cb8da4b902bc9448cb6b62083757ab214192e34910311244` verifiziert. Änderungen ausschließlich in diesem Checkout; keine Commits, Pushes, Veröffentlichungen oder Änderungen am Original-Checkout. Dieser Nachtrag korrigiert die oben dokumentierten Einschränkungen; unabhängige Prüfung und Freigabe bleiben beim Auftraggeber/anderen Provider.
+
+### Befunde 1–7
+
+1. **Seekbare Videoeingabe umgesetzt, notwendige Syntaxabweichung:** ffmpeg bekommt die geöffnete Datei als geerbten Deskriptor 0, `-protocol_whitelist fd -fd 0 -i fd:`. Der im Auftrag genannte Ausdruck `-i fd:0` ist mit dem vorhandenen echten ffmpeg 7.0.2 nicht möglich: `Doesn't support pass file descriptor via URL, please set it via -fd {num}`. Die Abweichung wurde während der Umsetzung ausdrücklich gemeldet; Dateinamen gelangen weiterhin nie in Dekoderargumente. `ffmpeg -version` wird pro gefundenem absoluten Programm einmal je Prozess gecacht (auch gleichzeitige Anfragen); unbekannte Versionsstrings versuchen zuerst fd. Nur Versionen < 6 bzw. fehlgeschlagene fd-Aufrufe nutzen `pipe:0`, nach Zurücksetzen des Eingabedeskriptors. Probe, Warten auf die Probe, fd-Versuch und Rückfall teilen dieselbe 10-s-Frist und den Job-Abbruch.
+   **Korrektur des Erstberichts:** „Eine erzeugte normale MP4 … funktionierte“ war kein ausreichender Nachweis für übliche MP4/MOV mit Index am Ende. Die damalige winzige Datei konnte das Pipe-Problem verdecken. Der neue Test erzeugt ohne `+faststart` eine 4.937.655 Byte große MP4, prüft `moov` nach `mdat` und erhält mit echtem ffmpeg ein 320-Pixel-Bild. Ist ffmpeg nicht vorhanden, wird der Fake-Helfer geprüft; hier lief der echte Test mit 7.0.2.
+2. **Videogröße umgesetzt:** `thumbMaxFileMb` begrenzt Bilder, nicht lokale Videos. Neben Backend und `previewFor` musste auch die zusätzliche Sperre in `ThumbLoader.settle` korrigiert werden. Backend-Test mit derselben großen MP4 und einem Bildlimit von einem Byte sowie Frontend-Tests für Entscheidung und tatsächliche Anfrage. Fernziel-/Netzwerk-/Archivvideo-Sperren bleiben bestehen.
+3. **Prozesshärtung umgesetzt:** eigene Unix-Prozessgruppe, Gruppen-Kill und Wait bei Frist/Abbruch (auch Aufräumen verbliebener Nachkommen nach Prozessende), `env_clear()` mit ausschließlich PATH/LANG/HOME, leerer temporärer Arbeitsordner mit Aufräumen. Bestehende RAR-WorkDir-Implementierung wiederverwendet. Versionsprobe unterliegt denselben Schutzmaßnahmen. Linux-Test prüft Nachkommen bei Timeout und Abbruch sowie Entfernung des Arbeitsordners.
+4. **PATH-Suche umgesetzt:** leere und relative Verzeichnisse werden übersprungen; gestartet wird genau der gefundene absolute Programmpfad. Tests für die ausgeschlossenen Suchpfade, feste fd-Argumente, bereinigte Umgebung, Pipe-Rückfall und einmalige Versionsabfrage.
+5. **Plugin-Archivstatus umgesetzt:** `Error::Unsupported` aus `open_thumbnail` wird zu `ThumbStatus::Unsupported` statt `Unreadable`. Test über echten ArchiveVfs/Router mit Fake-Packer; ein Aufruf seiner unbeschränkten Extraktion würde den Test abbrechen. Frontend bestätigt den Symbolstatus.
+6. **Archivrevision vereinheitlicht:** Router und Vorschau verwenden dieselbe `thumbs::fingerprint`-Funktion einschließlich Gerät/Inode unter Unix. Regressionstest ersetzt das Archiv bei identischer Größe und mtime; alter Vorschauzustand wird verworfen, Router liefert einen neuen Index und neuen Inhalt.
+7. **Archivgrenzen präzisiert:** Bei TAR.GZ/komprimiertem TAR und Solid-7Z zählt **Versatz plus Eintragsgröße** gegen `thumbMaxFileMb`, zusätzlich gilt die harte 64-MiB-Entpackgrenze; auf Netzwerk-Mounts beträgt das Budget höchstens **5 MiB**. Auch kleine späte Einträge können deshalb keine Vorschau erhalten. Als bekannte Einschränkung im Plan und Wiki DE/EN festgehalten.
+
+Keine neuen Bibliotheken oder Änderungen an Cargo.lock. Wiederverwendet: Standardbibliothek, vorhandenes rustix (Apache-2.0/MIT) und image (MIT/Apache-2.0); ffmpeg wird weiterhin nicht gebündelt. Alte ffmpeg-Versionen/Builds ohne funktionierendes fd-Protokoll können trotz Pipe-Rückfall bei MP4/MOV mit spätem Index scheitern. Im Flatpak bleibt ohne ffmpeg im Sandbox-PATH die Symbolkachel.
+
+### Prüfungen und blockierte Aktionen
+
+Die vereinbarte Kette wird unverändert ausgeführt, Rust vollständig offline:
+
+```sh
+npm run typecheck && npm test && npm run build && cargo fmt --check && cargo clippy --workspace --all-targets --offline -- -D warnings && cargo test --workspace --offline
+```
+
+Vollständiges abschließendes Log: `/tmp/vorschau-c2-proof.log`.
+
+Zusätzliche Prüfungen:
+- `cargo test -p dualfile-core thumbs --offline`: 46 bestanden, 0 Fehler (`/tmp/c2-target.log`).
+- `cargo test -p dualfile-core replacement_with_same_size --offline`: 1 bestanden (`/tmp/c2-router.log`).
+- `npm test -- --maxWorkers=2 src/state/thumbs.test.ts src/app/thumbLoader.test.ts`: 41 bestanden (`/tmp/c2-frontend.log`).
+- `cd src-tauri && cargo fmt --check`: exit 0. Vollständiger Tauri-Build/-Tests nicht möglich: Docker-Socket verweigert (`permission denied ... /var/run/docker.sock`), `pkg-config` nicht vorhanden. Keine Eskalation/Installation versucht.
+- Ein erster Gesamtlauf wurde nach erfolgreichen 1.868 Frontend-Tests und erfolgreichem Build während eines Cargo-Lock-Wartens versehentlich per SIGINT abgebrochen (exit 130); deshalb wird nur der anschließende vollständige Log als abschließender Kettennachweis verwendet.
+
+### Geänderte Dateien dieser Korrekturrunde
+
+- Backend: `crates/dualfile-core/src/thumbs/video.rs`, `thumbs.rs`, `thumbs/tests.rs`, `router.rs`, `archive/mod.rs`, `archive/rar.rs` (alle relativ zu `crates/dualfile-core/src/`, soweit nicht ausgeschrieben).
+- Frontend: `src/state/thumbs.ts`, `src/state/thumbs.test.ts`, `src/app/thumbLoader.ts`, `src/app/thumbLoader.test.ts`.
+- Dokumentation: `CHANGELOG.md`, `docs/plans/043-thumbnails.md`, `docs/plans/043-vorschau-folgepakete.md`, `docs/wiki/thumbnails.md` (DE/EN).
+
+Abweichungen: erforderliche ffmpeg-fd-Syntax wie oben; zusätzliche Größenprüfung im Frontend-Lader korrigiert. Keine Änderung des IPC-Vertrags, keine neuen Abhängigkeiten. Keine externen Aktionen oder Arbeiten außerhalb des beauftragten Checkouts (temporäre Prüfdaten ausschließlich unter `/tmp`).
+
+### Abschließendes Ergebnis der vereinbarten Beweiskette
+
+```text
+npm run typecheck: exit 0
+npm test: Test Files 97 passed | 1 skipped (98)
+          Tests 1868 passed | 1 skipped (1869)
+npm run build: built in 760ms, exit 0
+cargo fmt --check: exit 0
+cargo clippy --workspace --all-targets --offline -- -D warnings: exit 0
+cargo test --workspace --offline: FAILED. 620 passed; 1 failed
+  lister::tests::a_unix_socket_is_refused
+  Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+Gesamtkette: exit 101
+```
+
+Die Sandbox verweigert die Unix-Socket-Anlage im bestehenden Lister-Test. Kein Test wurde dafür geändert, entfernt oder in der vereinbarten Kette übersprungen; die nachfolgenden Workspace-Testprogramme wurden dadurch nicht ausgeführt. Ein uneingeschränkt grüner Workspace-Nachweis steht aus. Vite meldet weiterhin große Chunks und einen ineffektiven dynamischen Import (Build erfolgreich). `git diff --check`: exit 0.
+
+Ein zusätzlicher diagnostischer Volltestlauf mit `timeout 90s npm test -- --maxWorkers=2` erreichte die gesetzte Frist (exit 124, `/tmp/c2-frontend-full.log`); daraus wird kein Erfolg abgeleitet. Der oben ausgewiesene vollständige Standardlauf ohne Worker-Änderung bestand alle 1.868 aktiven Frontend-Tests. Keine sonstigen abgewiesenen Aktionen; kein Commit, Push oder Veröffentlichen.

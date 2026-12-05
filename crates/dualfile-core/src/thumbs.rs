@@ -170,6 +170,7 @@ impl<R: Read> Read for Cancellable<'_, R> {
 }
 
 enum Fail {
+    Unsupported,
     TooLarge,
     Unreadable,
 }
@@ -226,7 +227,10 @@ fn decode(
     }
     let reader = vfs
         .open_thumbnail(path, cap.min(IN_MEMORY_MAX), job)
-        .map_err(|_| Fail::Unreadable)?;
+        .map_err(|e| match e {
+            crate::error::Error::Unsupported(_) => Fail::Unsupported,
+            _ => Fail::Unreadable,
+        })?;
     let mut data = Vec::new();
     Cancellable { inner: reader, job }
         .take(size.saturating_add(1))
@@ -320,7 +324,7 @@ pub fn generate_with_store(
     } else {
         limits.max_file_bytes
     };
-    if stat.size > cap {
+    if !video && stat.size > cap {
         return ThumbResult::status(ThumbStatus::TooLarge);
     }
     cache.begin(limits.cache_limit_bytes);
@@ -368,6 +372,7 @@ pub fn generate_with_store(
         match decode(vfs, path, local.as_ref(), stat.size, cap, fmt, job) {
             Ok(img) => img,
             Err(_) if job.is_cancelled() => return cancelled(),
+            Err(Fail::Unsupported) => return ThumbResult::status(ThumbStatus::Unsupported),
             Err(Fail::TooLarge) => return ThumbResult::status(ThumbStatus::TooLarge),
             Err(Fail::Unreadable) => return ThumbResult::status(ThumbStatus::Unreadable),
         }

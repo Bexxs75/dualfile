@@ -3,7 +3,8 @@
 // Moduswechsel brechen den Stapel ab (`thumbnailCancelBatch`). Die Bilder liegen als Blob-URL vor
 // und werden beim Verdrängen und Beenden freigegeben.
 import type { DualfileApi } from "../ipc/api";
-import { MB, REMOTE_MAX_BYTES, REMOTE_MAX_FILES, THUMB_CONCURRENCY, THUMB_PREFETCH_LIMIT, THUMB_URL_LIMIT, type ThumbState } from "../state/thumbs";
+import { fileType } from "../state/sort";
+import { VIDEO_PREVIEWS, MB, REMOTE_MAX_BYTES, REMOTE_MAX_FILES, THUMB_CONCURRENCY, THUMB_PREFETCH_LIMIT, THUMB_URL_LIMIT, type ThumbState } from "../state/thumbs";
 
 /** Fortlaufende Stapelnummern; jede Ordneransicht und jeder Neustart bekommt eine neue. */
 let nextBatch = Date.now() * 1000;
@@ -89,7 +90,7 @@ export class ThumbLoader {
     const { allowRemote, maxMb } = this.options;
     const remote = this.options.remote || this.networkDetected;
     if (remote && !allowRemote) return this.put(c.key, { kind: "remote_off" }, false);
-    if (c.size > maxMb * MB) return this.put(c.key, { kind: "too_large", mb: maxMb }, true);
+    if (!VIDEO_PREVIEWS.has(fileType(c.path)) && c.size > maxMb * MB) return this.put(c.key, { kind: "too_large", mb: maxMb }, true);
     if (remote) {
       if (c.size > REMOTE_MAX_BYTES) return this.put(c.key, { kind: "too_large", mb: 5 }, true);
       if (!this.remoteRequested.has(c.key)) {

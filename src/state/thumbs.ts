@@ -56,7 +56,7 @@ export function previewFor(entry: Entry, context: PreviewContext, loaded: ThumbS
   if (VIDEO_PREVIEWS.has(fileType(entry.name)) && (context.remote || context.archive)) return { kind: "unsupported" };
   if (context.remote && !context.allowRemote) return { kind: "remote_off" };
   if (context.remote && entry.size > REMOTE_MAX_BYTES) return { kind: "too_large", mb: 5 };
-  if (entry.size > context.maxMb * MB) return { kind: "too_large", mb: context.maxMb };
+  if (!VIDEO_PREVIEWS.has(fileType(entry.name)) && entry.size > context.maxMb * MB) return { kind: "too_large", mb: context.maxMb };
   return loaded ?? "loading";
 }
 

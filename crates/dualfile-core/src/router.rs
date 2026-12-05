@@ -1,5 +1,5 @@
 //! Chooses the `Vfs` for a location by its scheme. Archive instances are cached per archive
-//! location; the cached index is dropped as soon as size or modification time of the archive
+//! location; the cached index is dropped as soon as size, modification time or file identity of the archive
 //! file (and, for nested archives, of every outer archive) change.
 //!
 //! Usage for copying out of an archive: `ops::copy(&*router.vfs_for(&src)?, &[src], &*router
@@ -26,7 +26,7 @@ use std::time::SystemTime;
 
 const MAX_CACHED_ARCHIVES: usize = 16;
 
-type Signature = Vec<(u64, Option<SystemTime>)>;
+type Signature = Vec<(u64, Option<SystemTime>, u64, u64)>;
 
 struct Cached {
     vfs: Arc<ArchiveVfs>,
@@ -253,7 +253,7 @@ impl VfsRouter {
                 if !meta.is_file() {
                     return Err(Error::InvalidPath("Der Pfad ist keine Archivdatei".into()));
                 }
-                Ok(vec![(meta.len(), meta.modified().ok())])
+                Ok(vec![crate::thumbs::fingerprint(&meta)])
             }
             Some(outer) => {
                 let (parent, mut signature) = self.archive_with_signature(outer, budget)?;
@@ -261,7 +261,7 @@ impl VfsRouter {
                 if entry.kind != EntryKind::File {
                     return Err(Error::InvalidPath("Der Pfad ist keine Archivdatei".into()));
                 }
-                signature.push((entry.size, entry.modified));
+                signature.push((entry.size, entry.modified, 0, 0));
                 Ok(signature)
             }
         }
@@ -407,6 +407,36 @@ mod tests {
         // the process-wide helper uses the same dispatch
         assert!(open_path(&inside).unwrap().is_read_only());
         assert!(open_path(&local).unwrap().is_local());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_with_same_size_and_mtime_invalidates_archive_and_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("archive.zip");
+        let replacement = dir.path().join("replacement.zip");
+        fs::write(&original, zip_with(&[("f.txt", b"first")])).unwrap();
+        fs::write(&replacement, zip_with(&[("f.txt", b"other")])).unwrap();
+        let meta = fs::metadata(&original).unwrap();
+        assert_eq!(meta.len(), fs::metadata(&replacement).unwrap().len());
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        let router = VfsRouter::new();
+        let file = VPath::local(&original).unwrap();
+        let budget = || ArchiveVfs::new_index_budget(&ArchiveLimits::default());
+        let old = router.archive_for(&file, &budget()).unwrap();
+        let revision = old.thumbnail_revision().unwrap();
+        fs::rename(&replacement, &original).unwrap();
+        assert!(old.thumbnail_revision().is_err());
+        let new = router.archive_for(&file, &budget()).unwrap();
+        assert!(!Arc::ptr_eq(&old, &new));
+        assert_ne!(revision, new.thumbnail_revision().unwrap());
+        let inside = VPath::archive(file, "/f.txt").unwrap();
+        assert_eq!(read(&*new, &inside), b"other");
     }
 
     #[test]

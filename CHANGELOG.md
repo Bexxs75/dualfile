@@ -14,6 +14,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Fixed
 
+- Fix video thumbnails for MP4/MOV with trailing indexes using seekable ffmpeg input; exempt local videos from the image size limit, harden helper execution, and correct plugin archive fallback and archive replacement invalidation.
+
 - Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
 - Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.
 

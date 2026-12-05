@@ -11,6 +11,7 @@ mod external;
 mod index;
 mod pack;
 mod rar;
+pub(crate) use rar::WorkDir;
 mod sevenz;
 mod tarfmt;
 mod zipfmt;

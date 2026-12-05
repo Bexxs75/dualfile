@@ -91,9 +91,9 @@ pub(crate) fn extract_args(tool: &Tool, archive: &Path, name: &str) -> Vec<OsStr
     args
 }
 
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(pub(crate) PathBuf);
 impl WorkDir {
-    fn create() -> io::Result<Self> {
+    pub(crate) fn create() -> io::Result<Self> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         for _ in 0..16 {
             let nanos = std::time::SystemTime::now()

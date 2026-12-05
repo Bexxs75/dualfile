@@ -45,3 +45,8 @@ test("columns follow the width and never drop below one", () => {
   expect(thumbColumns(900, 226)).toBe(3);
   expect(thumbColumns(50, 226)).toBe(1);
 });
+
+test("large local videos load; unsupported archive results keep their symbols", () => {
+  expect(previewFor(entry("large.mp4", "file", 2048 * MB), ctx, undefined)).toBe("loading");
+  expect(previewFor(entry("image.png"), { ...ctx, archive: true }, { kind: "unsupported" })).toEqual({ kind: "unsupported" });
+});

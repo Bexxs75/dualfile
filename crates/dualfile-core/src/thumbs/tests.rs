@@ -1174,3 +1174,48 @@ fn archive_thumbnail_stops_compression_bomb() {
     );
     assert!(output.len() < 4 << 20);
 }
+
+#[test]
+fn plugin_archive_thumbnail_is_unsupported_without_extracting() {
+    use crate::archive::{ExternalEntry, ExternalPacker, PackerBinding};
+    struct Packer;
+    impl ExternalPacker for Packer {
+        fn max_input_bytes(&self) -> u64 {
+            1024
+        }
+        fn list(&self, _: &str, _: &[u8]) -> Result<Vec<ExternalEntry>> {
+            Ok(vec![ExternalEntry {
+                path: "picture.png".into(),
+                is_dir: false,
+                size: 10,
+                problem: None,
+            }])
+        }
+        fn read(&self, _: &str, _: &[u8], _: &str) -> Result<Vec<u8>> {
+            panic!("thumbnail must not invoke unbounded plugin extraction")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pictures.fakepack");
+    fs::write(&archive, b"fake archive").unwrap();
+    let router = crate::router::VfsRouter::new();
+    router
+        .register_packer(
+            PackerBinding::new("test", vec!["fakepack".into()], Arc::new(Packer)).unwrap(),
+        )
+        .unwrap();
+    let path = VPath::archive(local(&archive), "/picture.png").unwrap();
+    let vfs = router.vfs_for(&path).unwrap();
+    assert_eq!(
+        generate(
+            &*vfs,
+            &path,
+            "plugin",
+            &limits(64, false),
+            &cache_in(dir.path()),
+            &JobHandle::silent()
+        )
+        .status,
+        ThumbStatus::Unsupported
+    );
+}
