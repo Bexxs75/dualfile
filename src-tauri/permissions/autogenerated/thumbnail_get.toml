@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-thumbnail-get"
+description = "Enables the thumbnail_get command without any pre-configured scope."
+commands.allow = ["thumbnail_get"]
+
+[[permission]]
+identifier = "deny-thumbnail-get"
+description = "Denies the thumbnail_get command without any pre-configured scope."
+commands.deny = ["thumbnail_get"]

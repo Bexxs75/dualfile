@@ -16,9 +16,23 @@ use std::{
 static TEMP: AtomicU64 = AtomicU64::new(0);
 /// Version 2 added `connections` (server profiles), version 3 `plugins` (confirmed plugins),
 /// version 4 the SSH transport (old profiles default to Builtin), version 5 checksum policy, version 6 system mount profiles (optional system_url).
+/// Version 7 added the thumbnail settings (`thumb_*`).
 /// Older files load unchanged with empty lists and are rewritten as the current version on
 /// the next save.
-pub const SETTINGS_VERSION: u32 = 6;
+pub const SETTINGS_VERSION: u32 = 7;
+/// Choices for `thumb_size` (small, medium, large).
+pub const THUMB_SIZES: [&str; 3] = ["s", "m", "l"];
+/// Allowed values of `thumb_max_file_mb`: the largest image file read for a thumbnail.
+pub const THUMB_MAX_FILE_MB: [u32; 3] = [64, 256, 1024];
+/// Choices for `thumb_remote`: thumbnails on remote locations (ask / never / always).
+pub const THUMB_REMOTE_MODES: [&str; 3] = ["ask", "never", "always"];
+/// Range and step of `thumb_cache_limit_mb`.
+pub const THUMB_CACHE_LIMIT_MB: std::ops::RangeInclusive<u32> = 128..=8192;
+pub const THUMB_CACHE_LIMIT_STEP: u32 = 128;
+/// True for an allowed `thumb_cache_limit_mb` (128 to 8192 in steps of 128).
+pub fn valid_thumb_cache_limit(mb: u32) -> bool {
+    THUMB_CACHE_LIMIT_MB.contains(&mb) && mb.is_multiple_of(THUMB_CACHE_LIMIT_STEP)
+}
 /// Choices for `settings_window_size_mode`.
 pub const SETTINGS_WINDOW_SIZE_MODES: [&str; 3] = ["ask", "always", "never"];
 /// Smallest and largest remembered settings-window size (logical px); the minimum equals the
@@ -50,6 +64,16 @@ pub struct Settings {
     #[serde(default)]
     pub accent_automatic: bool,
     pub show_parent_entry: bool,
+    /// Tile size of the thumbnail view: "s", "m" or "l".
+    pub thumb_size: String,
+    /// Remember view mode and size per folder (UI-side storage).
+    pub thumb_remember_view: bool,
+    /// Largest image file (MB) that is read for a thumbnail: 64, 256 or 1024.
+    pub thumb_max_file_mb: u32,
+    /// Thumbnails on remote locations: "ask", "never" or "always".
+    pub thumb_remote: String,
+    /// Upper limit of the thumbnail cache in MB (128 to 8192, steps of 128).
+    pub thumb_cache_limit_mb: u32,
     pub terminal_height: u32,
     /// Which shell the embedded terminal launches: "auto" (fish with suggestions
     /// when installed, else bash/sh), "bash" (always plain bash/sh), or "login"
@@ -133,6 +157,11 @@ impl Default for Settings {
             accent: "#4f8cff".into(),
             accent_automatic: true,
             show_parent_entry: true,
+            thumb_size: "m".into(),
+            thumb_remember_view: true,
+            thumb_max_file_mb: 256,
+            thumb_remote: "ask".into(),
+            thumb_cache_limit_mb: 512,
             terminal_height: 260,
             terminal_shell: "login".into(),
             terminal_colors: "green".into(),
@@ -261,6 +290,22 @@ pub fn config_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".config/dualfile")
+}
+
+/// Cache folder of the app (`$XDG_CACHE_HOME/dualfile`, else `~/.cache/dualfile`); previews
+/// and other re-creatable data live here, never in the configuration folder. Empty or
+/// relative `XDG_CACHE_HOME` counts as unset (XDG specification).
+pub fn cache_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("XDG_CACHE_HOME") {
+        let p = PathBuf::from(p);
+        if p.is_absolute() {
+            return p.join("dualfile");
+        }
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cache/dualfile")
 }
 
 const DENSITIES: [&str; 3] = ["compact", "normal", "comfortable"];
@@ -429,6 +474,11 @@ pub fn load(dir: impl AsRef<Path>) -> (Settings, LoadOutcome) {
         accent: field(&mut obj, "accent", d.accent.clone(), &mut fixes),
         accent_automatic: field(&mut obj, "accent_automatic", false, &mut fixes),
         show_parent_entry: field(&mut obj, "show_parent_entry", true, &mut fixes),
+        thumb_size: field(&mut obj, "thumb_size", d.thumb_size.clone(), &mut fixes),
+        thumb_remember_view: field(&mut obj, "thumb_remember_view", true, &mut fixes),
+        thumb_max_file_mb: field(&mut obj, "thumb_max_file_mb", 256, &mut fixes),
+        thumb_remote: field(&mut obj, "thumb_remote", d.thumb_remote.clone(), &mut fixes),
+        thumb_cache_limit_mb: field(&mut obj, "thumb_cache_limit_mb", 512, &mut fixes),
         terminal_height: field(&mut obj, "terminal_height", 260, &mut fixes),
         terminal_shell: field(
             &mut obj,
@@ -609,6 +659,34 @@ pub fn load(dir: impl AsRef<Path>) -> (Settings, LoadOutcome) {
     ) {
         s.terminal_colors = d.terminal_colors.clone();
     }
+    if !bad(
+        THUMB_SIZES.contains(&s.thumb_size.as_str()),
+        "thumb_size",
+        &mut fixes,
+    ) {
+        s.thumb_size = d.thumb_size.clone();
+    }
+    if !bad(
+        THUMB_MAX_FILE_MB.contains(&s.thumb_max_file_mb),
+        "thumb_max_file_mb",
+        &mut fixes,
+    ) {
+        s.thumb_max_file_mb = d.thumb_max_file_mb;
+    }
+    if !bad(
+        THUMB_REMOTE_MODES.contains(&s.thumb_remote.as_str()),
+        "thumb_remote",
+        &mut fixes,
+    ) {
+        s.thumb_remote = d.thumb_remote.clone();
+    }
+    if !bad(
+        valid_thumb_cache_limit(s.thumb_cache_limit_mb),
+        "thumb_cache_limit_mb",
+        &mut fixes,
+    ) {
+        s.thumb_cache_limit_mb = d.thumb_cache_limit_mb;
+    }
     if !bad(valid_color(&s.terminal_bg), "terminal_bg", &mut fixes) {
         s.terminal_bg = d.terminal_bg.clone();
     }
@@ -780,14 +858,14 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&fresh).unwrap()).unwrap();
         assert!(restored.accent_automatic);
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r##"{"version":6,"accent":"#4f8cff"}"##);
+        write(dir.path(), r##"{"version":7,"accent":"#4f8cff"}"##);
         assert!(!load(dir.path()).0.accent_automatic);
     }
 
     #[test]
     fn parent_entry_defaults_and_roundtrips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":6}"#);
+        write(dir.path(), r#"{"version":7}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(settings.show_parent_entry);
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -801,7 +879,7 @@ mod tests {
     #[test]
     fn terminal_height_defaults_to_260_and_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":6}"#);
+        write(dir.path(), r#"{"version":7}"#);
         let (mut settings, _) = load(dir.path());
         assert_eq!(settings.terminal_height, 260);
         settings.terminal_height = 400;
@@ -812,7 +890,7 @@ mod tests {
     #[test]
     fn terminal_colors_default_to_green_roundtrip_and_repair() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":6}"#);
+        write(dir.path(), r#"{"version":7}"#);
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(settings.terminal_colors, "green");
         assert!(!matches!(outcome, LoadOutcome::Repaired(_)));
@@ -826,7 +904,7 @@ mod tests {
         );
         write(
             dir.path(),
-            r#"{"version":6,"terminal_colors":"pink","terminal_fg":"red"}"#,
+            r#"{"version":7,"terminal_colors":"pink","terminal_fg":"red"}"#,
         );
         let (bad, outcome) = load(dir.path());
         assert_eq!(
@@ -841,13 +919,13 @@ mod tests {
     #[test]
     fn terminal_shell_defaults_to_login_roundtrips_and_rejects_unknown() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":6}"#);
+        write(dir.path(), r#"{"version":7}"#);
         let (mut settings, _) = load(dir.path());
         assert_eq!(settings.terminal_shell, "login");
         settings.terminal_shell = "auto".into();
         save(dir.path(), &settings, false).unwrap();
         assert_eq!(load(dir.path()).0.terminal_shell, "auto");
-        write(dir.path(), r#"{"version":6,"terminal_shell":"zsh"}"#);
+        write(dir.path(), r#"{"version":7,"terminal_shell":"zsh"}"#);
         let (bad, outcome) = load(dir.path());
         assert_eq!(bad.terminal_shell, "login");
         assert!(
@@ -860,7 +938,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r#"{"version":6,"column_widths":{"normal":[90,100,150]}}"#,
+            r#"{"version":7,"column_widths":{"normal":[90,100,150]}}"#,
         );
         let (mut s, _) = load(dir.path());
         assert_eq!(s.column_widths.normal, Some([90, 100, 150]));
@@ -884,9 +962,84 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_settings_default_migrate_roundtrip_and_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        // A version-6 file without the thumbnail keys loads with the defaults and migrates.
+        write(dir.path(), r#"{"version":6,"theme":"papier"}"#);
+        let (mut s, outcome) = load(dir.path());
+        assert_eq!(
+            outcome,
+            LoadOutcome::Migrated {
+                from: 6,
+                to: SETTINGS_VERSION
+            }
+        );
+        assert_eq!(s.theme, "papier");
+        assert_eq!(
+            (
+                s.thumb_size.as_str(),
+                s.thumb_remember_view,
+                s.thumb_max_file_mb,
+                s.thumb_remote.as_str(),
+                s.thumb_cache_limit_mb
+            ),
+            ("m", true, 256, "ask", 512)
+        );
+        s.thumb_size = "l".into();
+        s.thumb_remember_view = false;
+        s.thumb_max_file_mb = 1024;
+        s.thumb_remote = "never".into();
+        s.thumb_cache_limit_mb = 8192;
+        save(dir.path(), &s, false).unwrap();
+        let (again, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(again, s);
+        // Invalid values fall back to the defaults and are reported.
+        write(
+            dir.path(),
+            r#"{"version":7,"thumb_size":"xl","thumb_max_file_mb":100,"thumb_remote":"x","thumb_cache_limit_mb":130,"thumb_remember_view":"yes"}"#,
+        );
+        let (s, outcome) = load(dir.path());
+        let LoadOutcome::Repaired(fixes) = outcome else {
+            panic!("expected Repaired");
+        };
+        for key in [
+            "thumb_size",
+            "thumb_max_file_mb",
+            "thumb_remote",
+            "thumb_cache_limit_mb",
+            "thumb_remember_view",
+        ] {
+            assert!(fixes.iter().any(|f| f == key), "{key}");
+        }
+        let d = Settings::default();
+        assert_eq!(
+            (
+                s.thumb_size,
+                s.thumb_max_file_mb,
+                s.thumb_remote,
+                s.thumb_cache_limit_mb
+            ),
+            (
+                d.thumb_size,
+                d.thumb_max_file_mb,
+                d.thumb_remote,
+                d.thumb_cache_limit_mb
+            )
+        );
+        assert!(s.thumb_remember_view);
+        for bad in [0u32, 64, 127, 129, 8193, 16384] {
+            assert!(!valid_thumb_cache_limit(bad), "{bad}");
+        }
+        for good in [128u32, 512, 8192] {
+            assert!(valid_thumb_cache_limit(good), "{good}");
+        }
+    }
+
+    #[test]
     fn ownership_and_tint_defaults_roundtrip_and_repair() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":6}"#);
+        write(dir.path(), r#"{"version":7}"#);
         let (mut s, _) = load(dir.path());
         assert_eq!(s.pane_tint_strength, 100);
         assert!(!s.show_permissions_column);
@@ -909,7 +1062,7 @@ mod tests {
         ] {
             write(
                 dir.path(),
-                &format!(r#"{{"version":6,"pane_tint_strength":{raw}}}"#),
+                &format!(r#"{{"version":7,"pane_tint_strength":{raw}}}"#),
             );
             let (s, result) = load(dir.path());
             assert_eq!(s.pane_tint_strength, expected);
@@ -1022,7 +1175,7 @@ mod tests {
                 to: SETTINGS_VERSION
             }
         );
-        fs::write(&file, r#"{"version":6,"verify_policy":"bogus"}"#).unwrap();
+        fs::write(&file, r#"{"version":7,"verify_policy":"bogus"}"#).unwrap();
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(settings.verify_policy, VerifyPolicy::Auto);
         assert!(matches!(outcome, LoadOutcome::Repaired(_)));
@@ -1060,7 +1213,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r##"{"version":6,"theme":"papier","future_flag":{"a":1},
+            r##"{"version":7,"theme":"papier","future_flag":{"a":1},
                 "bookmarks":[{"name":"x","path":"/x","color":"#112233","order":0,"icon":"star"}],
                 "session":{"windows":[{"tabs":[{"path":"/a","pinned":true}],"zoom":2}],"extra":1}}"##,
         );
@@ -1076,7 +1229,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r#"{"version":6,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
+            r#"{"version":7,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
         );
         let (s, o) = load(dir.path());
         assert_eq!(o, LoadOutcome::Loaded);
@@ -1106,7 +1259,7 @@ mod tests {
         }
         // Gültige Großschreibung bleibt unverändert.
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r##"{"version":6,"accent":"#AbCdEf"}"##);
+        write(dir.path(), r##"{"version":7,"accent":"#AbCdEf"}"##);
         let (s, o) = load(dir.path());
         assert_eq!((s.accent.as_str(), o), ("#AbCdEf", LoadOutcome::Loaded));
     }
@@ -1167,7 +1320,7 @@ mod tests {
     #[test]
     fn font_weight_defaults_for_old_files_and_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":6,"font_size":15}"#);
+        write(dir.path(), r#"{"version":7,"font_size":15}"#);
         let (s, o) = load(dir.path());
         assert_eq!(s.font_weight, "normal");
         assert!(!matches!(o, LoadOutcome::Repaired(_)), "{o:?}");
@@ -1605,7 +1758,7 @@ mod updater_migration_tests {
     #[test]
     fn legacy_defaults_and_new_settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("settings.json"), r#"{"version":6}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
         let (mut s, _) = load(dir.path());
         assert!(s.check_updates_on_start);
         assert!(!s.tray_enabled && !s.start_menu_prompted);
@@ -1689,7 +1842,7 @@ mod sidebar_tests {
     fn discovery_is_opt_in_and_round_trips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!Settings::default().sidebar_discovery);
-        fs::write(dir.path().join("settings.json"), r#"{"version":6}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(!settings.sidebar_discovery);
@@ -1698,7 +1851,7 @@ mod sidebar_tests {
         assert!(load(dir.path()).0.sidebar_discovery);
         fs::write(
             dir.path().join("settings.json"),
-            r#"{"version":6,"sidebar_discovery":"yes"}"#,
+            r#"{"version":7,"sidebar_discovery":"yes"}"#,
         )
         .unwrap();
         let (settings, outcome) = load(dir.path());
@@ -1711,12 +1864,12 @@ mod sidebar_tests {
     #[test]
     fn old_files_default_silently_and_bad_fields_repair() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("settings.json"), r#"{"version":6}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.sidebar_mode, "full");
         assert_eq!(s.sidebar_width, 210);
-        fs::write(dir.path().join("settings.json"), r#"{"version":6,"sidebar_mode":7,"sidebar_width":999,"sidebar_collapsed":["bad"],"sidebar_hidden":["bad"]}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":7,"sidebar_mode":7,"sidebar_width":999,"sidebar_collapsed":["bad"],"sidebar_hidden":["bad"]}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(s.sidebar_width, 400);
         assert!(s.sidebar_hidden.is_empty());
@@ -1734,7 +1887,7 @@ mod sidebar_tests {
         fs::write(
             dir.path().join("settings.json"),
             serde_json::to_vec(
-                &serde_json::json!({"version":6,"sidebar_hidden":vec!["drive:/x";501]}),
+                &serde_json::json!({"version":7,"sidebar_hidden":vec!["drive:/x";501]}),
             )
             .unwrap(),
         )
@@ -1745,7 +1898,7 @@ mod sidebar_tests {
     fn settings_window_size_defaults_and_repairs() {
         let dir = tempfile::tempdir().unwrap();
         // An older file without the fields loads silently with the defaults.
-        fs::write(dir.path().join("settings.json"), r#"{"version":6}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.settings_window_size_mode, "ask");
@@ -1753,7 +1906,7 @@ mod sidebar_tests {
         // A valid remembered size and mode round-trip.
         fs::write(
             dir.path().join("settings.json"),
-            r#"{"version":6,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
+            r#"{"version":7,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
         )
         .unwrap();
         let (s, outcome) = load(dir.path());
@@ -1769,31 +1922,31 @@ mod sidebar_tests {
         // Unknown mode, a size below the minimum or only one dimension are repaired.
         for (text, key) in [
             (
-                r#"{"version":6,"settings_window_size_mode":"sometimes"}"#,
+                r#"{"version":7,"settings_window_size_mode":"sometimes"}"#,
                 "settings_window_size_mode",
             ),
             (
-                r#"{"version":6,"settings_window_size_mode":3}"#,
+                r#"{"version":7,"settings_window_size_mode":3}"#,
                 "settings_window_size_mode",
             ),
             (
-                r#"{"version":6,"settings_window_size":{"width":100,"height":100}}"#,
+                r#"{"version":7,"settings_window_size":{"width":100,"height":100}}"#,
                 "settings_window_size",
             ),
             (
-                r#"{"version":6,"settings_window_size":{"width":900}}"#,
+                r#"{"version":7,"settings_window_size":{"width":900}}"#,
                 "settings_window_size",
             ),
             (
-                r#"{"version":6,"settings_window_size":"900x700"}"#,
+                r#"{"version":7,"settings_window_size":"900x700"}"#,
                 "settings_window_size",
             ),
             (
-                r#"{"version":6,"settings_window_size":{"width":900,"height":700,"x":1}}"#,
+                r#"{"version":7,"settings_window_size":{"width":900,"height":700,"x":1}}"#,
                 "settings_window_size",
             ),
             (
-                r#"{"version":6,"settings_window_size":{"width":99999,"height":700}}"#,
+                r#"{"version":7,"settings_window_size":{"width":99999,"height":700}}"#,
                 "settings_window_size",
             ),
         ] {

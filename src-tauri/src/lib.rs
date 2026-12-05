@@ -41,6 +41,7 @@ mod ssh_prompt;
 mod state;
 mod system;
 mod terminal;
+mod thumbnails;
 mod validate;
 mod verification;
 mod watch;
@@ -397,6 +398,10 @@ pub fn run() {
             commands::similar_close,
             commands::similar_suggest,
             commands::similar_thumbnail,
+            commands::thumbnail_get,
+            commands::thumbnail_cancel_batch,
+            commands::thumbnail_cache_info,
+            commands::thumbnail_cache_clear,
             commands::similar_trash,
             commands::dupes_page,
             commands::dupes_close,

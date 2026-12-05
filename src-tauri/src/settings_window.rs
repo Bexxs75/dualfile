@@ -248,6 +248,16 @@ struct SettingsProjection {
     language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_remember_view: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_max_file_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_cache_limit_mb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     extension_column: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -314,6 +324,16 @@ pub struct SettingsPatch {
     language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_remember_view: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_max_file_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb_cache_limit_mb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     extension_column: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -386,6 +406,21 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.show_parent_entry {
             settings.show_parent_entry = *value;
+        }
+        if let Some(value) = &self.thumb_size {
+            settings.thumb_size = value.clone();
+        }
+        if let Some(value) = self.thumb_remember_view {
+            settings.thumb_remember_view = value;
+        }
+        if let Some(value) = self.thumb_max_file_mb {
+            settings.thumb_max_file_mb = value;
+        }
+        if let Some(value) = &self.thumb_remote {
+            settings.thumb_remote = value.clone();
+        }
+        if let Some(value) = self.thumb_cache_limit_mb {
+            settings.thumb_cache_limit_mb = value;
         }
         if let Some(value) = self.show_permissions_column {
             settings.show_permissions_column = value;
@@ -939,6 +974,8 @@ mod tests {
                 "allow-settings-window-zoomed",
                 "allow-settings-window-hold",
                 "allow-open-url",
+                "allow-thumbnail-cache-info",
+                "allow-thumbnail-cache-clear",
                 "allow-log-info",
                 "allow-log-read",
                 "allow-log-save",
@@ -1120,6 +1157,11 @@ mod tests {
             "fontWeight",
             "language",
             "showParentEntry",
+            "thumbSize",
+            "thumbRememberView",
+            "thumbMaxFileMb",
+            "thumbRemote",
+            "thumbCacheLimitMb",
             "extensionColumn",
             "paneTintStrength",
             "showPermissionsColumn",

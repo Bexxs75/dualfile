@@ -218,20 +218,33 @@ pub fn candidates(
     Ok((kept, skipped))
 }
 /// One gate across all sessions. Waiting and running readers observe session cancellation.
-#[derive(Default)]
 pub struct ThumbnailGate {
     active: Mutex<usize>,
     wake: Condvar,
+    limit: usize,
+}
+impl Default for ThumbnailGate {
+    /// The similar-image preview decodes two images at a time.
+    fn default() -> Self {
+        Self::with_limit(2)
+    }
 }
 pub struct Permit<'a>(&'a ThumbnailGate);
 impl ThumbnailGate {
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            wake: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
     pub fn acquire(&self, job: &dualfile_core::ops::JobHandle) -> Result<Permit<'_>, UiError> {
         let mut active = self.active.lock_unpoisoned();
         loop {
             if job.is_cancelled() {
                 return Err(gone());
             }
-            if *active < 2 {
+            if *active < self.limit {
                 *active += 1;
                 return Ok(Permit(self));
             }
