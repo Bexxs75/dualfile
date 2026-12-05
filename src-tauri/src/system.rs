@@ -154,7 +154,7 @@ pub async fn system_status() -> Result<SystemStatus, String> {
         let mut status = integration_status(
             desktop(),
             Autostart::from_env(),
-            desktop_entry::executable(),
+            desktop_entry::integration_executable(),
             app_image(),
         );
         status.packaging = packaging().as_str();
@@ -179,7 +179,7 @@ pub async fn start_menu_set(enabled: bool) -> Result<(), String> {
         let _gate = integration_gate().map_err(|e| e.to_string())?;
         let d = desktop().map_err(|e| e.to_string())?;
         if enabled {
-            d.install(&desktop_entry::executable().map_err(|e| e.to_string())?)
+            d.install(&desktop_entry::integration_executable().map_err(|e| e.to_string())?)
         } else {
             d.remove()
         }
@@ -201,7 +201,7 @@ pub async fn autostart_set(mode: autostart::Mode) -> Result<autostart::Mode, Str
         entry
             .set(
                 mode,
-                &desktop_entry::executable().map_err(|e| e.to_string())?,
+                &desktop_entry::integration_executable().map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;
         entry.mode().map_err(|e| e.to_string())

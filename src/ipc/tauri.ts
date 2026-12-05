@@ -1,6 +1,6 @@
 import type { UpdateProgress } from "./system";
 // Echte `DualfileApi`: dünne Schicht über die Tauri-Befehle (`src-tauri/src/commands.rs`) und das
-// Ereignis `core-event`. Keine Logik, nur Befehlsnamen, Argumentform und Fehlerabbildung.
+// Ereignis `core-event`: Befehlsnamen, Argumentform, Fehlerabbildung und Warten auf die Installationssperre.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -24,10 +24,17 @@ export function toCoreError(error: unknown): CoreError {
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  try {
-    return await invoke<T>(command, args);
-  } catch (error) {
-    throw toCoreError(error);
+  for (;;) {
+    try {
+      return await invoke<T>(command, args);
+    } catch (error) {
+      const failure = toCoreError(error);
+      // These gates reject before doing any work; wait quietly until installation ends.
+      const integrationBusy = ["system_status", "start_menu_set", "autostart_set", "folder_integration_set"].includes(command)
+        && failure.message === "Installation in progress";
+      if (failure.kind !== "updateBusy" && !integrationBusy) throw failure;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
   }
 }
 

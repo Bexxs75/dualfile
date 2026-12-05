@@ -19,6 +19,24 @@ pub fn executable() -> io::Result<PathBuf> {
     executable_from(std::env::var_os("APPIMAGE"), std::env::current_exe)
 }
 
+/// Launchers keep using the installed image when a second copy is started elsewhere.
+pub fn integration_executable() -> io::Result<PathBuf> {
+    let exe = executable()?;
+    if packaging() != Packaging::AppImage {
+        return Ok(exe);
+    }
+    integration_executable_from(&home()?, exe)
+}
+
+pub(crate) fn integration_executable_from(home: &Path, exe: PathBuf) -> io::Result<PathBuf> {
+    let installed = home.join("Applications/Dualfile.AppImage");
+    if installed.is_file() && fs::canonicalize(&exe)? != fs::canonicalize(&installed)? {
+        // Trying a downloaded copy must not redirect the installed launchers to that copy.
+        return Ok(installed);
+    }
+    Ok(exe)
+}
+
 // Inside an AppImage the running binary lives in a temporary mount (/tmp/.mount_*) that is
 // gone after exit; only `$APPIMAGE` names the file the user really starts.
 fn executable_from(

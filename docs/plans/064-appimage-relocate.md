@@ -131,3 +131,37 @@ Package 2 proof and limitations:
 - No product requirement was redesigned. The already documented no-clobber publication and rollback limits remain. A warning after receiver failure requires a main UI to mount; single-instance arbitration and actual terminal/desktop behavior require VM verification. The process-group assertion is present but is blocked along with the socket test in this sandbox.
 
 Package 2 changed files: `src-tauri/src/appimage_relocation.rs`, `src-tauri/src/desktop_entry.rs`, `src-tauri/src/lib.rs`, `src/app.system.test.tsx`, `src/components/dialogs/AppImageRelocation.tsx`, `src/components/dialogs/AppImageRelocation.test.tsx`, `src/i18n/en.ts`, `src/i18n/de.ts`, `src/ipc/system.ts`, and this document.
+
+
+## Package 3 — fixed launcher location and quiet installation gate
+
+Additional KDE/GNOME VM check: install at `~/Applications/Dualfile.AppImage` and enable managed menu, minimized autostart and default-folder integration. Record the three launcher files, then start a different image from Downloads (also repeat with another filename in Applications). Open/focus Settings: the launcher files must remain unchanged and point to the fixed image. Repeat from the fixed image, a symlink to it, and with the fixed file absent: existing refresh behavior must remain. During relocation/update, open/focus Settings and verify no installation-busy error toast or frontend ERROR log; after a failed move/update releases the gate, pending settings calls must finish. Real filesystem errors must remain visible.
+
+
+Package 3 implementation and proof (2026-12-05; advisory for independent review):
+
+- Frozen order SHA-256 verified: `c4bba71289446e7f468eb8ec4b363a95c46bae68ceaac6e8600ff45cb92a209e`.
+- Point 1 implemented: one integration executable resolver selects the fixed regular file for AppImage launches from a different canonical path. Startup migration, status refresh and explicit integration settings all use it. Plain/Flatpak behavior and relocation's explicit destination writes remain unchanged. The temporary-HOME regression exercises all three launchers for Downloads, another filename in Applications, the installed target, missing target, a symlink to the target and a symlink to another image. Disabling path selection makes this test fail.
+- Point 2 implemented: the IPC boundary retries pre-work `updateBusy` rejections and the four integration commands' exact `Installation in progress` rejection every 250 ms. The caller stays pending, so these rejections never reach toast/frontend ERROR reporting. Other errors still reject. Five fake-timer cases verify quiet waiting, repeated busy replies, preserved arguments and eventual completion; another case verifies real errors. Restoring the previous IPC implementation makes all five busy regression cases fail; the restored final implementation passes all 122 IPC tests.
+- Point 3 implemented: Unreleased changelog, EN/DE wiki sentences and the VM checklist above. Documentation was checked by diff review.
+
+Exact agreed root chain executed:
+`npm run typecheck && npm test && npm run build && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`.
+
+| Proof | Result |
+| --- | --- |
+| Typecheck | Passed |
+| Vitest | 92 files passed, 1 skipped; 1,763 tests passed, 1 skipped |
+| Production build | Passed |
+| Root formatting / Clippy | Passed |
+| Root Rust tests | 572 passed, 1 failed: `lister::tests::a_unix_socket_is_refused`, Unix socket creation denied with `Operation not permitted`; chain exit 101, subsequent workspace test binaries not reached |
+| Tauri formatting | Passed |
+| Tauri Clippy, offline | Blocked in GLib/GObject/GIO build scripts: `pkg-config` missing; Tauri tests deferred to reviewer |
+| Supplemental GTK-free Rust harness | 32 passed, including the new six-case launcher regression and existing desktop/autostart/folder tests |
+| `git diff --check` | Passed |
+
+The supplemental harness at `/tmp/dualfile-064-p3-harness` uses the actual checkout's DesktopEntry/Autostart modules and a copy of folder integration with Tauri command/status wrappers removed. It does not prove Tauri compilation or runtime wiring. Initial offline dependency resolution was blocked by a yanked cached version; reusing the existing package-2 harness lockfile resolved it without dependency installation or repository lockfile changes.
+
+No product requirement was redesigned and no new dependency was added. Retry waits for gate release (or webview shutdown on restart), without a timeout that would turn normal installation into an error. Full Tauri compilation, real UI/desktop behavior, relocation/restart and signed updates still require the reviewer/VM checks. No denied action was bypassed, no approval requested, and no commit, push, publication or original-checkout edit performed.
+
+Package 3 changed files: `CHANGELOG.md`, `docs/plans/064-appimage-relocate.md`, `docs/wiki/settings-updates.md`, `src-tauri/src/app_id_migration.rs`, `src-tauri/src/desktop_entry.rs`, `src-tauri/src/folder_integration.rs`, `src-tauri/src/system.rs`, `src/ipc/tauri.ts`, `src/ipc/tauri.test.ts`.
