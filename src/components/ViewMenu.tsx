@@ -70,9 +70,9 @@ export function ViewMenu({ w }: { w: WinIdx }) {
       <div className="ctx-group" role="group" aria-labelledby={`${id}-size`}>
         <div role="separator" className="header-menu-separator" />
         <div className="ctx-title" id={`${id}-size`}>{tr("view.size")}</div>
-        {item("view.size.s", thumbs && size === "s", () => controller.setThumbSize(w, "s"), "smaller")}
-        {item("view.size.m", thumbs && size === "m", () => controller.setThumbSize(w, "m"))}
-        {item("view.size.l", thumbs && size === "l", () => controller.setThumbSize(w, "l"), "larger")}
+        {item("view.size.s", size === "s", () => controller.setThumbSize(w, "s"), "smaller")}
+        {item("view.size.m", size === "m", () => controller.setThumbSize(w, "m"))}
+        {item("view.size.l", size === "l", () => controller.setThumbSize(w, "l"), "larger")}
       </div>
       <div className="ctx-group" role="none">
         <div role="separator" className="header-menu-separator" />

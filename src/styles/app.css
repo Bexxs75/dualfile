@@ -828,3 +828,4 @@ html.editor-window-root body { padding: 0; }
 .view-ctx { min-width: 250px; }
 .thumb-confirm { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); }
 .thumb-confirm p { margin: 0; }
+.thumb-confirm .actions { display: flex; gap: 8px; }

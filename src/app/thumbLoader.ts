@@ -138,7 +138,7 @@ export class ThumbLoader {
       if (!c) return;
       const batch = this.batch;
       this.inflight.set(c.key, { batch, candidate: c });
-      this.api.thumbnailGet(batch, c.path, this.options.allowRemote).then(
+      this.api.thumbnailGet(batch, c.path, this.options.remote && this.options.allowRemote).then(
         result => this.arrived(c, batch, result),
         () => this.arrived(c, batch, { status: "unreadable" }),
       );

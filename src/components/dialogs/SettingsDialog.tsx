@@ -152,8 +152,10 @@ function ThumbCacheSettings({ query }: { query: string }) {
       {confirming
         ? <div className="thumb-confirm" role="alertdialog" aria-label={tr("view.clearCache")}>
           <p>{tr("settings.thumbCache.confirm")}</p>
-          <button type="button" className="tb" data-autofocus autoFocus disabled={busy} onClick={() => setConfirming(false)}>{tr("action.cancel")}</button>{" "}
-          <button type="button" className="tb warn" disabled={busy} onClick={() => void clear()}>{tr("settings.thumbCache.confirmYes")}</button>
+          <div className="actions">
+            <button type="button" className="tb" data-autofocus autoFocus disabled={busy} onClick={() => setConfirming(false)}>{tr("action.cancel")}</button>
+            <button type="button" className="tb warn" disabled={busy} onClick={() => void clear()}>{tr("settings.thumbCache.confirmYes")}</button>
+          </div>
         </div>
         : <button type="button" className="tb" onClick={() => setConfirming(true)}><Highlight text={tr("view.clearCache")} query={query} /></button>}
       {info && <p className="field-help" role="status">{tr("settings.thumbCache.use", { size: formatBytes(info.bytes, language) })}</p>}

@@ -110,6 +110,8 @@ export interface MockOptions {
    * Standard: wie `samples`.
    */
   compareDemo?: boolean;
+  /** Miniaturen kommen mit etwas Verzögerung (nur für den Browser-Entwurf, damit Ladezustände sichtbar sind). */
+  thumbLatency?: boolean;
   /** Schlüsselbund verfügbar (Standard ja); sonst landen Geheimnisse nur „im Speicher der Sitzung“. */
   keychain?: boolean;
   /** Zusätzliche Mock-Plugins neben den Demo-Plugins (z. B. für Tests mit unsauberen Texten). */
@@ -737,7 +739,9 @@ function demoServerTree(host: string, now: number): Node {
       ])
     : dir("", [
         dir("dokumente", [file("bericht.txt", 3_200), file("tabelle.csv", 9_000)]),
-        dir("projekte", [dir("app", [file("main.ts", 4_000)]), file("README.md", 800)]),
+        dir("projekte", [dir("app", [file("main.ts", 4_000)]), dir("fotos", [
+          ...Array.from({ length: 6 }, (_, i) => file(`Strand-${i + 1}.jpg`, 1_200_000 + i * 300_000)), file("Panorama.jpg", 7_800_000), file("Skizze.png", 250_000),
+        ]), file("README.md", 800)]),
         file("backup.bin", 6_000_000),
         file("readme.md", 700),
       ]);
@@ -2243,7 +2247,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     ...createThumbMock({
       resolve: resolvePath, entry: path => need(path).entry,
       // Browser design only: a little latency so loading states are visible.
-      delayMs: options.samples ? path => 30 + (path.length * 37) % 170 : undefined,
+      delayMs: options.thumbLatency ? path => 30 + (path.length * 37) % 170 : undefined,
     }),
     ...createSimilarMock({
       cancelled: id => jobs.get(id)?.cancelled ?? true,
@@ -2866,7 +2870,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
-          version: 6,
+          version: 7,
           verifyPolicy: "auto",
           theme: "schiefer",
           accent: "#e0a45c",

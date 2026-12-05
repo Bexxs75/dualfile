@@ -1,0 +1,310 @@
+// #43 Thumbnail view: mode switch, per-folder memory, 2D keys, remote logic, states, big folders.
+// jsdom has no layout: the grid falls back to 900 x 700 px (5 columns at size m) unless stubbed.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { activeTabOf } from "./app/state";
+import type { DualfileApi } from "./ipc/api";
+import type { Entry } from "./ipc/types";
+import { VIEW_STORAGE_KEY } from "./state/viewModes";
+import { DOCS, DOWNLOADS, HOME, setupApp } from "./test-utils";
+
+beforeEach(() => localStorage.clear());
+afterEach(() => vi.restoreAllMocks());
+
+const entry = (name: string, kind: Entry["kind"] = "file", size = 1000): Entry => ({ name, kind, size, modified: 1_700_000_000_000, mode: 0o644, uid: 1000, gid: 1000, ownerName: "t", groupName: "t", permissions: "rw-r--r--", hidden: false, linkTarget: null, brokenLink: false, error: null });
+const pics = (n: number) => Array.from({ length: n }, (_, i) => entry(`pic${String(i).padStart(5, "0")}.jpg`));
+
+interface Calls { gets: { batch: number; path: string; allowRemote: boolean }[]; cancels: number[] }
+async function setup(opts: { settings?: Parameters<typeof setupApp>[0] extends infer S ? (S extends { settings?: infer T } ? T : never) : never; left?: string } = {}) {
+  const calls: Calls = { gets: [], cancels: [] };
+  const app = await setupApp({
+    language: "en", left: opts.left ?? DOCS, right: DOWNLOADS, settings: opts.settings,
+    wrap: (api): DualfileApi => ({
+      ...api,
+      thumbnailGet: (batch, path, allowRemote) => { calls.gets.push({ batch, path, allowRemote }); return api.thumbnailGet(batch, path, allowRemote); },
+      thumbnailCancelBatch: (batch) => { calls.cancels.push(batch); return api.thumbnailCancelBatch(batch); },
+    }),
+  });
+  return { ...app, calls };
+}
+type App = Awaited<ReturnType<typeof setup>>;
+const show = (app: App, entries: Entry[], w: 0 | 1 = 0) => {
+  const path = activeTabOf(app.runtime.store.getState(), w).path;
+  act(() => app.runtime.store.dispatch({ type: "listing", w, path, entries }));
+};
+/** Makes the pane's tab and listing point at a remote folder without a real connection. */
+const goRemote = (app: App, entries: Entry[]) => {
+  const path = "sftp:nas!/photos";
+  act(() => app.runtime.store.dispatch({ type: "window", w: 0, update: win => ({ ...win, tabs: win.tabs.map((t, i) => (i === win.activeTab ? { ...t, path } : t)) }) }));
+  act(() => app.runtime.store.dispatch({ type: "listing", w: 0, path, entries }));
+};
+const thumbsOn = (app: App, w: 0 | 1 = 0) => act(() => app.runtime.controller.setViewMode(w, "thumbs"));
+const tiles = (app: App, w: 0 | 1 = 0) => Array.from(app.pane(w).querySelectorAll<HTMLElement>(".tile"));
+const cur = (app: App) => app.pane(0).querySelector(".tile.cur")?.getAttribute("aria-label");
+const selected = (app: App) => tiles(app).filter(t => t.getAttribute("aria-selected") === "true").map(t => t.getAttribute("aria-label"));
+
+describe("mode switch (#43)", () => {
+  test("button menu, palette-style command and shortcuts switch between list and tiles without touching the selection", async () => {
+    const app = await setup();
+    show(app, pics(8));
+    expect(tiles(app)).toHaveLength(0);
+    await app.user.click(within(app.pane(0)).getByRole("button", { name: /View mode/ }));
+    await app.user.click(screen.getByRole("menuitemradio", { name: /^Thumbnails/ }));
+    expect(app.pane(0).querySelector(".thumbs-pane")).not.toBeNull();
+    expect(tiles(app).length).toBeGreaterThanOrEqual(8);
+    await app.user.keyboard("{Control>}{Shift>}1{/Shift}{/Control}");
+    expect(app.pane(0).querySelector(".thumbs-pane")).toBeNull();
+    await app.user.keyboard("{Control>}{Shift>}2{/Shift}{/Control}");
+    expect(app.pane(0).querySelector(".thumbs-pane")).not.toBeNull();
+    // the other pane stays on details
+    expect(app.pane(1).querySelector(".thumbs-pane")).toBeNull();
+  });
+  test("background context menu offers Show as Details / Thumbnails", async () => {
+    const app = await setup();
+    show(app, pics(3));
+    fireEvent.contextMenu(app.pane(0).querySelector('[role="grid"]')!);
+    await app.user.click(await screen.findByRole("menuitemradio", { name: /Show as Thumbnails/ }));
+    expect(app.pane(0).querySelector(".thumbs-pane")).not.toBeNull();
+    fireEvent.contextMenu(app.pane(0).querySelector('[role="grid"]')!);
+    expect(await screen.findByRole("menuitemradio", { name: /Show as Thumbnails/ })).toHaveAttribute("aria-checked", "true");
+  });
+  test("palette lists the five view commands", async () => {
+    const app = await setup();
+    fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "thumbnail" } });
+    const dialog = await screen.findByRole("dialog");
+    const options = within(dialog).getAllByRole("option");
+    for (const name of [/View: Thumbnails/, /Thumbnail size: Small/, /Thumbnail size: Large/, /Reload thumbnails/, /Clear thumbnail cache/]) {
+      expect(options.some(o => name.test(o.textContent ?? ""))).toBe(true);
+    }
+    await app.user.click(options.find(o => /View: Thumbnails/.test(o.textContent ?? ""))!);
+    expect(app.pane(0).querySelector(".thumbs-pane")).not.toBeNull();
+  });
+  test("size shortcuts step through s, m, l and stop at the ends", async () => {
+    const app = await setup();
+    thumbsOn(app);
+    const size = () => app.runtime.store.getState().view[0].size ?? "m";
+    expect(size()).toBe("m");
+    await app.user.keyboard("{Control>}{Shift>}={/Shift}{/Control}");
+    expect(size()).toBe("l");
+    await app.user.keyboard("{Control>}{Shift>}={/Shift}{/Control}");
+    expect(size()).toBe("l");
+    act(() => app.runtime.controller.setThumbSize(0, "s"));
+    expect(size()).toBe("s");
+  });
+});
+
+describe("remembering per folder (#43)", () => {
+  test("on: a thumbnail folder comes back as thumbnails, other folders stay details", async () => {
+    const app = await setup();
+    thumbsOn(app);
+    act(() => app.runtime.controller.setThumbSize(0, "l"));
+    expect(JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY)!)).toEqual([[expect.stringContaining("Dokumente"), "l"]]);
+    await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+    expect(app.runtime.store.getState().view[0].mode).toBe("details");
+    await act(async () => { await app.runtime.controller.navigateTo(0, DOCS); });
+    expect(app.runtime.store.getState().view[0]).toMatchObject({ mode: "thumbs", size: "l" });
+  });
+  test("off: nothing is written, the pane keeps its mode in every folder", async () => {
+    const app = await setup({ settings: { thumbRememberView: false } });
+    thumbsOn(app);
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBeNull();
+    await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+    expect(app.runtime.store.getState().view[0].mode).toBe("thumbs");
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBeNull();
+  });
+  test("off: an existing entry is not applied", async () => {
+    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify([[DOCS, "s"]]));
+    const app = await setup({ settings: { thumbRememberView: false } });
+    expect(app.runtime.store.getState().view[0].mode).toBe("details");
+  });
+  test("switching a folder back to details forgets it", async () => {
+    const app = await setup();
+    thumbsOn(app);
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).not.toBeNull();
+    act(() => app.runtime.controller.setViewMode(0, "details"));
+    expect(JSON.parse(localStorage.getItem(VIEW_STORAGE_KEY) ?? "[]")).toEqual([]);
+  });
+  test("a remembered view is used when the app starts", async () => {
+    localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify([[DOCS, "s"]]));
+    const app = await setup();
+    await waitFor(() => expect(app.runtime.store.getState().view[0]).toMatchObject({ mode: "thumbs", size: "s" }));
+  });
+});
+
+describe("keyboard in the grid (#43)", () => {
+  async function grid() {
+    const app = await setup();
+    show(app, pics(23));
+    thumbsOn(app);
+    await app.user.click(app.pane(0).querySelector('[role="grid"]') as HTMLElement);
+    return app;
+  }
+  test("arrows move in two dimensions with 5 columns, Home and End jump", async () => {
+    const app = await grid();
+    await app.user.keyboard("{Home}");
+    expect(cur(app)).toBe("..");
+    await app.user.keyboard("{ArrowRight}");
+    expect(cur(app)).toBe("pic00000.jpg");
+    await app.user.keyboard("{ArrowDown}");
+    expect(cur(app)).toBe("pic00005.jpg");
+    await app.user.keyboard("{ArrowLeft}{ArrowUp}");
+    expect(cur(app)).toBe("..");
+    await app.user.keyboard("{End}");
+    expect(cur(app)).toBe("pic00022.jpg");
+    await app.user.keyboard("{ArrowDown}");
+    expect(cur(app)).toBe("pic00022.jpg");
+  });
+  test("Space marks and moves on, Shift+arrow extends, Ctrl+A selects all, counter follows", async () => {
+    const app = await grid();
+    await app.user.keyboard("{Home}{ArrowRight}");
+    await app.user.keyboard(" ");
+    expect(selected(app)).toEqual(["pic00000.jpg"]);
+    expect(cur(app)).toBe("pic00001.jpg");
+    await app.user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+    expect(selected(app)).toContain("pic00006.jpg");
+    expect(within(app.pane(0)).getByText(/\d+ of 23 selected/)).toBeInTheDocument();
+    await app.user.keyboard("{Control>}a{/Control}");
+    expect(within(app.pane(0)).getByText(/23 of 23 selected/)).toBeInTheDocument();
+  });
+  test("Enter on a folder tile opens it", async () => {
+    const app = await setup({ left: HOME });
+    show(app, [entry("Dokumente", "dir"), ...pics(3)]);
+    thumbsOn(app);
+    await app.user.click(app.pane(0).querySelector('[role="grid"]') as HTMLElement);
+    await app.user.keyboard("{Home}{ArrowRight}{Enter}");
+    await waitFor(() => expect(activeTabOf(app.runtime.store.getState(), 0).path).toBe(DOCS));
+  });
+});
+
+describe("loading and states (#43)", () => {
+  test("asks for visible pictures only, never for folders or other formats, with one batch", async () => {
+    const app = await setup();
+    show(app, [entry("Sub", "dir"), entry("a.jpg"), entry("b.txt"), entry("c.svg"), entry("d.png")]);
+    thumbsOn(app);
+    await waitFor(() => expect(app.calls.gets.map(g => g.path.split("/").pop()).sort()).toEqual(["a.jpg", "d.png"]));
+    expect(new Set(app.calls.gets.map(g => g.batch)).size).toBe(1);
+    expect(app.calls.gets.every(g => !g.allowRemote)).toBe(true);
+  });
+  test("footer counts Thumbnails x of y once pictures arrive", async () => {
+    const app = await setup({ left: `${HOME}/Bilder` });
+    thumbsOn(app);
+    await app.runJobs();
+    await waitFor(() => expect(app.pane(0).querySelectorAll(".tp img")).toHaveLength(3));
+    expect(within(app.pane(0)).getByText(/Thumbnails 3 of 3/)).toBeInTheDocument();
+  });
+  test("unreadable, too large and unsupported files show their states with a caption", async () => {
+    const app = await setup({ settings: { thumbMaxFileMb: 64 } });
+    show(app, [entry("kaputt.jpg"), entry("riesig.jpg", "file", 70 * 1024 * 1024), entry("film.mp4"), entry("logo.svg")]);
+    thumbsOn(app);
+    await app.runJobs();
+    await waitFor(() => expect(within(app.pane(0)).getByText("Can’t be read")).toBeInTheDocument());
+    expect(within(app.pane(0)).getByText("Larger than 64 MB")).toBeInTheDocument();
+    expect(within(app.pane(0)).getAllByText("No preview")).toHaveLength(2);
+    expect(app.calls.gets.some(g => g.path.endsWith("riesig.jpg"))).toBe(false);
+  });
+  test("leaving the folder or the mode cancels the running batch", async () => {
+    const app = await setup();
+    show(app, pics(30));
+    thumbsOn(app);
+    await waitFor(() => expect(app.calls.gets.length).toBeGreaterThan(0));
+    const batch = app.calls.gets[0]!.batch;
+    await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+    await waitFor(() => expect(app.calls.cancels).toContain(batch));
+    app.calls.cancels.length = 0;
+    show(app, pics(30));
+    thumbsOn(app);
+    await waitFor(() => expect(new Set(app.calls.gets.map(g => g.batch)).size).toBeGreaterThan(1));
+    const second = app.calls.gets[app.calls.gets.length - 1]!.batch;
+    act(() => app.runtime.controller.setViewMode(0, "details"));
+    await waitFor(() => expect(app.calls.cancels).toContain(second));
+  });
+  test("reload thumbnails asks again under a new batch", async () => {
+    const app = await setup();
+    show(app, pics(2));
+    thumbsOn(app);
+    await app.runJobs();
+    const before = app.calls.gets.length;
+    act(() => app.runtime.controller.reloadThumbnails(0));
+    await waitFor(() => expect(app.calls.gets.length).toBe(before + 2));
+  });
+});
+
+describe("large folders (#43)", () => {
+  test("only the tiles in and near the viewport are in the DOM, the focus tile stays", async () => {
+    const app = await setup();
+    show(app, pics(50_000));
+    thumbsOn(app);
+    const count = tiles(app).length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(200);
+    expect(app.calls.gets.length).toBeLessThanOrEqual(400);
+    await app.user.click(app.pane(0).querySelector('[role="grid"]') as HTMLElement);
+    await app.user.keyboard("{End}");
+    expect(cur(app)).toBe("pic49999.jpg");
+    expect(tiles(app).length).toBeLessThan(200);
+  });
+});
+
+describe("remote locations (#43)", () => {
+  test("ask: a hint and no download; the button loads this folder with allowRemote and limits", async () => {
+    const app = await setup();
+    goRemote(app, pics(3));
+    thumbsOn(app);
+    await waitFor(() => expect(screen.queryByText("Thumbnails are off on remote locations.")).not.toBeNull());
+    expect(app.calls.gets).toHaveLength(0);
+    await app.user.click(screen.getByRole("button", { name: "Load for this folder" }));
+    await waitFor(() => expect(app.calls.gets.length).toBeGreaterThan(0));
+    expect(app.calls.gets.every(g => g.allowRemote)).toBe(true);
+    expect(screen.queryByText("Thumbnails are off on remote locations.")).toBeNull();
+  });
+  test("never: no hint, no request, only symbols", async () => {
+    const app = await setup({ settings: { thumbRemote: "never" } });
+    goRemote(app, pics(3));
+    thumbsOn(app);
+    await app.runJobs();
+    expect(screen.queryByText("Thumbnails are off on remote locations.")).toBeNull();
+    expect(app.calls.gets).toHaveLength(0);
+  });
+  test("always: loads without asking", async () => {
+    const app = await setup({ settings: { thumbRemote: "always" } });
+    goRemote(app, pics(3));
+    thumbsOn(app);
+    await waitFor(() => expect(app.calls.gets.length).toBe(3));
+    expect(app.calls.gets.every(g => g.allowRemote)).toBe(true);
+    expect(screen.queryByText("Thumbnails are off on remote locations.")).toBeNull();
+  });
+});
+
+describe("settings (#43)", () => {
+  test("group Thumbnails on the File list page with the five settings, found by search", async () => {
+    const app = await setup();
+    await app.user.keyboard("{Control>},{/Control}");
+    const dialog = app.dialog();
+    await app.user.click(within(dialog).getByRole("tab", { name: /File list/ }));
+    expect(within(dialog).getByText("Thumbnails", { selector: "h3, h4, legend, .group-title, *" })).toBeInTheDocument();
+    for (const label of ["Default size", "Remember view per folder", "Largest image to read", "On remote locations", "Cache size limit"]) {
+      expect(within(dialog).getAllByText(label).length).toBeGreaterThan(0);
+    }
+    await app.user.type(within(dialog).getByPlaceholderText(/Search settings/), "cache");
+    expect(dialog.textContent).toContain("Cache size limit");
+    expect(dialog.textContent).not.toContain("Show permissions");
+  });
+  test("changed values count as Modified and cache clearing asks first", async () => {
+    const app = await setup();
+    const clear = vi.spyOn(app.api, "thumbnailCacheClear");
+    await app.user.keyboard("{Control>},{/Control}");
+    const dialog = app.dialog();
+    await app.user.click(within(dialog).getByRole("tab", { name: /File list/ }));
+    await app.user.selectOptions(within(dialog).getByLabelText("On remote locations"), "never");
+    expect(app.runtime.store.getState().settings.thumbRemote).toBe("never");
+    expect(within(dialog).getByRole("button", { name: /Modified \(1\)/ })).toBeInTheDocument();
+    await app.user.click(within(dialog).getByRole("button", { name: /Clear thumbnail cache/ }));
+    expect(clear).not.toHaveBeenCalled();
+    await app.user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(clear).not.toHaveBeenCalled();
+    await app.user.click(within(dialog).getByRole("button", { name: /Clear thumbnail cache/ }));
+    await app.user.click(within(dialog).getByRole("button", { name: "Clear now" }));
+    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
+  });
+});

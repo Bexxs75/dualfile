@@ -129,7 +129,7 @@ export function createTauriApi(): DualfileApi {
     similarSuggest: (id, rule) => call("similar_suggest", {id, rule}),
     similarThumbnail: (id, groupIndex, entryIndex) => call("similar_thumbnail", {id, groupIndex, entryIndex}),
     similarTrash: (id, choices) => call("similar_trash", {id, choices}),
-    thumbnailGet: (batch, path, allowRemote) => call("thumbnail_get", { batch, path, allowRemote }),
+    thumbnailGet: (batch, path, allowRemote) => call("thumbnail_get", { batch, location: path, allowRemote }),
     thumbnailCancelBatch: batch => call("thumbnail_cancel_batch", { batch }),
     thumbnailCacheInfo: () => call("thumbnail_cache_info"),
     thumbnailCacheClear: () => call("thumbnail_cache_clear"),
