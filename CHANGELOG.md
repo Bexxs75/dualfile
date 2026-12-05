@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Changed
+
+- Release notes: thumbnails on remote locations and network mounts are not loaded automatically by default. The setting "On remote locations" is set to "Ask for each connection", and loading is limited to files up to 5 MB and at most 200 per batch. It can be changed to "Never" or "Always" (#112).
+
 ## [0.5.0] - 2026-12-05
 
 ### Added
