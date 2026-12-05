@@ -169,11 +169,34 @@ impl ThumbService {
     /// One thumbnail of batch `batch`. A remote file (or a local path on a network mount,
     /// `network_mount`) is only read when `allow_remote` is set, and then at most
     /// `REMOTE_BATCH_MAX` of them per batch (the rest is `remote_off`).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn get(
         &self,
         batch: u64,
         vfs: Arc<dyn Vfs>,
+        path: &VPath,
+        location: &str,
+        allow_remote: bool,
+        network_mount: bool,
+        limits: impl FnOnce() -> BatchLimits,
+    ) -> ThumbResult {
+        self.get_resolved(
+            batch,
+            move |_| Some(vfs),
+            path,
+            location,
+            allow_remote,
+            network_mount,
+            limits,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_resolved(
+        &self,
+        batch: u64,
+        resolve: impl FnOnce(&VPath) -> Option<Arc<dyn Vfs>> + Send + 'static,
         path: &VPath,
         location: &str,
         allow_remote: bool,
@@ -210,6 +233,9 @@ impl ThumbService {
             return ThumbResult::status(ThumbStatus::Cancelled);
         };
         if !remote && !thumbs::is_svg(path.path()) {
+            let Some(vfs) = resolve(path) else {
+                return ThumbResult::status(ThumbStatus::Unreadable);
+            };
             let mut pending = None;
             let result = thumbs::generate_with_store(
                 &*vfs,
@@ -264,6 +290,10 @@ impl ThumbService {
             .name("thumbnail-source".into())
             .spawn(move || {
                 let _count = worker_count;
+                let Some(vfs) = resolve(&path) else {
+                    let _ = send.send((ThumbResult::status(ThumbStatus::Unreadable), None));
+                    return;
+                };
                 let mut pending = None;
                 let result = thumbs::generate_with_store(
                     &*vfs,
@@ -352,6 +382,31 @@ pub(crate) mod tests {
         max_file_bytes: 256 * MB,
         cache_limit_bytes: 64 * MB,
     };
+
+    #[test]
+    fn remote_quota_and_denial_precede_archive_resolution() {
+        let (_dir, service) = service();
+        let path = VPath::archive(VPath::local("/network/photos.zip").unwrap(), "/x.png").unwrap();
+        let resolved = Arc::new(AtomicUsize::new(0));
+        for (batch, allow, expected) in [(1, false, 0), (2, true, 200)] {
+            for _ in 0..201 {
+                let counter = resolved.clone();
+                service.get_resolved(
+                    batch,
+                    move |_| {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        None
+                    },
+                    &path,
+                    "archive",
+                    allow,
+                    true,
+                    || LIMITS,
+                );
+            }
+            assert_eq!(resolved.load(Ordering::SeqCst), expected);
+        }
+    }
 
     /// A server that counts how often it is asked and never serves anything.
     #[derive(Default)]

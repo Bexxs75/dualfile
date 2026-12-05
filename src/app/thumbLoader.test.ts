@@ -62,6 +62,14 @@ describe("ThumbLoader (#43)", () => {
     loader.update(range(0, 4));
     expect(api.calls).toHaveLength(4);
   });
+  test("large local videos are requested despite the image limit", () => {
+    const api = fakeApi();
+    const loader = new ThumbLoader(api, { ...local, maxMb: 64 });
+    loader.update([{ key: "video", path: "/large.mp4", size: 2 * 1024 * MB }]);
+    expect(api.calls).toHaveLength(1);
+    loader.dispose();
+  });
+
   test("too large files are not requested at all", () => {
     const api = fakeApi();
     const loader = new ThumbLoader(api, { ...local, maxMb: 64 });

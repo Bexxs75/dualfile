@@ -207,7 +207,7 @@ describe("loading and states (#43)", () => {
   });
   test("unreadable, too large and unsupported files show their states with a caption", async () => {
     const app = await setup({ settings: { thumbMaxFileMb: 64 } });
-    show(app, [entry("kaputt.jpg"), entry("riesig.jpg", "file", 70 * 1024 * 1024), entry("film.mp4"), entry("logo.svgz")]);
+    show(app, [entry("kaputt.jpg"), entry("riesig.jpg", "file", 70 * 1024 * 1024), entry("film.wmv"), entry("logo.svgz")]);
     thumbsOn(app);
     await app.runJobs();
     await waitFor(() => expect(within(app.pane(0)).getByText("Can’t be read")).toBeInTheDocument());
@@ -525,16 +525,16 @@ describe("frozen p2 regressions (#43)", () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
-  test("archive pictures use symbols without thumbnail_get", async () => {
-    const app = await setup();
+  test("archive pictures request thumbnails and unsupported entries stay symbols", async () => {
+    const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "ok", mime: "image/png", bytes: [1], width: 1, height: 1 }));
+    const app = await setupApp({ language: "en", left: DOCS, wrap: api => ({ ...api, thumbnailGet: gets }) });
     const path = `archive:${DOCS}/photos.zip!/`;
     act(() => app.runtime.store.dispatch({ type: "window", w: 0, update: win => ({ ...win, tabs: win.tabs.map((t, i) => i === win.activeTab ? { ...t, path } : t) }) }));
-    show(app, pics(1));
+    show(app, [...pics(1), entry("logo.svgz"), entry("clip.mp4")]);
     thumbsOn(app);
-    await app.runJobs();
-    expect(tiles(app).some(t => t.getAttribute("aria-label") === "pic00000.jpg")).toBe(true);
-    expect(app.pane(0).querySelector(".tp img")).toBeNull();
-    expect(app.calls.gets).toHaveLength(0);
+    await waitFor(() => expect(app.pane(0).querySelectorAll(".tp img")).toHaveLength(1));
+    expect(gets).toHaveBeenCalledTimes(1);
+    expect(gets.mock.calls[0]![1]).toContain("photos.zip!/pic00000.jpg");
   });
 });
 
@@ -576,4 +576,23 @@ test("newerVersion skips strict persistence and still loads", async () => {
   show(app, pics(1)); thumbsOn(app);
   await waitFor(() => expect(gets).toHaveBeenCalledTimes(1));
   expect(save).not.toHaveBeenCalled();
+});
+
+test("local videos request the shared pipeline and missing ffmpeg stays a symbol", async () => {
+  const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unsupported" }));
+  const app = await setupApp({ language: "en", left: DOCS, wrap: api => ({ ...api, thumbnailGet: gets }) });
+  show(app, [entry("clip.mp4")]);
+  thumbsOn(app);
+  await waitFor(() => expect(gets).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(app.pane(0).querySelector("[aria-busy=true]")).toBeNull());
+  expect(within(app.pane(0)).getByText("No preview")).toBeInTheDocument();
+  expect(app.pane(0).textContent).not.toContain("Can’t be read");
+});
+
+test("remote videos never request previews even with always enabled", async () => {
+  const app = await setup({ settings: { thumbRemote: "always" } });
+  goRemote(app, [entry("clip.mp4")]);
+  thumbsOn(app);
+  await app.runJobs();
+  expect(app.calls.gets).toHaveLength(0);
 });

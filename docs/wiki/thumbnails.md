@@ -37,6 +37,14 @@ Die gespeicherte Vorschau hat eine längste Kante von 320 Pixeln. **Größtes Bi
 
 HEIC-Unterstützung ist weiterhin offen; ein HEVC-Dekoder wird nicht mitgeliefert.
 
+Im Ansichtsmenü eines Fensters von Details auf Miniaturen wechseln. Bilder (siehe oben) können auch als Einträge in ZIP, TAR, TAR.GZ/TGZ, TAR.BZ2, TAR.XZ, 7Z und RAR, soweit die Archivansicht sie unterstützt. RAR braucht weiterhin seinen vorhandenen Archivhelfer. Unsichere Einträge und Verknüpfungen werden nie verfolgt. Plugin-Archive erhalten keine Vorschau, weil deren Extraktionsschnittstelle die nötigen Grenzen nicht durchsetzen kann.
+
+Pro Lesen werden höchstens 64 MiB sowie die eingestellte maximale Dateigröße entpackt. Bei komprimierten TAR- und Solid-Archiven zählen auch vor dem Eintrag übersprungene Daten. Bekannte Einschränkung: Versatz plus Eintragsgröße müssen in `thumbMaxFileMb` (und die harte Entpackgrenze von 64 MiB) passen, auf Netzwerk-Mounts in 5 MiB. Auch kleine späte Einträge in TAR.GZ oder Solid-7Z können deshalb ohne Vorschau bleiben. Änderungen am Archiv machen zwischengespeicherte Vorschauen ungültig. Archive auf Netzwerk-Mounts unterliegen der normalen Erlaubnisabfrage, 5 MiB und höchstens 200 Dateien je Stapel. Server-Archive (SFTP/WebDAV) unterstützt die Archivansicht weiterhin nicht.
+
+Lokale MP4-, MKV-, MOV-, AVI-, WebM- und M4V-Dateien zeigen optional ein Standbild bei einer Sekunde, wenn **ffmpeg im PATH installiert ist**. Es wird nichts mitgeliefert oder automatisch installiert. Videos auf Fernzielen, Netzwerk-Mounts und in Archiven bleiben Symbolkacheln. Fehlt ffmpeg, erscheinen keine Fehlermeldungen je Datei; ein einzelner Hinweis in den Miniatur-Einstellungen erklärt die Voraussetzung. Im Flatpak muss ffmpeg im Sandbox-PATH vorhanden sein; eine Installation auf dem Host allein genügt nicht.
+
+Die Video-Dekodierung endet nach höchstens zehn Sekunden; Vorschauen sind höchstens 320 Pixel groß. Die Bildgrößengrenze gilt nicht für lokale Videos. Ab ffmpeg 6 wird ein seekbarer geöffneter Deskriptor verwendet. Ältere Versionen oder Builds mit fehlschlagendem fd-Protokoll nutzen eine nicht seekbare Pipe als Rückfall; MP4/MOV mit Index am Ende können dann ohne Vorschau bleiben. Externe Ressourcen bleiben gesperrt. Defekte Dateien zeigen „Nicht lesbar“. SVGZ, HEIC/HEIF und andere nicht unterstützte Formate behalten ihre Symbole.
+
 ## English
 
 Thumbnail view supports JPG/JPEG, PNG, WebP, GIF, BMP, SVG and TIF/TIFF, plus RAW files (see below).
@@ -72,3 +80,11 @@ RAW: for CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF and PEF camera files it uses onl
 The cached preview has a longest edge of 320 pixels. The **Largest image to read** setting applies to the whole source file. On remote locations, previews require permission and are limited to 5 MB per file and 200 files per batch. These rules also apply to RAW files. Malformed optional RAW structures and excessive nesting discard only the affected branch; valid previews remain available. Cancellation and the shared metadata read limit stop parsing. Images beyond the decoder's pixel or memory limits are rejected.
 
 HEIC support is still open; no HEVC decoder is bundled.
+
+Switch a pane from Details to Thumbnails in the view menu. Images (see above) can also be entries in ZIP, TAR, TAR.GZ/TGZ, TAR.BZ2, TAR.XZ, 7Z and RAR archives supported by the archive view. RAR still needs its existing archive helper. Unsafe entries and links are never followed. Plugin archives do not provide previews because their extraction API cannot enforce the required limits.
+
+Extraction is limited to 64 MiB and the configured maximum source size; compressed TAR and solid archives also count data skipped before the selected entry. Known limitation: offset plus entry size must fit within `thumbMaxFileMb` (and the 64 MiB extraction ceiling), or 5 MiB on network mounts. Even a small late entry in TAR.GZ or solid 7Z can therefore have no preview. Archive changes invalidate cached previews. Archive files on network mounts follow the normal permission prompt, 5 MiB limit and 200-file batch limit. Server archives (SFTP/WebDAV) remain unsupported by the archive view.
+
+Local MP4, MKV, MOV, AVI, WebM and M4V files can show a frame at one second when **ffmpeg is installed in your PATH**. Nothing is bundled or installed automatically. Video previews never access remote locations, network mounts or archive entries. If ffmpeg is absent, files keep their icons without per-file error messages; the thumbnail settings contain one explanatory hint. In Flatpak, ffmpeg must be available inside the sandbox PATH; a host installation alone does not enable it.
+
+Video decoding stops after ten seconds, and previews are at most 320 pixels. The image file-size setting does not limit local videos. Input uses a seekable open descriptor with ffmpeg 6 or newer. Older versions, or builds where the fd protocol fails, use a non-seekable pipe fallback; MP4/MOV with a trailing index may then have no preview. External resources remain blocked. Damaged files show “Can’t be read”. SVGZ, HEIC/HEIF and other unsupported formats retain their symbols.

@@ -2,9 +2,12 @@
 //!
 //! The decoder is shared with the similar-image scan (`similar::decode_stream`: bounded reads,
 //! cooperative cancellation, strict dimension and allocation limits). Preview edge, format
-//! and cache layout are fixed here; the UI scales the one cached size. No shell, no external
-//! program: `image` decodes raster images, `resvg` rasterizes bounded SVG documents and a
-//! bounded RAW parser extracts embedded JPEG previews.
+//! and cache layout are fixed here; the UI scales the one cached size. No shell: `image`
+//! decodes raster images, `resvg` rasterizes bounded SVG documents, a bounded RAW parser
+//! extracts embedded JPEG previews, and videos optionally use system ffmpeg, with bounded
+//! output and a hard deadline.
+pub mod video;
+
 use crate::{
     ops::JobHandle,
     similar::{decode_stream, format},
@@ -172,6 +175,7 @@ impl<R: Read> Read for Cancellable<'_, R> {
 mod raw;
 
 enum Fail {
+    Unsupported,
     TooLarge,
     Unreadable,
 }
@@ -196,7 +200,7 @@ fn probe(_stage: &str) {
 
 /// Identity of an opened local file: unchanged while size, modification time and inode
 /// stay the same (a path that is replaced meanwhile does not matter: the descriptor is).
-fn fingerprint(meta: &fs::Metadata) -> (u64, Option<SystemTime>, u64, u64) {
+pub(crate) fn fingerprint(meta: &fs::Metadata) -> (u64, Option<SystemTime>, u64, u64) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -213,6 +217,7 @@ fn decode(
     path: &VPath,
     local: Option<&fs::File>,
     size: u64,
+    cap: u64,
     fmt: Option<ImageFormat>,
     job: &JobHandle,
 ) -> Result<DynamicImage, Fail> {
@@ -222,7 +227,12 @@ fn decode(
         }
         let reader: Box<dyn Read + '_> = match local {
             Some(file) => Box::new(file),
-            None => vfs.open_read(path).map_err(|_| Fail::Unreadable)?,
+            None => vfs
+                .open_thumbnail(path, size.min(svg::MAX_DOCUMENT_BYTES), job)
+                .map_err(|e| match e {
+                    crate::error::Error::Unsupported(_) => Fail::Unsupported,
+                    _ => Fail::Unreadable,
+                })?,
         };
         let mut data = Vec::new();
         Cancellable { inner: reader, job }
@@ -248,7 +258,12 @@ fn decode(
     if size > IN_MEMORY_MAX {
         return Err(Fail::TooLarge);
     }
-    let reader = vfs.open_read(path).map_err(|_| Fail::Unreadable)?;
+    let reader = vfs
+        .open_thumbnail(path, cap.min(IN_MEMORY_MAX), job)
+        .map_err(|e| match e {
+            crate::error::Error::Unsupported(_) => Fail::Unsupported,
+            _ => Fail::Unreadable,
+        })?;
     let mut data = Vec::new();
     Cancellable { inner: reader, job }
         .take(size.saturating_add(1))
@@ -310,7 +325,13 @@ pub fn generate_with_store(
     if job.is_cancelled() {
         return cancelled();
     }
-    let fmt = if is_svg(path.path()) {
+    let video = video::supported(path.path());
+    if video && (remote || path.scheme() != Scheme::Local || !video::available()) {
+        return ThumbResult::status(ThumbStatus::Unsupported);
+    }
+    let fmt = if video {
+        Some(ImageFormat::Png)
+    } else if is_svg(path.path()) {
         None
     } else {
         match path
@@ -358,16 +379,36 @@ pub fn generate_with_store(
     } else {
         limits.max_file_bytes
     };
-    if stat.size > cap {
+    if !video && stat.size > cap {
         return ThumbResult::status(ThumbStatus::TooLarge);
     }
     cache.begin(limits.cache_limit_bytes);
     // Without a modification time nothing tells a changed file from the old one: no key,
     // so the preview is neither served from nor stored in the cache.
-    let key = ThumbCache::key(location, stat.modified, stat.size);
+    let revision = match vfs.thumbnail_revision() {
+        Ok(revision) => revision,
+        Err(_) => return failed(job),
+    };
+    let archive_location = revision.as_ref().map(|r| format!("{location}\0{r}"));
+    let key = if path.scheme() == Scheme::Archive && revision.is_none() {
+        None
+    } else {
+        ThumbCache::key(
+            archive_location.as_deref().unwrap_or(location),
+            if revision.is_some() {
+                Some(SystemTime::UNIX_EPOCH)
+            } else {
+                stat.modified
+            },
+            stat.size,
+        )
+    };
     let hit = key.as_deref().and_then(|key| cache.get(key));
     probe("looked_up");
     if let Some(hit) = hit {
+        if vfs.thumbnail_revision().ok() != Some(revision) {
+            return failed(job);
+        }
         return if job.is_cancelled() {
             cancelled()
         } else {
@@ -402,11 +443,19 @@ pub fn generate_with_store(
             },
         );
     }
-    let img = match decode(vfs, path, local.as_ref(), stat.size, fmt, job) {
-        Ok(img) => img,
-        Err(_) if job.is_cancelled() => return cancelled(),
-        Err(Fail::TooLarge) => return ThumbResult::status(ThumbStatus::TooLarge),
-        Err(Fail::Unreadable) => return ThumbResult::status(ThumbStatus::Unreadable),
+    let img = if video {
+        match video::decode(local.as_ref().unwrap(), path.path(), job) {
+            Ok(img) => img,
+            Err(status) => return ThumbResult::status(status),
+        }
+    } else {
+        match decode(vfs, path, local.as_ref(), stat.size, cap, fmt, job) {
+            Ok(img) => img,
+            Err(_) if job.is_cancelled() => return cancelled(),
+            Err(Fail::Unsupported) => return ThumbResult::status(ThumbStatus::Unsupported),
+            Err(Fail::TooLarge) => return ThumbResult::status(ThumbStatus::TooLarge),
+            Err(Fail::Unreadable) => return ThumbResult::status(ThumbStatus::Unreadable),
+        }
     };
     if job.is_cancelled() {
         return cancelled();
@@ -426,6 +475,9 @@ pub fn generate_with_store(
         if file.metadata().map(|m| fingerprint(&m)).ok() != Some(before) {
             return ThumbResult::status(ThumbStatus::Unreadable);
         }
+    }
+    if vfs.thumbnail_revision().ok() != Some(revision) {
+        return failed(job);
     }
     if let Some(key) = &key {
         store(key, &rendered);

@@ -11,6 +11,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 - RAW thumbnails from embedded JPEG previews in CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF and PEF files, with EXIF orientation and bounded parsing. Sensor data is never developed; files without a readable supported JPEG preview show “Can’t be read”. HEIC/HEIF still use symbol tiles.
 
+- Image thumbnails inside built-in archives, with bounded extraction, cancellation, compression-ratio protection and archive revision cache keys. Plugin archives remain excluded because their API cannot bound extraction.
+- Optional local video thumbnails for MP4, MKV, MOV, AVI, WebM and M4V using system ffmpeg, with a ten-second deadline and bounded output. No decoder is bundled; remote and archived videos keep their icons.
+
 - AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
 
 ### Fixed
@@ -18,6 +21,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 - Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember failed revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
 
 - RAW previews now handle the Canon CR3 preview UUID layout correctly, preserve valid previews alongside malformed optional metadata, and select the smallest embedded JPEG with a shorter side of at least 320 pixels (otherwise the largest).
+
+- Fix video thumbnails for MP4/MOV with trailing indexes using seekable ffmpeg input; exempt local videos from the image size limit, harden helper execution, and correct plugin archive fallback and archive replacement invalidation.
 
 - Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
 - Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.

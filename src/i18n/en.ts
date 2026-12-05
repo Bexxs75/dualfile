@@ -1368,6 +1368,7 @@ const en: Record<keyof typeof de, string> = {
   "view.cmd.size.m": "Thumbnail size: Medium",
   "view.cmd.size.l": "Thumbnail size: Large",
   "view.cleared": "Thumbnail cache cleared.",
+  "thumb.ffmpeg": "Video previews need ffmpeg (local files only).",
   "thumb.listLabel": "thumbnails",
   "thumb.remoteOff": "Thumbnails are off on remote locations.",
   "thumb.remoteHint": "To save bandwidth nothing is downloaded automatically. Load them for this folder only: images up to 5 MB, at most 200 files.",

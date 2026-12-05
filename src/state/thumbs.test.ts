@@ -33,8 +33,8 @@ describe("preview decision (#43)", () => {
     expect(previewFor(entry("a.jpg", "file", REMOTE_MAX_BYTES + 1), { ...remote, allowRemote: true }, undefined)).toEqual({ kind: "too_large", mb: 5 });
     expect(previewFor(entry("a.jpg"), { ...remote, allowRemote: true }, undefined)).toBe("loading");
   });
-  test("archives only get symbols; a loaded result wins otherwise", () => {
-    expect(previewFor(entry("a.jpg"), { ...ctx, archive: true }, undefined)).toEqual({ kind: "unsupported" });
+  test("archives load supported images too", () => {
+    expect(previewFor(entry("a.jpg"), { ...ctx, archive: true }, undefined)).toEqual("loading");
     expect(previewFor(entry("a.jpg"), ctx, { kind: "unreadable" })).toEqual({ kind: "unreadable" });
   });
 });
@@ -51,4 +51,9 @@ test.each(["cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf", "pef"])("RAW 
   expect(tileKind(e)).toBe("image");
   expect(previewFor(e, ctx, undefined)).toBe("loading");
   expect(previewFor(e, ctx, { kind: "unreadable" })).toEqual({ kind: "unreadable" });
+});
+
+test("large local videos load; unsupported archive results keep their symbols", () => {
+  expect(previewFor(entry("large.mp4", "file", 2048 * MB), ctx, undefined)).toBe("loading");
+  expect(previewFor(entry("image.png"), { ...ctx, archive: true }, { kind: "unsupported" })).toEqual({ kind: "unsupported" });
 });

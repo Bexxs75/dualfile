@@ -279,7 +279,7 @@ fn broken_and_unknown_files_are_unreadable_or_unsupported() {
         status(&run(&truncated, &limits(256, false), &cache)),
         ThumbStatus::Unreadable
     );
-    for name in ["note.txt", "pic.heic", "noext"] {
+    for name in ["note.txt", "pic.heic", "clip.wmv", "noext"] {
         let p = d.path().join(name);
         fs::write(&p, b"x").unwrap();
         assert_eq!(
@@ -1976,4 +1976,191 @@ fn raw_selects_smallest_sufficient_short_side_from_sof() {
         };
         assert_eq!((image.width(), image.height()), expected);
     }
+}
+
+#[test]
+fn archive_preview_revision_limits_and_cancellation() {
+    use crate::archive::ArchiveVfs;
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pictures.zip");
+    let mut image = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(4, 3)
+        .write_to(&mut image, ImageFormat::Png)
+        .unwrap();
+    let write = |data: &[u8]| {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        zip.start_file("picture.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+        zip.finish().unwrap();
+    };
+    write(image.get_ref());
+    let vfs = ArchiveVfs::open_local(&archive).unwrap();
+    let path = VPath::archive(local(&archive), "/picture.png").unwrap();
+    let cache = cache_in(dir.path());
+    let location = crate::vfs::format_ipc_path(&path);
+    let job = JobHandle::silent();
+    let generate = |vfs: &ArchiveVfs, lim: &ThumbLimits, job: &JobHandle| {
+        super::generate(vfs, &path, &location, lim, &cache, job)
+    };
+    assert_eq!(
+        generate(&vfs, &limits(64, false), &job).status,
+        ThumbStatus::Ok
+    );
+    let mut tiny = limits(64, false);
+    tiny.max_file_bytes = 1;
+    assert_eq!(generate(&vfs, &tiny, &job).status, ThumbStatus::TooLarge);
+    job.cancel();
+    assert_eq!(
+        generate(&vfs, &limits(64, false), &job).status,
+        ThumbStatus::Cancelled
+    );
+    write(b"broken");
+    assert_eq!(
+        generate(&vfs, &limits(64, false), &JobHandle::silent()).status,
+        ThumbStatus::Unreadable
+    );
+    let updated = ArchiveVfs::open_local(&archive).unwrap();
+    assert_eq!(
+        generate(&updated, &limits(64, false), &JobHandle::silent()).status,
+        ThumbStatus::Unreadable
+    );
+}
+
+#[test]
+fn remote_video_never_opens_source_even_with_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = Remote::new(vec![0]);
+    let path = parse_ipc_path("sftp:c1!/movie.mp4").unwrap();
+    let result = generate(
+        &remote,
+        &path,
+        "movie",
+        &limits(64, true),
+        &cache_in(dir.path()),
+        &JobHandle::silent(),
+    );
+    assert_eq!(result.status, ThumbStatus::Unsupported);
+    assert_eq!(remote.stats.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.opens.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn tar_gzip_preview_and_archive_read_budgets() {
+    use crate::archive::ArchiveVfs;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pictures.tar.gz");
+    let mut image = Cursor::new(Vec::new());
+    DynamicImage::new_rgba8(4, 3)
+        .write_to(&mut image, ImageFormat::Png)
+        .unwrap();
+    let compressed = flate2::write::GzEncoder::new(
+        fs::File::create(&archive).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut tar = tar::Builder::new(compressed);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(image.get_ref().len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    tar.append_data(&mut header, "picture.png", image.get_ref().as_slice())
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    let vfs = ArchiveVfs::open_local(&archive).unwrap();
+    let path = VPath::archive(local(&archive), "/picture.png").unwrap();
+    assert_eq!(
+        generate(
+            &vfs,
+            &path,
+            "tar",
+            &limits(64, false),
+            &cache_in(dir.path()),
+            &JobHandle::silent()
+        )
+        .status,
+        ThumbStatus::Ok
+    );
+    let job = JobHandle::silent();
+    let mut reader = vfs.open_thumbnail(&path, IN_MEMORY_MAX, &job).unwrap();
+    job.cancel();
+    assert!(reader.read(&mut [0; 1]).is_err());
+    let mut reader = vfs
+        .open_thumbnail(&path, 512, &JobHandle::silent())
+        .unwrap();
+    assert!(reader.read_to_end(&mut Vec::new()).is_err());
+}
+
+#[test]
+fn archive_thumbnail_stops_compression_bomb() {
+    use crate::archive::ArchiveVfs;
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("bomb.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    zip.start_file(
+        "bomb.png",
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    zip.write_all(&vec![0; 4 << 20]).unwrap();
+    zip.finish().unwrap();
+    let vfs = ArchiveVfs::open_local(&archive).unwrap();
+    let path = VPath::archive(local(&archive), "/bomb.png").unwrap();
+    let mut reader = vfs
+        .open_thumbnail(&path, IN_MEMORY_MAX, &JobHandle::silent())
+        .unwrap();
+    let mut output = Vec::new();
+    let error = reader.read_to_end(&mut output).unwrap_err();
+    assert!(
+        error.to_string().contains("Kompressionsverhältnis"),
+        "{error}"
+    );
+    assert!(output.len() < 4 << 20);
+}
+
+#[test]
+fn plugin_archive_thumbnail_is_unsupported_without_extracting() {
+    use crate::archive::{ExternalEntry, ExternalPacker, PackerBinding};
+    struct Packer;
+    impl ExternalPacker for Packer {
+        fn max_input_bytes(&self) -> u64 {
+            1024
+        }
+        fn list(&self, _: &str, _: &[u8]) -> Result<Vec<ExternalEntry>> {
+            Ok(vec![ExternalEntry {
+                path: "picture.png".into(),
+                is_dir: false,
+                size: 10,
+                problem: None,
+            }])
+        }
+        fn read(&self, _: &str, _: &[u8], _: &str) -> Result<Vec<u8>> {
+            panic!("thumbnail must not invoke unbounded plugin extraction")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("pictures.fakepack");
+    fs::write(&archive, b"fake archive").unwrap();
+    let router = crate::router::VfsRouter::new();
+    router
+        .register_packer(
+            PackerBinding::new("test", vec!["fakepack".into()], Arc::new(Packer)).unwrap(),
+        )
+        .unwrap();
+    let path = VPath::archive(local(&archive), "/picture.png").unwrap();
+    let vfs = router.vfs_for(&path).unwrap();
+    assert_eq!(
+        generate(
+            &*vfs,
+            &path,
+            "plugin",
+            &limits(64, false),
+            &cache_in(dir.path()),
+            &JobHandle::silent()
+        )
+        .status,
+        ThumbStatus::Unsupported
+    );
 }
