@@ -131,10 +131,15 @@ impl Drop for WorkerCount {
     }
 }
 
+#[cfg(test)]
+type GeneratedHook = Arc<dyn Fn(&ThumbResult) + Send + Sync>;
+
 pub struct ThumbService {
     cache: Arc<ThumbCache>,
     workers: Arc<AtomicUsize>,
     timeout: Duration,
+    #[cfg(test)]
+    generated: Option<GeneratedHook>,
     gate: ThumbnailGate,
     batches: Mutex<Batches>,
 }
@@ -151,6 +156,8 @@ impl ThumbService {
             cache: Arc::new(ThumbCache::new(cache_dir)),
             workers: Arc::new(AtomicUsize::new(0)),
             timeout: Duration::from_secs(30),
+            #[cfg(test)]
+            generated: None,
             gate: ThumbnailGate::with_limit(limit),
             batches: Mutex::new(Batches::default()),
         }
@@ -198,6 +205,35 @@ impl ThumbService {
         let Ok(_permit) = self.gate.acquire(&job) else {
             return ThumbResult::status(ThumbStatus::Cancelled);
         };
+        if !remote {
+            let mut pending = None;
+            let result = thumbs::generate_with_store(
+                &*vfs,
+                path,
+                location,
+                &ThumbLimits {
+                    max_file_bytes: limits.max_file_bytes,
+                    allow_remote,
+                    cache_limit_bytes: limits.cache_limit_bytes,
+                    network_mount,
+                },
+                &self.cache,
+                &job,
+                &mut |key, rendered| pending = Some((key.to_owned(), rendered.clone())),
+            );
+            #[cfg(test)]
+            if let Some(hook) = &self.generated {
+                hook(&result);
+            }
+            drop(_permit);
+            if job.is_cancelled() {
+                return ThumbResult::status(ThumbStatus::Cancelled);
+            }
+            if let Some((key, rendered)) = pending {
+                self.cache.put(&key, &rendered, limits.cache_limit_bytes);
+            }
+            return result;
+        }
         if self
             .workers
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -214,6 +250,8 @@ impl ThumbService {
         let path = path.clone();
         let location = location.to_owned();
         let (send, receive) = mpsc::sync_channel(1);
+        #[cfg(test)]
+        let generated = self.generated.clone();
         let spawned = std::thread::Builder::new()
             .name("thumbnail-source".into())
             .spawn(move || {
@@ -235,6 +273,10 @@ impl ThumbService {
                         pending = Some((key.to_owned(), rendered.clone()));
                     },
                 );
+                #[cfg(test)]
+                if let Some(hook) = generated {
+                    hook(&result);
+                }
                 let _ = send.send((result, pending));
             });
         if spawned.is_err() {
@@ -244,14 +286,23 @@ impl ThumbService {
         loop {
             if job.is_cancelled() || Instant::now() >= deadline {
                 request.cancel();
-                return ThumbResult::status(ThumbStatus::Cancelled);
+                return ThumbResult::status(if job.is_cancelled() {
+                    ThumbStatus::Cancelled
+                } else {
+                    ThumbStatus::Unreadable
+                });
             }
             match receive.recv_timeout(Duration::from_millis(10)) {
                 Ok((result, pending)) => {
                     if job.is_cancelled() || Instant::now() >= deadline {
                         request.cancel();
-                        return ThumbResult::status(ThumbStatus::Cancelled);
+                        return ThumbResult::status(if job.is_cancelled() {
+                            ThumbStatus::Cancelled
+                        } else {
+                            ThumbStatus::Unreadable
+                        });
                     }
+                    drop(_permit);
                     if let Some((key, rendered)) = pending {
                         self.cache.put(&key, &rendered, limits.cache_limit_bytes);
                     }
@@ -429,7 +480,14 @@ pub(crate) mod tests {
                     let _ = releases[id].send(());
                 }
                 request.join().unwrap();
-                assert_eq!(outcome.unwrap(), ThumbStatus::Cancelled);
+                assert_eq!(
+                    outcome.unwrap(),
+                    if id == 1 {
+                        ThumbStatus::Unreadable
+                    } else {
+                        ThumbStatus::Cancelled
+                    }
+                );
             });
             if id == 0 {
                 assert_eq!(
@@ -446,6 +504,11 @@ pub(crate) mod tests {
         );
         assert_eq!(server.asked.load(Ordering::SeqCst), 0);
         assert_eq!(s.workers.load(Ordering::SeqCst), MAX_WORKERS);
+        assert_eq!(
+            get(&s, 202, Arc::new(LocalVfs), &local, false).status,
+            ThumbStatus::Ok
+        );
+        s.cache_clear();
         drop(releases);
         let deadline = Instant::now() + Duration::from_secs(2);
         while s.workers.load(Ordering::SeqCst) != 0 {
@@ -457,6 +520,71 @@ pub(crate) mod tests {
             get(&s, 201, Arc::new(LocalVfs), &local, false).status,
             ThumbStatus::Ok
         );
+    }
+
+    #[test]
+    fn completed_worker_after_cancellation_never_publishes_and_local_keeps_gate() {
+        for network_mount in [false, true] {
+            let (dir, _) = service();
+            let mut s = ThumbService::with_limit(dir.path().join("late"), 1);
+            s.timeout = if network_mount {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_millis(20)
+            };
+            let path = picture(dir.path(), "ready.png");
+            let (entered, waiting) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            let blocked = Mutex::new(blocked);
+            s.generated = Some(Arc::new(move |result| {
+                assert_eq!(result.status, ThumbStatus::Ok);
+                entered.send(()).unwrap();
+                blocked.lock_unpoisoned().recv().unwrap();
+            }));
+            std::thread::scope(|scope| {
+                let (done, result) = mpsc::channel();
+                let service = &s;
+                let path = &path;
+                let request = scope.spawn(move || {
+                    done.send(service.get(
+                        1,
+                        Arc::new(LocalVfs),
+                        path,
+                        "late",
+                        true,
+                        network_mount,
+                        || LIMITS,
+                    ))
+                    .unwrap();
+                });
+                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+                if !network_mount {
+                    // A local decode has neither a deadline nor an abkoppelbarer worker.
+                    assert!(result.recv_timeout(Duration::from_millis(60)).is_err());
+                    assert_eq!(s.workers.load(Ordering::SeqCst), 0);
+                }
+                s.cancel_batch(1);
+                if network_mount {
+                    let outcome = result.recv_timeout(Duration::from_secs(2));
+                    release.send(()).unwrap();
+                    assert_eq!(outcome.unwrap().status, ThumbStatus::Cancelled);
+                } else {
+                    assert!(result.recv_timeout(Duration::from_millis(30)).is_err());
+                    release.send(()).unwrap();
+                    assert_eq!(
+                        result.recv_timeout(Duration::from_secs(2)).unwrap().status,
+                        ThumbStatus::Cancelled
+                    );
+                }
+                request.join().unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while s.workers.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(s.cache_info().files, 0);
+        }
     }
 
     #[test]

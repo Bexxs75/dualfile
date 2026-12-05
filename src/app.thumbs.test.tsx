@@ -221,12 +221,13 @@ describe("loading and states (#43)", () => {
     await waitFor(() => expect(app.calls.cancels).toContain(second));
   });
   test("reload thumbnails asks again under a new batch", async () => {
-    const app = await setup({ left: `${HOME}/Bilder` });
+    const app = await setup();
+    show(app, pics(2));
     thumbsOn(app);
     await app.runJobs();
     const before = app.calls.gets.length;
     act(() => app.runtime.controller.reloadThumbnails(0));
-    await waitFor(() => expect(app.calls.gets.length).toBe(before + 3));
+    await waitFor(() => expect(app.calls.gets.length).toBe(before + 2));
   });
 });
 
@@ -467,6 +468,8 @@ describe("frozen p2 regressions (#43)", () => {
       await app.runJobs();
       expect(gets.mock.calls.every(c => !c[2])).toBe(true);
       expect(screen.queryByRole("note")).toBeNull();
+      expect(app.pane(0).querySelector("[aria-busy=true]")).toBeNull();
+      expect(app.pane(0).textContent).toContain("Thumbnails off (remote)");
     }
     await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
     expect(screen.queryByText("Thumbnails are off on remote locations.")).toBeNull();
@@ -491,21 +494,24 @@ describe("frozen p2 regressions (#43)", () => {
     await waitFor(() => expect(gets).toHaveBeenCalledTimes(1));
   });
 
-  test("failed strict synchronization blocks loading and reload retries successfully", async () => {
+  test("failed strict synchronization still loads and reload retries saving", async () => {
     let fail = false;
     const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unreadable" }));
     const app = await setupApp({ language: "en", left: `${HOME}/Bilder`, wrap: api => ({ ...api,
       thumbnailGet: gets,
       saveSettings: async settings => { if (fail) throw new Error("save blocked"); return api.saveSettings(settings); },
     }) });
+    const save = vi.spyOn(app.runtime.controller, "saveNow");
     fail = true;
     act(() => app.runtime.controller.updateSettings(s => ({ ...s, thumbCacheLimitMb: 1024 })));
     thumbsOn(app);
     await waitFor(() => expect(app.runtime.store.getState().toasts.some(t => t.text.includes("save blocked"))).toBe(true));
-    expect(gets).not.toHaveBeenCalled();
+    await waitFor(() => expect(gets).toHaveBeenCalledTimes(3));
+    expect(save).toHaveBeenCalledTimes(1);
     fail = false;
     act(() => app.runtime.controller.reloadThumbnails(0));
-    await waitFor(() => expect(gets).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(gets).toHaveBeenCalledTimes(6));
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
   test("archive pictures use symbols without thumbnail_get", async () => {
@@ -520,3 +526,40 @@ describe("frozen p2 regressions (#43)", () => {
     expect(app.calls.gets).toHaveLength(0);
   });
 });
+
+ test("persistent cancellation ends as Can’t be read and reload retries unreadable", async () => {
+  const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "cancelled" }));
+  const app = await setupApp({ language: "en", left: `${HOME}/Bilder`, wrap: api => ({ ...api, thumbnailGet: gets }) });
+  thumbsOn(app);
+  await waitFor(() => expect(app.pane(0).textContent).toContain("Can’t be read"));
+  const before = gets.mock.calls.length;
+  expect(before).toBeLessThanOrEqual(12);
+  act(() => app.runtime.controller.reloadThumbnails(0));
+  await waitFor(() => expect(gets.mock.calls.length).toBeGreaterThan(before));
+  await waitFor(() => expect(app.pane(0).querySelector("[aria-busy=true]")).toBeNull());
+ });
+ test("confirmed limits avoid strict saves on navigation and reload", async () => {
+  const app = await setup({ settings: { thumbRememberView: false } });
+  const save = vi.spyOn(app.runtime.controller, "saveNow");
+  show(app, pics(1)); thumbsOn(app);
+  await waitFor(() => expect(app.calls.gets).toHaveLength(1));
+  expect(save).toHaveBeenCalledTimes(1);
+  act(() => app.runtime.controller.reloadThumbnails(0));
+  await waitFor(() => expect(app.calls.gets).toHaveLength(2));
+  await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+  show(app, pics(1));
+  expect(save).toHaveBeenCalledTimes(1);
+  act(() => app.runtime.controller.updateSettings(s => ({ ...s, thumbCacheLimitMb: 1024 })));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+ });
+ test("newerVersion skips strict persistence and still loads", async () => {
+  const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unreadable" }));
+  const app = await setupApp({ language: "en", left: DOCS, wrap: api => ({ ...api,
+    loadSettings: async () => { const loaded = await api.loadSettings(); return { ...loaded, outcome: { kind: "newerVersion", version: 999 } }; },
+    thumbnailGet: gets,
+  }) });
+  const save = vi.spyOn(app.runtime.controller, "saveNow");
+  show(app, pics(1)); thumbsOn(app);
+  await waitFor(() => expect(gets).toHaveBeenCalledTimes(1));
+  expect(save).not.toHaveBeenCalled();
+ });

@@ -49,6 +49,7 @@ thumbnailCacheClear(): Promise<void>
 - Lesbarkeit: Quelle größer als `thumbMaxFileMb` → `too_large` (ohne Lesen). Ausreichende Schutzgrenzen gegen Dekompressionsbomben (z. B. `image::Limits`, höchstens ~200 Megapixel, begrenzter Speicher). Defekte Datei → `unreadable`. Anderes Format → `unsupported`.
 - Gleichzeitigkeit: begrenzt (z. B. höchstens `min(4, Kerne)` Dekodierungen gleichzeitig, bestehende `ThumbnailGate` nutzen/erweitern). `thumbnailCancelBatch` bricht wartende und laufende Aufträge dieses Stapels ab (Ergebnis `cancelled`).
 - **Fernziele:** Ist der Ort nicht lokal und `allowRemote == false` → sofort `remote_off`, ohne Netzzugriff. Mit `allowRemote == true`: nur Dateien bis **5 MB**, höchstens **200** Dateien je Stapel (darüber `remote_off`), nie ganze Ordner, Abbruch über Cancel. Die Frontend-Logik entscheidet über Fragen/Nie/Immer; das Backend erzwingt nur die Grenzen.
+- Nur Fernziele und Netzwerk-Mounts: nach 30 Sekunden `unreadable`; `cancelled` ausschließlich bei Stapelabbruch. Lokale Dateien haben keine Frist und werden nicht abgekoppelt.
 - Pfade/Namen nur über die vorhandene Pfad-Validierung; keine Shell, keine externen Programme.
 
 ### Ansicht (reines Frontend)

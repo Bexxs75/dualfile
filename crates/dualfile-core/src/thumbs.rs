@@ -29,7 +29,7 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 2;
+pub const CACHE_FORMAT: u32 = 3;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.
@@ -179,6 +179,8 @@ type Hook = Box<dyn Fn(&str)>;
 thread_local! {
     pub(crate) static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
 }
+#[cfg(test)]
+thread_local! { static CACHE_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn probe(_stage: &str) {
     #[cfg(test)]
     HOOK.with(|hook| {
@@ -422,7 +424,7 @@ impl ThumbCache {
         );
         Some(format!(
             "{}-{}",
-            &source[..16],
+            source,
             hash.finalize()
                 .iter()
                 .fold(String::with_capacity(64), |mut text, b| {
@@ -440,7 +442,11 @@ impl ThumbCache {
                 .bytes()
                 .enumerate()
                 .all(|(i, b)| i == 16 || b.is_ascii_hexdigit()))
-        .then(|| self.dir.join(format!("{key}.{EXTENSION}")))
+        .then(|| {
+            self.dir
+                .join(&key[..16])
+                .join(format!("{}.{EXTENSION}", &key[17..]))
+        })
     }
 
     /// The first job after the start cleans the cache up once.
@@ -454,6 +460,11 @@ impl ThumbCache {
     /// is removed and counts as a miss.
     pub fn get(&self, key: &str) -> Option<Rendered> {
         let path = self.file(key)?;
+        if !fs::symlink_metadata(path.parent()?).ok()?.is_dir()
+            || !fs::symlink_metadata(&path).ok()?.is_file()
+        {
+            return None;
+        }
         let data = fs::read(&path).ok()?;
         match parse(&data) {
             Some(rendered) => {
@@ -478,7 +489,11 @@ impl ThumbCache {
         if self.ensure_dir().is_err() {
             return;
         }
-        let temp = self.dir.join(format!(
+        let source_dir = target.parent().unwrap();
+        if private_dir(source_dir).is_err() {
+            return;
+        }
+        let temp = source_dir.join(format!(
             ".tmp-{}-{}",
             std::process::id(),
             self.tmp.fetch_add(1, Ordering::Relaxed)
@@ -494,13 +509,8 @@ impl ThumbCache {
             let _ = fs::remove_file(&temp);
             return;
         }
-        for (path, _, _) in self.entries() {
-            if path != target
-                && path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| name.starts_with(&key[..17]) && name.ends_with(".t"))
-            {
+        for (path, _, _) in Self::files_in(source_dir) {
+            if path != target && path.extension().is_some_and(|ext| ext == EXTENSION) {
                 let _ = fs::remove_file(path);
             }
         }
@@ -510,36 +520,68 @@ impl ThumbCache {
     }
 
     fn ensure_dir(&self) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.dir)
-        }
-        #[cfg(not(unix))]
-        {
-            fs::create_dir_all(&self.dir)
-        }
+        private_dir(&self.dir)
     }
 
-    fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+    fn source_dirs(&self) -> Vec<PathBuf> {
         let Ok(dir) = fs::read_dir(&self.dir) else {
             return vec![];
         };
         dir.filter_map(|e| {
             let e = e.ok()?;
-            let meta = e.metadata().ok()?;
-            meta.is_file().then(|| {
-                (
-                    e.path(),
-                    meta.len(),
-                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                )
-            })
+            let name = e.file_name();
+            let name = name.to_str()?;
+            (name.len() == 16
+                && name.bytes().all(|b| b.is_ascii_hexdigit())
+                && e.file_type().ok()?.is_dir())
+            .then(|| e.path())
         })
         .collect()
+    }
+
+    fn files_in(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+        let Ok(dir) = fs::read_dir(dir) else {
+            return vec![];
+        };
+        dir.filter_map(|e| {
+            let e = e.ok()?;
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            #[cfg(test)]
+            CACHE_STATS.with(|n| n.set(n.get() + 1));
+            let meta = e.metadata().ok()?;
+            Some((
+                e.path(),
+                meta.len(),
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            ))
+        })
+        .collect()
+    }
+
+    fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+        let mut files = Self::files_in(&self.dir);
+        for dir in self.source_dirs() {
+            files.extend(Self::files_in(&dir));
+        }
+        files
+    }
+
+    fn is_revision(&self, path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|p| p.parent() == Some(self.dir.as_path()))
+            && path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+            && path.extension().is_some_and(|e| e == EXTENSION)
+    }
+
+    fn remove_empty_dirs(&self) {
+        for dir in self.source_dirs() {
+            let _ = fs::remove_dir(dir);
+        }
     }
 
     /// Removes the least recently used previews until the total is within `limit_bytes`,
@@ -549,10 +591,7 @@ impl ThumbCache {
         let mut kept = Vec::new();
         for (path, len, time) in self.entries() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name
-                .strip_suffix(".t")
-                .is_some_and(|key| self.file(key).is_some())
-            {
+            if self.is_revision(&path) {
                 kept.push((path, len, time));
             } else if name.ends_with(".t")
                 || name.starts_with(".tmp-")
@@ -571,12 +610,13 @@ impl ThumbCache {
                 total -= len;
             }
         }
+        self.remove_empty_dirs();
     }
 
     pub fn info(&self) -> CacheInfo {
         let mut info = CacheInfo::default();
         for (path, len, _) in self.entries() {
-            if path.extension().is_some_and(|e| e == EXTENSION) {
+            if self.is_revision(&path) {
                 info.bytes += len;
                 info.files += 1;
             }
@@ -589,6 +629,29 @@ impl ThumbCache {
         for (path, _, _) in self.entries() {
             let _ = fs::remove_file(path);
         }
+        self.remove_empty_dirs();
+    }
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        return if meta.is_dir() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
+        };
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
     }
 }
 

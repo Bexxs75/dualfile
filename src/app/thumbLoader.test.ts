@@ -227,3 +227,21 @@ test("THUMB-R201: a local remote_off identifies a network folder and stops prefe
   expect(api.calls).toHaveLength(THUMB_CONCURRENCY);
   loader.dispose();
 });
+
+ test("persistent cancellation is retried once per key and then final unreadable", async () => {
+  const api = fakeApi();
+  const loader = new ThumbLoader(api, local);
+  loader.update([cand(0)]);
+  for (let i = 0; i < 2; i++) { api.calls[i]!.resolve({ status: "cancelled" }); await settle(); }
+  loader.update([cand(0)]);
+  expect(api.calls).toHaveLength(2);
+  expect(loader.get("k0")).toEqual({ kind: "unreadable" });
+  expect(loader.done).toBe(1);
+  loader.dispose();
+ });
+ test("batch IDs start in the current time epoch", () => {
+  const loader = new ThumbLoader(fakeApi(), local);
+  expect(loader.batchId).toBeGreaterThan((Date.now() - 60_000) * 1000);
+  expect(Number.isSafeInteger(loader.batchId)).toBe(true);
+  loader.dispose();
+ });

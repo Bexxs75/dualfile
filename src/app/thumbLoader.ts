@@ -6,7 +6,7 @@ import type { DualfileApi } from "../ipc/api";
 import { MB, REMOTE_MAX_BYTES, REMOTE_MAX_FILES, THUMB_CONCURRENCY, THUMB_PREFETCH_LIMIT, THUMB_URL_LIMIT, type ThumbState } from "../state/thumbs";
 
 /** Fortlaufende Stapelnummern; jede Ordneransicht und jeder Neustart bekommt eine neue. */
-let nextBatch = 1;
+let nextBatch = Date.now() * 1000;
 export const newBatchId = (): number => nextBatch++;
 
 export interface ThumbCandidate {
@@ -42,6 +42,7 @@ export class ThumbLoader {
   /** Ergebnisse nach Schlüssel; die Einfügereihenfolge dient als „zuletzt benutzt“. */
   private results = new Map<string, ThumbState>();
   private finished = new Set<string>();
+  private retried = new Set<string>();
   private inflight = new Map<string, { batch: number; candidate: ThumbCandidate }>();
   private queue: ThumbCandidate[] = [];
   private rest: Iterator<ThumbCandidate> | null = null;
@@ -168,6 +169,8 @@ export class ThumbLoader {
         this.put(c.key, { kind: "remote_off" }, false);
         break;
       case "cancelled": {
+        if (this.retried.has(c.key)) { this.put(c.key, { kind: "unreadable" }, true); break; }
+        this.retried.add(c.key);
         const retry = [c, ...[...this.inflight.values()].map(item => item.candidate)];
         this.restart();
         this.queue.unshift(...retry);

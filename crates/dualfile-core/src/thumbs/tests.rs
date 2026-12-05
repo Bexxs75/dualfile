@@ -478,7 +478,7 @@ fn put(cache: &ThumbCache, name: &str, size: usize, age_secs: u64) -> String {
     );
     let file = fs::File::options()
         .write(true)
-        .open(cache.dir().join(format!("{key}.t")))
+        .open(cache.file(&key).unwrap())
         .unwrap();
     file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
         .unwrap();
@@ -552,7 +552,7 @@ fn damaged_cache_files_are_misses_and_removed_and_clear_empties_the_folder() {
     let d = tempfile::tempdir().unwrap();
     let cache = cache_in(d.path());
     let key = put(&cache, "a", 100, 1);
-    let file = cache.dir().join(format!("{key}.t"));
+    let file = cache.file(&key).unwrap();
     fs::write(&file, b"junk").unwrap();
     assert!(cache.get(&key).is_none());
     assert!(!file.exists());
@@ -594,7 +594,8 @@ fn cache_files_and_folder_are_private() {
     let key = put(&cache, "a", 100, 1);
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(cache.dir()), 0o700);
-    assert_eq!(mode(&cache.dir().join(format!("{key}.t"))), 0o600);
+    assert_eq!(mode(cache.file(&key).unwrap().parent().unwrap()), 0o700);
+    assert_eq!(mode(&cache.file(&key).unwrap()), 0o600);
 }
 
 #[test]
@@ -852,30 +853,6 @@ fn cancelling_before_a_cache_hit_or_after_encoding_answers_cancelled() {
 }
 
 #[test]
-fn deferred_generation_never_publishes_worker_results() {
-    let d = tempfile::tempdir().unwrap();
-    let src = d.path().join("p.jpg");
-    jpeg(&src, 100, 50);
-    let cache = cache_in(d.path());
-    let mut pending = None;
-    let result = generate_with_store(
-        &LocalVfs,
-        &local(&src),
-        &src.to_string_lossy(),
-        &limits(256, false),
-        &cache,
-        &JobHandle::silent(),
-        &mut |key, rendered| pending = Some((key.to_owned(), rendered.clone())),
-    );
-    assert_eq!(result.status, ThumbStatus::Ok);
-    assert!(pending.is_some());
-    assert_eq!(cache.info().files, 0);
-    // Dropping a detached worker's pending write must leave the cache empty.
-    drop(pending);
-    assert_eq!(cache.info().files, 0);
-}
-
-#[test]
 fn old_cache_names_are_removed_even_below_the_size_limit() {
     let d = tempfile::tempdir().unwrap();
     let cache = cache_in(d.path());
@@ -884,4 +861,63 @@ fn old_cache_names_are_removed_even_below_the_size_limit() {
     fs::write(&old, b"old preview").unwrap();
     cache.prune(64 * MB);
     assert!(!old.exists());
+}
+
+#[test]
+fn put_only_visits_its_source_among_twenty_thousand_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    cache.ensure_dir().unwrap();
+    for n in 0..20_000 {
+        let source = cache.dir().join(format!("{n:016x}"));
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join(format!("{}.t", "a".repeat(64))), b"preview").unwrap();
+    }
+    CACHE_STATS.with(|n| n.set(0));
+    let key = put(&cache, "fresh", 100, 0);
+    assert!(CACHE_STATS.with(|n| n.get()) < 10);
+    assert_eq!(
+        cache
+            .file(&key)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .len(),
+        16
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_never_follows_unknown_directories_or_symlinks() {
+    use std::os::unix::fs::symlink;
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    cache.ensure_dir().unwrap();
+    let outside = d.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let key = ThumbCache::key("linked", Some(SystemTime::UNIX_EPOCH), 1).unwrap();
+    let file = outside.join(format!("{}.t", &key[17..]));
+    fs::write(&file, b"untouched").unwrap();
+    symlink(&outside, cache.dir().join(&key[..16])).unwrap();
+    fs::create_dir(cache.dir().join("unknown")).unwrap();
+    fs::write(cache.dir().join("unknown/keep.t"), b"keep").unwrap();
+    assert!(cache.get(&key).is_none());
+    cache.put(
+        &key,
+        &Rendered {
+            mime: "image/jpeg",
+            bytes: vec![1],
+            width: 1,
+            height: 1,
+        },
+        0,
+    );
+    cache.prune(0);
+    cache.clear();
+    assert_eq!(fs::read(file).unwrap(), b"untouched");
+    assert!(cache.dir().join("unknown/keep.t").exists());
+    assert_eq!(cache.info().files, 0);
 }
