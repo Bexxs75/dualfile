@@ -181,9 +181,9 @@ describe("keyboard in the grid (#43)", () => {
 describe("loading and states (#43)", () => {
   test("asks for visible pictures only, never for folders or other formats, with one batch", async () => {
     const app = await setup();
-    show(app, [entry("Sub", "dir"), entry("a.jpg"), entry("b.txt"), entry("c.svg"), entry("d.png")]);
+    show(app, [entry("Sub", "dir"), entry("a.jpg"), entry("b.txt"), entry("c.svg"), entry("d.png"), entry("e.TIF")]);
     thumbsOn(app);
-    await waitFor(() => expect(app.calls.gets.map(g => g.path.split("/").pop()).sort()).toEqual(["a.jpg", "d.png"]));
+    await waitFor(() => expect(app.calls.gets.map(g => g.path.split("/").pop()).sort()).toEqual(["a.jpg", "c.svg", "d.png", "e.TIF"]));
     expect(new Set(app.calls.gets.map(g => g.batch)).size).toBe(1);
     expect(app.calls.gets.every(g => !g.allowRemote)).toBe(true);
   });
@@ -196,7 +196,7 @@ describe("loading and states (#43)", () => {
   });
   test("unreadable, too large and unsupported files show their states with a caption", async () => {
     const app = await setup({ settings: { thumbMaxFileMb: 64 } });
-    show(app, [entry("kaputt.jpg"), entry("riesig.jpg", "file", 70 * 1024 * 1024), entry("film.mp4"), entry("logo.svg")]);
+    show(app, [entry("kaputt.jpg"), entry("riesig.jpg", "file", 70 * 1024 * 1024), entry("film.mp4"), entry("logo.svgz")]);
     thumbsOn(app);
     await app.runJobs();
     await waitFor(() => expect(within(app.pane(0)).getByText("Can’t be read")).toBeInTheDocument());

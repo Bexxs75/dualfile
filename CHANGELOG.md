@@ -7,9 +7,13 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Added
 
+- Folder thumbnails now support bounded SVG previews (without text or resource references) and the first page of TIFF files, including 16-bit, CMYK and RGB float images. Unsafe or oversized documents fall back to “Can’t be read”.
+
 - AppImage starts outside `~/Applications` now offer to copy Dualfile there, install its application-menu entry, update managed launchers and restart. Declining asks again next time; existing different files are never overwritten.
 
 ### Fixed
+
+- Harden SVG previews with an attribute allowlist and path, dash and transform budgets; isolate SVG workers and remember failed revisions for the session. Small vectors now scale up to the 320-pixel preview edge.
 
 - Starting an AppImage from another location leaves the menu entry pointing to `~/Applications/Dualfile.AppImage` while that file exists.
 - Expected installation locks during relocation or updates now wait quietly and retry instead of showing an error.

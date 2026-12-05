@@ -21,6 +21,7 @@ use std::{
 const MAX_BATCHES: usize = 4096;
 /// Includes active workers, so even simultaneous cancellations cannot exceed this bound.
 const MAX_WORKERS: usize = 16;
+const MAX_SVG_WORKERS: usize = 4;
 /// Retired batch ids remembered (bounded): requests for them answer `cancelled`.
 const MAX_RETIRED: usize = 8192;
 const MB: u64 = 1 << 20;
@@ -137,6 +138,7 @@ type GeneratedHook = Arc<dyn Fn(&ThumbResult) + Send + Sync>;
 pub struct ThumbService {
     cache: Arc<ThumbCache>,
     workers: Arc<AtomicUsize>,
+    svg_workers: Arc<AtomicUsize>,
     timeout: Duration,
     #[cfg(test)]
     generated: Option<GeneratedHook>,
@@ -155,6 +157,7 @@ impl ThumbService {
         Self {
             cache: Arc::new(ThumbCache::new(cache_dir)),
             workers: Arc::new(AtomicUsize::new(0)),
+            svg_workers: Arc::new(AtomicUsize::new(0)),
             timeout: Duration::from_secs(30),
             #[cfg(test)]
             generated: None,
@@ -206,7 +209,7 @@ impl ThumbService {
         let Ok(_permit) = self.gate.acquire(&job) else {
             return ThumbResult::status(ThumbStatus::Cancelled);
         };
-        if !remote {
+        if !remote && !thumbs::is_svg(path.path()) {
             let mut pending = None;
             let result = thumbs::generate_with_store(
                 &*vfs,
@@ -235,16 +238,20 @@ impl ThumbService {
             }
             return result;
         }
-        if self
-            .workers
+        let (workers, max_workers) = if thumbs::is_svg(path.path()) {
+            (&self.svg_workers, MAX_SVG_WORKERS)
+        } else {
+            (&self.workers, MAX_WORKERS)
+        };
+        if workers
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_WORKERS).then_some(n + 1)
+                (n < max_workers).then_some(n + 1)
             })
             .is_err()
         {
             return ThumbResult::status(ThumbStatus::Unreadable);
         }
-        let worker_count = WorkerCount(self.workers.clone());
+        let worker_count = WorkerCount(workers.clone());
         let request = JobHandle::silent();
         let worker_job = request.clone();
         let cache = self.cache.clone();
@@ -586,6 +593,125 @@ pub(crate) mod tests {
             }
             assert_eq!(s.cache_info().files, 0);
         }
+    }
+
+    #[test]
+    fn local_svg_deadline_and_cancel_discard_late_results() {
+        for cancel in [false, true] {
+            let (dir, _) = service();
+            let mut s = ThumbService::with_limit(dir.path().join("svg-cache"), 1);
+            s.timeout = if cancel {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_millis(200)
+            };
+            let source = dir.path().join("late.svg");
+            std::fs::write(&source, br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap();
+            let path = VPath::local(source).unwrap();
+            let (entered, waiting) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            let blocked = Mutex::new(blocked);
+            s.generated = Some(Arc::new(move |result| {
+                assert_eq!(result.status, ThumbStatus::Ok);
+                entered.send(()).unwrap();
+                blocked.lock_unpoisoned().recv().unwrap();
+            }));
+            std::thread::scope(|scope| {
+                let request = scope.spawn(|| get(&s, 1, Arc::new(LocalVfs), &path, false));
+                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+                if cancel {
+                    s.cancel_batch(1);
+                }
+                let result = request.join().unwrap();
+                assert_eq!(
+                    result.status,
+                    if cancel {
+                        ThumbStatus::Cancelled
+                    } else {
+                        ThumbStatus::Unreadable
+                    }
+                );
+                assert_eq!(s.cache_info().files, 0);
+                assert_eq!(s.svg_workers.load(Ordering::SeqCst), 1);
+                release.send(()).unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while s.svg_workers.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(s.cache_info().files, 0);
+        }
+    }
+
+    #[test]
+    fn expired_svg_revisions_do_not_restart_and_svg_workers_leave_remote_capacity() {
+        let (dir, _) = service();
+        let mut s = ThumbService::with_limit(dir.path().join("svg-workers"), 1);
+        s.timeout = Duration::from_millis(100);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Mutex::new(blocked);
+        s.generated = Some(Arc::new(move |result| {
+            if result.status == ThumbStatus::Ok {
+                observed.fetch_add(1, Ordering::SeqCst);
+                let _ = blocked.lock_unpoisoned().recv();
+            }
+        }));
+        let mut paths = Vec::new();
+        for i in 0..MAX_SVG_WORKERS + 1 {
+            let source = dir.path().join(format!("{i}.svg"));
+            std::fs::write(&source, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10'/></svg>").unwrap();
+            paths.push(VPath::local(source).unwrap());
+        }
+        for (i, path) in paths.iter().enumerate() {
+            assert_eq!(
+                s.get(
+                    i as u64,
+                    Arc::new(LocalVfs),
+                    path,
+                    &format!("svg-{i}"),
+                    false,
+                    false,
+                    || LIMITS
+                )
+                .status,
+                ThumbStatus::Unreadable
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_SVG_WORKERS);
+        assert_eq!(s.svg_workers.load(Ordering::SeqCst), MAX_SVG_WORKERS);
+        assert_eq!(s.workers.load(Ordering::SeqCst), 0);
+        let server = Arc::new(Silent::default());
+        let remote = parse_ipc_path("sftp:c1!/other.png").unwrap();
+        assert_eq!(
+            get(&s, 100, server.clone(), &remote, true).status,
+            ThumbStatus::Unreadable
+        );
+        assert_eq!(server.asked.load(Ordering::SeqCst), 1);
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while s.svg_workers.load(Ordering::SeqCst) != 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        // Capacity is free again, but the timed-out revision remains blocked.
+        assert_eq!(
+            s.get(
+                200,
+                Arc::new(LocalVfs),
+                &paths[0],
+                "svg-0",
+                false,
+                false,
+                || LIMITS
+            )
+            .status,
+            ThumbStatus::Unreadable
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_SVG_WORKERS);
+        assert_eq!(s.cache_info().files, 0);
     }
 
     #[test]

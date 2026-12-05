@@ -13,8 +13,8 @@ Vorschau, darunter Dateiname, darunter Endung; Ordner und „..“ als Kacheln).
   Schlüssel `dualfile.viewmodes.v1`, höchstens 500 Einträge (älteste fliegen raus), alles in try/catch. Ohne Eintrag gilt `details` + Standardgröße.
 - Größen: `s` (Kachel 104 px, Vorschau 74 px hoch), `m` (152/112), `l` (226/168) – Werte aus dem Mockup, Standard `m`.
 - Fernziele (SFTP, WebDAV, SMB, NFS …): Standard **fragen**. Nie automatisch Bilder herunterladen.
-- **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP (das kann der vorhandene `image`-Crate in `dualfile-core`).
-  SVG, HEIC, RAW (CR3/…), TIFF, Video bekommen vorerst die Symbolkachel mit Endung. Keine neuen schweren Abhängigkeiten.
+- **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP sowie seit Paket A SVG (begrenzte Vektorgrafik ohne Text/Ressourcen) und TIFF (erste Seite).
+  SVGZ, HEIC, RAW (CR3/…), Video behalten die Symbolkachel. SVG nutzt `resvg` ohne optionale Features und nur mit einer Attribut-Erlaubnisliste (keine Styles/Filter/Verläufe/fremden Namensräume; Details und Budgets in `docs/wiki/thumbnails.md`); TIFF nutzt den begrenzten `image`-Decoder.
   Dateien innerhalb von Archiven zeigen vorerst die Symbolkachel; ein Folge-Issue folgt.
   Folge-Issues für SVG/HEIC/RAW/Video legt der Auftraggeber an.
 
@@ -49,7 +49,7 @@ thumbnailCacheClear(): Promise<void>
 - Lesbarkeit: Quelle größer als `thumbMaxFileMb` → `too_large` (ohne Lesen). Ausreichende Schutzgrenzen gegen Dekompressionsbomben (z. B. `image::Limits`, höchstens ~200 Megapixel, begrenzter Speicher). Defekte Datei → `unreadable`. Anderes Format → `unsupported`.
 - Gleichzeitigkeit: begrenzt (z. B. höchstens `min(4, Kerne)` Dekodierungen gleichzeitig, bestehende `ThumbnailGate` nutzen/erweitern). `thumbnailCancelBatch` bricht wartende und laufende Aufträge dieses Stapels ab (Ergebnis `cancelled`).
 - **Fernziele:** Ist der Ort nicht lokal und `allowRemote == false` → sofort `remote_off`, ohne Netzzugriff. Mit `allowRemote == true`: nur Dateien bis **5 MB**, höchstens **200** Dateien je Stapel (darüber `remote_off`), nie ganze Ordner, Abbruch über Cancel. Die Frontend-Logik entscheidet über Fragen/Nie/Immer; das Backend erzwingt nur die Grenzen.
-- Nur Fernziele und Netzwerk-Mounts: nach 30 Sekunden `unreadable`; `cancelled` ausschließlich bei Stapelabbruch. Lokale Dateien haben keine Frist und werden nicht abgekoppelt.
+- Nur Fernziele und Netzwerk-Mounts: nach 30 Sekunden `unreadable`; `cancelled` ausschließlich bei Stapelabbruch. Lokale Rasterdateien haben keine Frist und werden nicht abgekoppelt. Seit Paket A nutzen auch lokale SVG-Dateien den begrenzten Workerpfad mit 30-Sekunden-Frist; verspätete Ergebnisse werden verworfen.
 - Pfade/Namen nur über die vorhandene Pfad-Validierung; keine Shell, keine externen Programme.
 
 ### Ansicht (reines Frontend)
