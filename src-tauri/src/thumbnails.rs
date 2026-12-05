@@ -202,6 +202,7 @@ impl ThumbService {
                 },
             )
         };
+        self.cache.begin(limits.cache_limit_bytes);
         let Ok(_permit) = self.gate.acquire(&job) else {
             return ThumbResult::status(ThumbStatus::Cancelled);
         };
@@ -668,6 +669,32 @@ pub(crate) mod tests {
             get(&s, 4, Arc::new(LocalVfs), &path, false).status,
             ThumbStatus::Cancelled
         );
+    }
+
+    #[test]
+    fn startup_cleanup_does_not_require_a_decoder_slot() {
+        let (dir, _) = service();
+        let path = picture(dir.path(), "a.png");
+        let s = ThumbService::with_limit(dir.path().join("cache2"), 1);
+        std::fs::create_dir_all(s.cache.dir()).unwrap();
+        let legacy = s
+            .cache
+            .dir()
+            .join(format!("{}-{}.t", "a".repeat(16), "b".repeat(64)));
+        std::fs::write(&legacy, b"old").unwrap();
+        let held = s.gate.acquire(&JobHandle::silent()).unwrap();
+        s.batches
+            .lock_unpoisoned()
+            .entry(5, || LIMITS)
+            .unwrap()
+            .job
+            .cancel();
+        assert_eq!(
+            get(&s, 5, Arc::new(LocalVfs), &path, false).status,
+            ThumbStatus::Cancelled
+        );
+        assert!(!legacy.exists());
+        drop(held);
     }
 
     #[test]

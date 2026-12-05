@@ -503,7 +503,7 @@ fn pruning_removes_the_least_recently_used_first_and_a_hit_counts_as_use() {
         "least recently used goes first"
     );
     assert!(cache.get(&oldest).is_some());
-    cache.prune(2 * (HEADER as u64 + 1000));
+    cache.prune(2 * (HEADER as u64 + 1000 + FILE_OVERHEAD));
     assert_eq!(cache.info().files, 2);
     assert!(cache.get(&newest).is_some());
     assert!(cache.get(&oldest).is_some());
@@ -513,24 +513,131 @@ fn pruning_removes_the_least_recently_used_first_and_a_hit_counts_as_use() {
 }
 
 #[test]
-fn writing_prunes_after_every_hundred_writes() {
+fn writing_only_scans_when_the_size_exceeds_the_headroom() {
     let d = tempfile::tempdir().unwrap();
     let cache = cache_in(d.path());
+    cache.begin(u64::MAX);
+    let scans = Arc::new(AtomicUsize::new(0));
+    let counted = scans.clone();
+    HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == "cache_scan" {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }
+        }))
+    });
     let rendered = Rendered {
         mime: "image/jpeg",
-        bytes: vec![0u8; 100],
+        bytes: vec![0; 100],
         width: 4,
         height: 4,
     };
-    let one = (HEADER + 100) as u64;
-    for n in 0..PRUNE_EVERY_WRITES {
+    let one = HEADER as u64 + 100 + FILE_OVERHEAD;
+    let limit = 200 * one;
+    for n in 0..210 {
         cache.put(
             &ThumbCache::key(&format!("f{n}"), Some(SystemTime::UNIX_EPOCH), 1).unwrap(),
             &rendered,
-            10 * one,
+            limit,
         );
     }
-    assert_eq!(cache.info().files, 10);
+    assert_eq!(scans.load(Ordering::Relaxed), 0);
+    cache.put(
+        &ThumbCache::key("overflow", Some(SystemTime::UNIX_EPOCH), 1).unwrap(),
+        &rendered,
+        limit,
+    );
+    assert_eq!(scans.load(Ordering::Relaxed), 1);
+    HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(
+        cache.info(),
+        CacheInfo {
+            bytes: limit,
+            files: 200
+        }
+    );
+    assert_eq!(cache.total.load(Ordering::Relaxed), limit);
+}
+
+#[test]
+fn accounting_includes_overhead_and_tracks_replacements_and_clear() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    put(&cache, "a", 100, 1);
+    put(&cache, "a", 100, 1);
+    put(&cache, "a", 200, 1);
+    let one = HEADER as u64 + 200 + FILE_OVERHEAD;
+    assert_eq!(
+        cache.info(),
+        CacheInfo {
+            bytes: one,
+            files: 1
+        }
+    );
+    assert_eq!(cache.total.load(Ordering::Relaxed), one);
+    cache.prune(one - 1);
+    assert_eq!(cache.total.load(Ordering::Relaxed), 0);
+    put(&cache, "b", 100, 1);
+    cache.clear();
+    assert_eq!(cache.total.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn pruning_scans_without_holding_the_writing_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = Arc::new(cache_in(d.path()));
+    put(&cache, "a", 100, 1);
+    let checked = cache.clone();
+    HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == "cache_scan" || stage == "cache_scanned" {
+                assert!(checked.writing.try_lock().is_ok());
+            }
+        }))
+    });
+    cache.prune(0);
+    HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn clear_scans_under_the_writing_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = Arc::new(cache_in(d.path()));
+    put(&cache, "a", 100, 1);
+    let checked = cache.clone();
+    HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == "cache_scan" {
+                assert!(checked.writing.try_lock().is_err());
+            }
+        }))
+    });
+    cache.clear();
+    HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn pruning_and_clearing_preserve_foreign_files() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let key = put(&cache, "a", 100, 1);
+    let source = cache.file(&key).unwrap().parent().unwrap().to_path_buf();
+    let foreign = [
+        cache.dir().join("notes.t"),
+        cache.dir().join(format!("{}.t", "a".repeat(64))),
+        source.join("notes.txt"),
+    ];
+    for path in &foreign {
+        fs::write(path, b"keep").unwrap();
+    }
+    cache.prune(0);
+    cache.clear();
+    for path in &foreign {
+        assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
+    assert!(source.is_dir());
 }
 
 #[test]
@@ -540,6 +647,7 @@ fn the_first_job_prunes_once() {
     for n in 0..5 {
         put(&cache, &format!("f{n}"), 500, 10 + n);
     }
+    let cache = cache_in(d.path());
     cache.begin(0);
     assert_eq!(cache.info().files, 0);
     put(&cache, "again", 500, 1);
@@ -857,7 +965,9 @@ fn old_cache_names_are_removed_even_below_the_size_limit() {
     let d = tempfile::tempdir().unwrap();
     let cache = cache_in(d.path());
     cache.ensure_dir().unwrap();
-    let old = cache.dir().join(format!("{}.t", "a".repeat(64)));
+    let old = cache
+        .dir()
+        .join(format!("{}-{}.t", "b".repeat(16), "a".repeat(64)));
     fs::write(&old, b"old preview").unwrap();
     cache.prune(64 * MB);
     assert!(!old.exists());
@@ -873,6 +983,7 @@ fn put_only_visits_its_source_among_twenty_thousand_sources() {
         fs::create_dir(&source).unwrap();
         fs::write(source.join(format!("{}.t", "a".repeat(64))), b"preview").unwrap();
     }
+    cache.begin(u64::MAX);
     CACHE_STATS.with(|n| n.set(0));
     let key = put(&cache, "fresh", 100, 0);
     assert!(CACHE_STATS.with(|n| n.get()) < 10);

@@ -18,8 +18,8 @@ use std::{
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        Mutex,
+        atomic::{AtomicU64, Ordering},
+        Mutex, Once,
     },
     time::{Duration, SystemTime},
 };
@@ -36,8 +36,8 @@ pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 pub const REMOTE_BATCH_MAX: usize = 200;
 /// Files that are not local (archive entries, remote) are held in memory while decoding.
 pub const IN_MEMORY_MAX: u64 = 64 << 20;
-/// Writes between two clean-ups of the cache.
-pub const PRUNE_EVERY_WRITES: u32 = 100;
+/// Estimated filesystem overhead per preview, including its source directory.
+const FILE_OVERHEAD: u64 = 4096;
 
 const MAGIC: [u8; 3] = *b"DFT";
 const HEADER: usize = 3 + 1 + 1 + 4 + 4;
@@ -380,8 +380,8 @@ pub struct CacheInfo {
 #[derive(Debug)]
 pub struct ThumbCache {
     dir: PathBuf,
-    writes: AtomicU32,
-    started: AtomicBool,
+    total: AtomicU64,
+    started: Once,
     tmp: AtomicU64,
     writing: Mutex<()>,
 }
@@ -390,8 +390,8 @@ impl ThumbCache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            writes: AtomicU32::new(0),
-            started: AtomicBool::new(false),
+            total: AtomicU64::new(0),
+            started: Once::new(),
             tmp: AtomicU64::new(0),
             writing: Mutex::new(()),
         }
@@ -451,9 +451,10 @@ impl ThumbCache {
 
     /// The first job after the start cleans the cache up once.
     pub fn begin(&self, limit_bytes: u64) {
-        if !self.started.swap(true, Ordering::AcqRel) {
-            self.prune(limit_bytes);
-        }
+        self.started.call_once(|| {
+            self.total.store(self.info().bytes, Ordering::Relaxed);
+            self.prune_initialized(limit_bytes);
+        });
     }
 
     /// A stored preview; a hit counts as use (the file's time is refreshed). A damaged file
@@ -474,7 +475,10 @@ impl ThumbCache {
                 Some(rendered)
             }
             None => {
-                let _ = fs::remove_file(&path);
+                let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+                if fs::read(&path).ok().as_deref() == Some(data.as_slice()) {
+                    self.remove(&path);
+                }
                 None
             }
         }
@@ -485,7 +489,8 @@ impl ThumbCache {
         let Some(target) = self.file(key) else {
             return;
         };
-        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        self.begin(limit_bytes);
+        let writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         if self.ensure_dir().is_err() {
             return;
         }
@@ -505,16 +510,27 @@ impl ThumbCache {
         data.extend_from_slice(&rendered.width.to_le_bytes());
         data.extend_from_slice(&rendered.height.to_le_bytes());
         data.extend_from_slice(&rendered.bytes);
+        let previous = fs::symlink_metadata(&target)
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len() + FILE_OVERHEAD);
         if write_private(&temp, &data).is_err() || fs::rename(&temp, &target).is_err() {
             let _ = fs::remove_file(&temp);
             return;
         }
+        self.total.store(
+            self.total.load(Ordering::Relaxed).saturating_sub(previous),
+            Ordering::Relaxed,
+        );
+        self.total
+            .fetch_add(data.len() as u64 + FILE_OVERHEAD, Ordering::Relaxed);
         for (path, _, _) in Self::files_in(source_dir) {
             if path != target && path.extension().is_some_and(|ext| ext == EXTENSION) {
-                let _ = fs::remove_file(path);
+                self.remove(&path);
             }
         }
-        if (self.writes.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(PRUNE_EVERY_WRITES) {
+        drop(writing);
+        if self.total.load(Ordering::Relaxed) > limit_bytes.saturating_add(limit_bytes / 20) {
             self.prune(limit_bytes);
         }
     }
@@ -561,6 +577,7 @@ impl ThumbCache {
     }
 
     fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+        probe("cache_scan");
         let mut files = Self::files_in(&self.dir);
         for dir in self.source_dirs() {
             files.extend(Self::files_in(&dir));
@@ -578,46 +595,76 @@ impl ThumbCache {
             && path.extension().is_some_and(|e| e == EXTENSION)
     }
 
-    fn remove_empty_dirs(&self) {
-        for dir in self.source_dirs() {
-            let _ = fs::remove_dir(dir);
+    fn is_legacy(&self, path: &Path) -> bool {
+        path.parent() == Some(self.dir.as_path())
+            && path.extension().is_some_and(|e| e == EXTENSION)
+            && path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| self.file(n).is_some())
+    }
+
+    // Called only under `writing`; foreign files never contribute to the cache total.
+    fn remove(&self, path: &Path) {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.is_file() && fs::remove_file(path).is_ok() && self.is_revision(path) {
+            self.total.store(
+                self.total
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(meta.len() + FILE_OVERHEAD),
+                Ordering::Relaxed,
+            );
         }
     }
 
     /// Removes the least recently used previews until the total is within `limit_bytes`,
     /// and temporary files that an interrupted write left behind.
     pub fn prune(&self, limit_bytes: u64) {
+        if !self.started.is_completed() {
+            self.begin(limit_bytes);
+            return;
+        }
+        self.prune_initialized(limit_bytes);
+    }
+
+    fn prune_initialized(&self, limit_bytes: u64) {
         let now = SystemTime::now();
-        let mut kept = Vec::new();
-        for (path, len, time) in self.entries() {
+        let mut entries = self.entries();
+        let dirs = self.source_dirs();
+        entries.sort_by_key(|(_, _, time)| *time);
+        probe("cache_scanned");
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, len, time) in entries {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if self.is_revision(&path) {
-                kept.push((path, len, time));
-            } else if name.ends_with(".t")
+            let expired = self.is_legacy(&path)
                 || name.starts_with(".tmp-")
-                    && now.duration_since(time).is_ok_and(|age| age > STALE_TMP)
+                    && now.duration_since(time).is_ok_and(|age| age > STALE_TMP);
+            if !expired
+                && !(self.is_revision(&path) && self.total.load(Ordering::Relaxed) > limit_bytes)
             {
-                let _ = fs::remove_file(&path);
+                continue;
+            }
+            // A put or hit since the scan supersedes this candidate.
+            if fs::symlink_metadata(&path).is_ok_and(|m| {
+                m.is_file()
+                    && m.len() == len
+                    && m.modified().unwrap_or(SystemTime::UNIX_EPOCH) == time
+            }) {
+                self.remove(&path);
             }
         }
-        let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
-        kept.sort_by_key(|(_, _, time)| *time);
-        for (path, len, _) in kept {
-            if total <= limit_bytes {
-                break;
-            }
-            if fs::remove_file(&path).is_ok() {
-                total -= len;
-            }
+        for dir in dirs {
+            let _ = fs::remove_dir(dir);
         }
-        self.remove_empty_dirs();
     }
 
     pub fn info(&self) -> CacheInfo {
         let mut info = CacheInfo::default();
         for (path, len, _) in self.entries() {
             if self.is_revision(&path) {
-                info.bytes += len;
+                info.bytes += len + FILE_OVERHEAD;
                 info.files += 1;
             }
         }
@@ -626,10 +673,21 @@ impl ThumbCache {
 
     /// Removes every preview (and leftover temporary file); the folder itself stays.
     pub fn clear(&self) {
+        self.begin(u64::MAX);
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         for (path, _, _) in self.entries() {
-            let _ = fs::remove_file(path);
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if self.is_legacy(&path)
+                || name.starts_with(".tmp-")
+                || path.parent() != Some(self.dir.as_path())
+                    && path.extension().is_some_and(|e| e == EXTENSION)
+            {
+                self.remove(&path);
+            }
         }
-        self.remove_empty_dirs();
+        for dir in self.source_dirs() {
+            let _ = fs::remove_dir(dir);
+        }
     }
 }
 
