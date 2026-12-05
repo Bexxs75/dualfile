@@ -1042,7 +1042,7 @@ mod tests {
         let (_tmp, paths) = fixture();
         fs::write(paths.home.join("settings.json"), r#"{"version":5,"connections":[{"id":"p1","name":"SSH","protocol":"sftp","transport":"openssh","host":"host","port":0,"user":"","tls":"none"}]}"#).unwrap();
         let (settings, _) = crate::settings::load(&paths.home);
-        assert_eq!(settings.version, 6);
+        assert_eq!(settings.version, crate::settings::SETTINGS_VERSION);
         assert_eq!(settings.connections.len(), 1);
         assert!(settings.connections[0].system_url.is_none());
     }
