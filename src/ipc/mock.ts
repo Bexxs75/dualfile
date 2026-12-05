@@ -1,6 +1,7 @@
 import { createTerminalMock } from "./terminalMock";
 import { mockSystemPlaces, systemPlaceProfile, systemPlaceExists } from "./systemPlaces";
 import { createSimilarMock } from "./similarMock";
+import { createThumbMock } from "./thumbMock";
 import { createSpaceMock } from "./spaceMock";
 // Speicherinterne Attrappe der `DualfileApi`: Dateibaum im Arbeitsspeicher, Aufträge mit
 // simuliertem Fortschritt über einen austauschbaren Zeitgeber. Sie verhält sich wie der Kern:
@@ -675,6 +676,16 @@ function sampleTree(home: string, now: number, samples = false, compareDemo = fa
           dir("Ansicht", [
             ...Object.entries(SAMPLE_FILES).map(([name, bytes]) => file(name, bytes.length)),
             ...SAMPLE_BIG.map(([name, size]) => file(name, size)),
+          ]),
+          // Thumbnail view (#43): pictures in the supported formats plus every other state.
+          dir("Fotos", [
+            dir("Scans"), dir("2026-11 Herbst"),
+            ...Array.from({ length: 6 }, (_, i) => file(`4H4A00${20 + i}.jpg`, 8_000_000 + i * 170_000)),
+            file("Panorama-Alpen.jpg", 21_400_000), file("Portrait-Oma.jpg", 3_100_000),
+            file("Screenshot 2026-12-01.png", 500_000), file("familie.png", 2_100_000),
+            file("logo.svg", 12_000), file("IMG_2231.heic", 2_600_000), file("Rohdatei.cr3", 31_000_000),
+            file("kaputt.jpg", 1_200_000), file("Riesig-Scan.bmp", 412_000_000), file("film.mp4", 184_000_000), file("notizen.txt", 2_000),
+            ...Array.from({ length: 24 }, (_, i) => file(`Urlaub-${String(i + 1).padStart(2, "0")}.jpg`, 3_000_000 + i * 40_000)),
           ]),
         ]
       : []),
@@ -2228,6 +2239,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       report: (id, filesDone, bytesDone) => publish(id, {filesDone, bytesDone}),
       cancel: id => {void api.cancelJob(id);},
       trash: paths => api.trash(paths),
+    }),
+    ...createThumbMock({
+      resolve: resolvePath, entry: path => need(path).entry,
+      // Browser design only: a little latency so loading states are visible.
+      delayMs: options.samples ? path => 30 + (path.length * 37) % 170 : undefined,
     }),
     ...createSimilarMock({
       cancelled: id => jobs.get(id)?.cancelled ?? true,

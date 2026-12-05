@@ -86,6 +86,12 @@ export interface DualfileApi extends SystemApi {
   similarSuggest(id: number, rule: SimilarRule): Promise<KeepChoice[]>;
   similarThumbnail(id: number, groupIndex: number, entryIndex: number): Promise<Thumbnail>;
   similarTrash(id: number, choices: SimilarChoice[]): Promise<DupesTrashResult>;
+  /** Thumbnail of one file (#43). `batch` groups requests of one folder view for `thumbnailCancelBatch`. */
+  thumbnailGet(batch: number, path: string, allowRemote: boolean): Promise<import("./types").ThumbResult>;
+  /** Cancels waiting and running requests of the batch (their result is `cancelled`). */
+  thumbnailCancelBatch(batch: number): Promise<void>;
+  thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
+  thumbnailCacheClear(): Promise<void>;
   dupesStart(roots: string[], options: { minSize: number }): Promise<number>;
   dupesPage(id: number, offset: number, limit: number): Promise<DupesPage>;
   dupesClose(id: number): Promise<void>;
