@@ -17,7 +17,10 @@ use std::{
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, Once,
+    },
     time::{Duration, SystemTime},
 };
 
@@ -26,15 +29,15 @@ pub const EDGE: u32 = 320;
 /// JPEG quality of previews without an alpha channel.
 pub const JPEG_QUALITY: u8 = 80;
 /// Bumped whenever edge, encoding or the file layout change; part of every cache key.
-pub const CACHE_FORMAT: u32 = 1;
+pub const CACHE_FORMAT: u32 = 3;
 /// Largest file read from a remote location.
 pub const REMOTE_MAX_BYTES: u64 = 5 << 20;
 /// Most remote files of one batch that are loaded; the rest answer `remote_off`.
 pub const REMOTE_BATCH_MAX: usize = 200;
 /// Files that are not local (archive entries, remote) are held in memory while decoding.
 pub const IN_MEMORY_MAX: u64 = 64 << 20;
-/// Writes between two clean-ups of the cache.
-pub const PRUNE_EVERY_WRITES: u32 = 100;
+/// Estimated filesystem overhead per preview, including its source directory.
+const FILE_OVERHEAD: u64 = 4096;
 
 const MAGIC: [u8; 3] = *b"DFT";
 const HEADER: usize = 3 + 1 + 1 + 4 + 4;
@@ -176,6 +179,8 @@ type Hook = Box<dyn Fn(&str)>;
 thread_local! {
     pub(crate) static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
 }
+#[cfg(test)]
+thread_local! { static CACHE_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn probe(_stage: &str) {
     #[cfg(test)]
     HOOK.with(|hook| {
@@ -240,6 +245,31 @@ pub fn generate(
     limits: &ThumbLimits,
     cache: &ThumbCache,
     job: &JobHandle,
+) -> ThumbResult {
+    generate_with_store(
+        vfs,
+        path,
+        location,
+        limits,
+        cache,
+        job,
+        &mut |key, rendered| {
+            cache.put(key, rendered, limits.cache_limit_bytes);
+        },
+    )
+}
+
+/// Generates a preview but delegates publication to the caller. Detached workers must
+/// return pending writes to their owner so cancelled results can never populate the cache.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_with_store(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    location: &str,
+    limits: &ThumbLimits,
+    cache: &ThumbCache,
+    job: &JobHandle,
+    store: &mut dyn FnMut(&str, &Rendered),
 ) -> ThumbResult {
     let remote = path.scheme().is_remote() || limits.network_mount;
     if remote && !limits.allow_remote {
@@ -326,7 +356,7 @@ pub fn generate(
         }
     }
     if let Some(key) = &key {
-        cache.put(key, &rendered, limits.cache_limit_bytes);
+        store(key, &rendered);
     }
     ThumbResult::ready(rendered)
 }
@@ -350,18 +380,20 @@ pub struct CacheInfo {
 #[derive(Debug)]
 pub struct ThumbCache {
     dir: PathBuf,
-    writes: AtomicU32,
-    started: AtomicBool,
+    total: AtomicU64,
+    started: Once,
     tmp: AtomicU64,
+    writing: Mutex<()>,
 }
 
 impl ThumbCache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            writes: AtomicU32::new(0),
-            started: AtomicBool::new(false),
+            total: AtomicU64::new(0),
+            started: Once::new(),
             tmp: AtomicU64::new(0),
+            writing: Mutex::new(()),
         }
     }
     pub fn dir(&self) -> &Path {
@@ -383,33 +415,57 @@ impl ThumbCache {
         let mut hash = Sha256::new();
         hash.update(format!("dualfile-thumb\0{CACHE_FORMAT}\0{stamp}\0{size}\0").as_bytes());
         hash.update(location.as_bytes());
-        Some(
+        let source = Sha256::digest(location.as_bytes())[..8].iter().fold(
+            String::with_capacity(16),
+            |mut text, b| {
+                text.push_str(&format!("{b:02x}"));
+                text
+            },
+        );
+        Some(format!(
+            "{}-{}",
+            source,
             hash.finalize()
                 .iter()
                 .fold(String::with_capacity(64), |mut text, b| {
                     text.push_str(&format!("{b:02x}"));
                     text
                 }),
-        )
+        ))
     }
 
     fn file(&self, key: &str) -> Option<PathBuf> {
         // Only names made by `key`: a caller can never address another path.
-        (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| self.dir.join(format!("{key}.{EXTENSION}")))
+        (key.len() == 81
+            && key.as_bytes()[16] == b'-'
+            && key
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| i == 16 || b.is_ascii_hexdigit()))
+        .then(|| {
+            self.dir
+                .join(&key[..16])
+                .join(format!("{}.{EXTENSION}", &key[17..]))
+        })
     }
 
     /// The first job after the start cleans the cache up once.
     pub fn begin(&self, limit_bytes: u64) {
-        if !self.started.swap(true, Ordering::AcqRel) {
-            self.prune(limit_bytes);
-        }
+        self.started.call_once(|| {
+            self.total.store(self.info().bytes, Ordering::Relaxed);
+            self.prune_initialized(limit_bytes);
+        });
     }
 
     /// A stored preview; a hit counts as use (the file's time is refreshed). A damaged file
     /// is removed and counts as a miss.
     pub fn get(&self, key: &str) -> Option<Rendered> {
         let path = self.file(key)?;
+        if !fs::symlink_metadata(path.parent()?).ok()?.is_dir()
+            || !fs::symlink_metadata(&path).ok()?.is_file()
+        {
+            return None;
+        }
         let data = fs::read(&path).ok()?;
         match parse(&data) {
             Some(rendered) => {
@@ -419,7 +475,10 @@ impl ThumbCache {
                 Some(rendered)
             }
             None => {
-                let _ = fs::remove_file(&path);
+                let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+                if fs::read(&path).ok().as_deref() == Some(data.as_slice()) {
+                    self.remove(&path);
+                }
                 None
             }
         }
@@ -430,10 +489,16 @@ impl ThumbCache {
         let Some(target) = self.file(key) else {
             return;
         };
+        self.begin(limit_bytes);
+        let writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         if self.ensure_dir().is_err() {
             return;
         }
-        let temp = self.dir.join(format!(
+        let source_dir = target.parent().unwrap();
+        if private_dir(source_dir).is_err() {
+            return;
+        }
+        let temp = source_dir.join(format!(
             ".tmp-{}-{}",
             std::process::id(),
             self.tmp.fetch_add(1, Ordering::Relaxed)
@@ -445,80 +510,161 @@ impl ThumbCache {
         data.extend_from_slice(&rendered.width.to_le_bytes());
         data.extend_from_slice(&rendered.height.to_le_bytes());
         data.extend_from_slice(&rendered.bytes);
+        let previous = fs::symlink_metadata(&target)
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len() + FILE_OVERHEAD);
         if write_private(&temp, &data).is_err() || fs::rename(&temp, &target).is_err() {
             let _ = fs::remove_file(&temp);
             return;
         }
-        if (self.writes.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(PRUNE_EVERY_WRITES) {
+        self.total.store(
+            self.total.load(Ordering::Relaxed).saturating_sub(previous),
+            Ordering::Relaxed,
+        );
+        self.total
+            .fetch_add(data.len() as u64 + FILE_OVERHEAD, Ordering::Relaxed);
+        for (path, _, _) in Self::files_in(source_dir) {
+            if path != target && path.extension().is_some_and(|ext| ext == EXTENSION) {
+                self.remove(&path);
+            }
+        }
+        drop(writing);
+        if self.total.load(Ordering::Relaxed) > limit_bytes.saturating_add(limit_bytes / 20) {
             self.prune(limit_bytes);
         }
     }
 
     fn ensure_dir(&self) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.dir)
-        }
-        #[cfg(not(unix))]
-        {
-            fs::create_dir_all(&self.dir)
-        }
+        private_dir(&self.dir)
     }
 
-    fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+    fn source_dirs(&self) -> Vec<PathBuf> {
         let Ok(dir) = fs::read_dir(&self.dir) else {
             return vec![];
         };
         dir.filter_map(|e| {
             let e = e.ok()?;
-            let meta = e.metadata().ok()?;
-            meta.is_file().then(|| {
-                (
-                    e.path(),
-                    meta.len(),
-                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                )
-            })
+            let name = e.file_name();
+            let name = name.to_str()?;
+            (name.len() == 16
+                && name.bytes().all(|b| b.is_ascii_hexdigit())
+                && e.file_type().ok()?.is_dir())
+            .then(|| e.path())
         })
         .collect()
+    }
+
+    fn files_in(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+        let Ok(dir) = fs::read_dir(dir) else {
+            return vec![];
+        };
+        dir.filter_map(|e| {
+            let e = e.ok()?;
+            if !e.file_type().ok()?.is_file() {
+                return None;
+            }
+            #[cfg(test)]
+            CACHE_STATS.with(|n| n.set(n.get() + 1));
+            let meta = e.metadata().ok()?;
+            Some((
+                e.path(),
+                meta.len(),
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            ))
+        })
+        .collect()
+    }
+
+    fn entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+        probe("cache_scan");
+        let mut files = Self::files_in(&self.dir);
+        for dir in self.source_dirs() {
+            files.extend(Self::files_in(&dir));
+        }
+        files
+    }
+
+    fn is_revision(&self, path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|p| p.parent() == Some(self.dir.as_path()))
+            && path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+            && path.extension().is_some_and(|e| e == EXTENSION)
+    }
+
+    fn is_legacy(&self, path: &Path) -> bool {
+        path.parent() == Some(self.dir.as_path())
+            && path.extension().is_some_and(|e| e == EXTENSION)
+            && path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| self.file(n).is_some())
+    }
+
+    // Called only under `writing`; foreign files never contribute to the cache total.
+    fn remove(&self, path: &Path) {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.is_file() && fs::remove_file(path).is_ok() && self.is_revision(path) {
+            self.total.store(
+                self.total
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(meta.len() + FILE_OVERHEAD),
+                Ordering::Relaxed,
+            );
+        }
     }
 
     /// Removes the least recently used previews until the total is within `limit_bytes`,
     /// and temporary files that an interrupted write left behind.
     pub fn prune(&self, limit_bytes: u64) {
+        if !self.started.is_completed() {
+            self.begin(limit_bytes);
+            return;
+        }
+        self.prune_initialized(limit_bytes);
+    }
+
+    fn prune_initialized(&self, limit_bytes: u64) {
         let now = SystemTime::now();
-        let mut kept = Vec::new();
-        for (path, len, time) in self.entries() {
+        let mut entries = self.entries();
+        let dirs = self.source_dirs();
+        entries.sort_by_key(|(_, _, time)| *time);
+        probe("cache_scanned");
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, len, time) in entries {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.ends_with(&format!(".{EXTENSION}")) {
-                kept.push((path, len, time));
-            } else if name.starts_with(".tmp-")
-                && now.duration_since(time).is_ok_and(|age| age > STALE_TMP)
+            let expired = self.is_legacy(&path)
+                || name.starts_with(".tmp-")
+                    && now.duration_since(time).is_ok_and(|age| age > STALE_TMP);
+            if !expired
+                && !(self.is_revision(&path) && self.total.load(Ordering::Relaxed) > limit_bytes)
             {
-                let _ = fs::remove_file(&path);
+                continue;
+            }
+            // A put or hit since the scan supersedes this candidate.
+            if fs::symlink_metadata(&path).is_ok_and(|m| {
+                m.is_file()
+                    && m.len() == len
+                    && m.modified().unwrap_or(SystemTime::UNIX_EPOCH) == time
+            }) {
+                self.remove(&path);
             }
         }
-        let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
-        kept.sort_by_key(|(_, _, time)| *time);
-        for (path, len, _) in kept {
-            if total <= limit_bytes {
-                break;
-            }
-            if fs::remove_file(&path).is_ok() {
-                total -= len;
-            }
+        for dir in dirs {
+            let _ = fs::remove_dir(dir);
         }
     }
 
     pub fn info(&self) -> CacheInfo {
         let mut info = CacheInfo::default();
         for (path, len, _) in self.entries() {
-            if path.extension().is_some_and(|e| e == EXTENSION) {
-                info.bytes += len;
+            if self.is_revision(&path) {
+                info.bytes += len + FILE_OVERHEAD;
                 info.files += 1;
             }
         }
@@ -527,9 +673,43 @@ impl ThumbCache {
 
     /// Removes every preview (and leftover temporary file); the folder itself stays.
     pub fn clear(&self) {
+        self.begin(u64::MAX);
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         for (path, _, _) in self.entries() {
-            let _ = fs::remove_file(path);
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if self.is_legacy(&path)
+                || name.starts_with(".tmp-")
+                || path.parent() != Some(self.dir.as_path())
+                    && path.extension().is_some_and(|e| e == EXTENSION)
+            {
+                self.remove(&path);
+            }
         }
+        for dir in self.source_dirs() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        return if meta.is_dir() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
+        };
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
     }
 }
 

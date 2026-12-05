@@ -6,7 +6,7 @@ import type { DualfileApi } from "../ipc/api";
 import { MB, REMOTE_MAX_BYTES, REMOTE_MAX_FILES, THUMB_CONCURRENCY, THUMB_PREFETCH_LIMIT, THUMB_URL_LIMIT, type ThumbState } from "../state/thumbs";
 
 /** Fortlaufende Stapelnummern; jede Ordneransicht und jeder Neustart bekommt eine neue. */
-let nextBatch = 1;
+let nextBatch = Date.now() * 1000;
 export const newBatchId = (): number => nextBatch++;
 
 export interface ThumbCandidate {
@@ -23,6 +23,7 @@ export interface ThumbLoaderOptions {
   allowRemote: boolean;
   /** Größtes Bild, das gelesen wird (MB). */
   maxMb: number;
+  onNetworkLocation?: () => void;
 }
 
 function toUrl(bytes: number[], mime: string): string {
@@ -41,6 +42,7 @@ export class ThumbLoader {
   /** Ergebnisse nach Schlüssel; die Einfügereihenfolge dient als „zuletzt benutzt“. */
   private results = new Map<string, ThumbState>();
   private finished = new Set<string>();
+  private retried = new Set<string>();
   private inflight = new Map<string, { batch: number; candidate: ThumbCandidate }>();
   private queue: ThumbCandidate[] = [];
   private rest: Iterator<ThumbCandidate> | null = null;
@@ -50,6 +52,7 @@ export class ThumbLoader {
   private disposed = false;
   private listeners = new Set<() => void>();
   private notifying = false;
+  private networkDetected = false;
 
   constructor(private readonly api: Pick<DualfileApi, "thumbnailGet" | "thumbnailCancelBatch">, private readonly options: ThumbLoaderOptions) {}
 
@@ -83,7 +86,8 @@ export class ThumbLoader {
 
   /** Entscheidet ohne Anfrage: zu groß, Fernziel aus oder Stapelgrenze erreicht. true = erledigt. */
   private settle(c: ThumbCandidate): boolean {
-    const { remote, allowRemote, maxMb } = this.options;
+    const { allowRemote, maxMb } = this.options;
+    const remote = this.options.remote || this.networkDetected;
     if (remote && !allowRemote) return this.put(c.key, { kind: "remote_off" }, false);
     if (c.size > maxMb * MB) return this.put(c.key, { kind: "too_large", mb: maxMb }, true);
     if (remote) {
@@ -133,7 +137,7 @@ export class ThumbLoader {
   }
 
   private pump(): void {
-    while (!this.disposed && this.inflight.size < THUMB_CONCURRENCY) {
+    while (!this.disposed && !this.networkDetected && this.inflight.size < THUMB_CONCURRENCY) {
       const c = this.next();
       if (!c) return;
       const batch = this.batch;
@@ -157,8 +161,21 @@ export class ThumbLoader {
       case "unreadable": this.put(c.key, { kind: "unreadable" }, true); break;
       case "too_large": this.put(c.key, { kind: "too_large", mb: this.options.remote ? 5 : this.options.maxMb }, true); break;
       case "unsupported": this.put(c.key, { kind: "unsupported" }, true); break;
-      case "remote_off": this.put(c.key, { kind: "remote_off" }, false); break;
-      case "cancelled": break; // wird neu angefragt, falls noch gebraucht
+      case "remote_off":
+        if (!this.options.remote && !this.networkDetected) {
+          this.networkDetected = true;
+          this.options.onNetworkLocation?.();
+        }
+        this.put(c.key, { kind: "remote_off" }, false);
+        break;
+      case "cancelled": {
+        if (this.retried.has(c.key)) { this.put(c.key, { kind: "unreadable" }, true); break; }
+        this.retried.add(c.key);
+        const retry = [c, ...[...this.inflight.values()].map(item => item.candidate)];
+        this.restart();
+        this.queue.unshift(...retry);
+        break;
+      }
     }
     this.pump();
   }

@@ -161,7 +161,7 @@ fn key_changes_with_place_path_mtime_size_and_is_stable() {
         Some(&base),
         ThumbCache::key("/a/b.jpg", Some(t), 100).as_ref()
     );
-    assert_eq!(base.len(), 64);
+    assert_eq!(base.len(), 81);
     assert_ne!(
         Some(base.clone()),
         ThumbCache::key("/a/c.jpg", Some(t), 100)
@@ -210,7 +210,7 @@ fn a_changed_file_gets_a_new_preview_and_small_images_are_not_enlarged() {
     jpeg(&src, 200, 100);
     let b = run(&src, &limits(256, false), &cache);
     assert_eq!((b.width, b.height), (Some(200), Some(100)));
-    assert_eq!(cache.info().files, 2);
+    assert_eq!(cache.info().files, 1);
 }
 
 #[test]
@@ -478,7 +478,7 @@ fn put(cache: &ThumbCache, name: &str, size: usize, age_secs: u64) -> String {
     );
     let file = fs::File::options()
         .write(true)
-        .open(cache.dir().join(format!("{key}.t")))
+        .open(cache.file(&key).unwrap())
         .unwrap();
     file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
         .unwrap();
@@ -503,7 +503,7 @@ fn pruning_removes_the_least_recently_used_first_and_a_hit_counts_as_use() {
         "least recently used goes first"
     );
     assert!(cache.get(&oldest).is_some());
-    cache.prune(2 * (HEADER as u64 + 1000));
+    cache.prune(2 * (HEADER as u64 + 1000 + FILE_OVERHEAD));
     assert_eq!(cache.info().files, 2);
     assert!(cache.get(&newest).is_some());
     assert!(cache.get(&oldest).is_some());
@@ -513,24 +513,131 @@ fn pruning_removes_the_least_recently_used_first_and_a_hit_counts_as_use() {
 }
 
 #[test]
-fn writing_prunes_after_every_hundred_writes() {
+fn writing_only_scans_when_the_size_exceeds_the_headroom() {
     let d = tempfile::tempdir().unwrap();
     let cache = cache_in(d.path());
+    cache.begin(u64::MAX);
+    let scans = Arc::new(AtomicUsize::new(0));
+    let counted = scans.clone();
+    HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == "cache_scan" {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }
+        }))
+    });
     let rendered = Rendered {
         mime: "image/jpeg",
-        bytes: vec![0u8; 100],
+        bytes: vec![0; 100],
         width: 4,
         height: 4,
     };
-    let one = (HEADER + 100) as u64;
-    for n in 0..PRUNE_EVERY_WRITES {
+    let one = HEADER as u64 + 100 + FILE_OVERHEAD;
+    let limit = 200 * one;
+    for n in 0..210 {
         cache.put(
             &ThumbCache::key(&format!("f{n}"), Some(SystemTime::UNIX_EPOCH), 1).unwrap(),
             &rendered,
-            10 * one,
+            limit,
         );
     }
-    assert_eq!(cache.info().files, 10);
+    assert_eq!(scans.load(Ordering::Relaxed), 0);
+    cache.put(
+        &ThumbCache::key("overflow", Some(SystemTime::UNIX_EPOCH), 1).unwrap(),
+        &rendered,
+        limit,
+    );
+    assert_eq!(scans.load(Ordering::Relaxed), 1);
+    HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(
+        cache.info(),
+        CacheInfo {
+            bytes: limit,
+            files: 200
+        }
+    );
+    assert_eq!(cache.total.load(Ordering::Relaxed), limit);
+}
+
+#[test]
+fn accounting_includes_overhead_and_tracks_replacements_and_clear() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    put(&cache, "a", 100, 1);
+    put(&cache, "a", 100, 1);
+    put(&cache, "a", 200, 1);
+    let one = HEADER as u64 + 200 + FILE_OVERHEAD;
+    assert_eq!(
+        cache.info(),
+        CacheInfo {
+            bytes: one,
+            files: 1
+        }
+    );
+    assert_eq!(cache.total.load(Ordering::Relaxed), one);
+    cache.prune(one - 1);
+    assert_eq!(cache.total.load(Ordering::Relaxed), 0);
+    put(&cache, "b", 100, 1);
+    cache.clear();
+    assert_eq!(cache.total.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn pruning_scans_without_holding_the_writing_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = Arc::new(cache_in(d.path()));
+    put(&cache, "a", 100, 1);
+    let checked = cache.clone();
+    HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == "cache_scan" || stage == "cache_scanned" {
+                assert!(checked.writing.try_lock().is_ok());
+            }
+        }))
+    });
+    cache.prune(0);
+    HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn clear_scans_under_the_writing_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = Arc::new(cache_in(d.path()));
+    put(&cache, "a", 100, 1);
+    let checked = cache.clone();
+    HOOK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |stage| {
+            if stage == "cache_scan" {
+                assert!(checked.writing.try_lock().is_err());
+            }
+        }))
+    });
+    cache.clear();
+    HOOK.with(|h| *h.borrow_mut() = None);
+    assert_eq!(cache.info().files, 0);
+}
+
+#[test]
+fn pruning_and_clearing_preserve_foreign_files() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    let key = put(&cache, "a", 100, 1);
+    let source = cache.file(&key).unwrap().parent().unwrap().to_path_buf();
+    let foreign = [
+        cache.dir().join("notes.t"),
+        cache.dir().join(format!("{}.t", "a".repeat(64))),
+        source.join("notes.txt"),
+    ];
+    for path in &foreign {
+        fs::write(path, b"keep").unwrap();
+    }
+    cache.prune(0);
+    cache.clear();
+    for path in &foreign {
+        assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
+    assert!(source.is_dir());
 }
 
 #[test]
@@ -540,6 +647,7 @@ fn the_first_job_prunes_once() {
     for n in 0..5 {
         put(&cache, &format!("f{n}"), 500, 10 + n);
     }
+    let cache = cache_in(d.path());
     cache.begin(0);
     assert_eq!(cache.info().files, 0);
     put(&cache, "again", 500, 1);
@@ -552,7 +660,7 @@ fn damaged_cache_files_are_misses_and_removed_and_clear_empties_the_folder() {
     let d = tempfile::tempdir().unwrap();
     let cache = cache_in(d.path());
     let key = put(&cache, "a", 100, 1);
-    let file = cache.dir().join(format!("{key}.t"));
+    let file = cache.file(&key).unwrap();
     fs::write(&file, b"junk").unwrap();
     assert!(cache.get(&key).is_none());
     assert!(!file.exists());
@@ -594,7 +702,8 @@ fn cache_files_and_folder_are_private() {
     let key = put(&cache, "a", 100, 1);
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(cache.dir()), 0o700);
-    assert_eq!(mode(&cache.dir().join(format!("{key}.t"))), 0o600);
+    assert_eq!(mode(cache.file(&key).unwrap().parent().unwrap()), 0o700);
+    assert_eq!(mode(&cache.file(&key).unwrap()), 0o600);
 }
 
 #[test]
@@ -610,6 +719,8 @@ fn keys_cannot_address_other_paths() {
         "",
         "ZZ",
         &"a".repeat(63),
+        &"a".repeat(64),
+        &format!("{}-{}", "a".repeat(16), "z".repeat(64)),
         &"../".repeat(30),
         &format!("{}/x", "a".repeat(62)),
     ] {
@@ -629,7 +740,7 @@ fn keys_cannot_address_other_paths() {
     assert!(outside.exists());
     assert!(!cache.dir().exists());
     assert!(cache
-        .file(&"a".repeat(64))
+        .file(&format!("{}-{}", "a".repeat(16), "a".repeat(64)))
         .unwrap()
         .starts_with(cache.dir()));
 }
@@ -847,4 +958,77 @@ fn cancelling_before_a_cache_hit_or_after_encoding_answers_cancelled() {
     assert_eq!(cache.info().files, 1);
     let r = run_with("looked_up", JobHandle::silent());
     assert_eq!(status(&r), ThumbStatus::Cancelled);
+}
+
+#[test]
+fn old_cache_names_are_removed_even_below_the_size_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    cache.ensure_dir().unwrap();
+    let old = cache
+        .dir()
+        .join(format!("{}-{}.t", "b".repeat(16), "a".repeat(64)));
+    fs::write(&old, b"old preview").unwrap();
+    cache.prune(64 * MB);
+    assert!(!old.exists());
+}
+
+#[test]
+fn put_only_visits_its_source_among_twenty_thousand_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    cache.ensure_dir().unwrap();
+    for n in 0..20_000 {
+        let source = cache.dir().join(format!("{n:016x}"));
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join(format!("{}.t", "a".repeat(64))), b"preview").unwrap();
+    }
+    cache.begin(u64::MAX);
+    CACHE_STATS.with(|n| n.set(0));
+    let key = put(&cache, "fresh", 100, 0);
+    assert!(CACHE_STATS.with(|n| n.get()) < 10);
+    assert_eq!(
+        cache
+            .file(&key)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .len(),
+        16
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_never_follows_unknown_directories_or_symlinks() {
+    use std::os::unix::fs::symlink;
+    let d = tempfile::tempdir().unwrap();
+    let cache = cache_in(d.path());
+    cache.ensure_dir().unwrap();
+    let outside = d.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let key = ThumbCache::key("linked", Some(SystemTime::UNIX_EPOCH), 1).unwrap();
+    let file = outside.join(format!("{}.t", &key[17..]));
+    fs::write(&file, b"untouched").unwrap();
+    symlink(&outside, cache.dir().join(&key[..16])).unwrap();
+    fs::create_dir(cache.dir().join("unknown")).unwrap();
+    fs::write(cache.dir().join("unknown/keep.t"), b"keep").unwrap();
+    assert!(cache.get(&key).is_none());
+    cache.put(
+        &key,
+        &Rendered {
+            mime: "image/jpeg",
+            bytes: vec![1],
+            width: 1,
+            height: 1,
+        },
+        0,
+    );
+    cache.prune(0);
+    cache.clear();
+    assert_eq!(fs::read(file).unwrap(), b"untouched");
+    assert!(cache.dir().join("unknown/keep.t").exists());
+    assert_eq!(cache.info().files, 0);
 }

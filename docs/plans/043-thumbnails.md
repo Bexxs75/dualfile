@@ -15,6 +15,7 @@ Vorschau, darunter Dateiname, darunter Endung; Ordner und „..“ als Kacheln).
 - Fernziele (SFTP, WebDAV, SMB, NFS …): Standard **fragen**. Nie automatisch Bilder herunterladen.
 - **Umfang V1 (bewusst begrenzt):** JPG, PNG, WebP, GIF, BMP (das kann der vorhandene `image`-Crate in `dualfile-core`).
   SVG, HEIC, RAW (CR3/…), TIFF, Video bekommen vorerst die Symbolkachel mit Endung. Keine neuen schweren Abhängigkeiten.
+  Dateien innerhalb von Archiven zeigen vorerst die Symbolkachel; ein Folge-Issue folgt.
   Folge-Issues für SVG/HEIC/RAW/Video legt der Auftraggeber an.
 
 ## Vertrag Backend ⇄ Oberfläche
@@ -44,10 +45,11 @@ thumbnailCacheClear(): Promise<void>
 ```
 - Ein einziger Cache-Rand: **längste Kante 320 px**, unabhängig von der Anzeigegröße (Frontend skaliert). JPEG (Qualität ~80), PNG nur bei Alphakanal.
 - Cache-Schlüssel: Ort + Pfad + Änderungszeit + Größe (+ Cache-Format-Version). Ändert sich die Datei, entsteht eine neue Vorschau; die alte wird beim Aufräumen entfernt.
-- Cache-Ordner: im Cache-Verzeichnis der App (nicht im Konfigurationsordner), Dateirechte nur für den Benutzer (0600/0700). Aufräumen nach Obergrenze `thumbCacheLimitMb`, älteste zuerst (Zugriffszeit), beim Start des ersten Auftrags und nach jedem Hundert Schreibvorgängen.
+- Cache-Ordner: im Cache-Verzeichnis der App (nicht im Konfigurationsordner), Dateirechte nur für den Benutzer (0600/0700). Aufräumen nach Obergrenze `thumbCacheLimitMb`, älteste zuerst (Zugriffszeit), beim Start des ersten Auftrags und beim Überschreiten von 105 % der Obergrenze; je Vorschau werden 4 KiB Verwaltungsaufwand mitgezählt.
 - Lesbarkeit: Quelle größer als `thumbMaxFileMb` → `too_large` (ohne Lesen). Ausreichende Schutzgrenzen gegen Dekompressionsbomben (z. B. `image::Limits`, höchstens ~200 Megapixel, begrenzter Speicher). Defekte Datei → `unreadable`. Anderes Format → `unsupported`.
 - Gleichzeitigkeit: begrenzt (z. B. höchstens `min(4, Kerne)` Dekodierungen gleichzeitig, bestehende `ThumbnailGate` nutzen/erweitern). `thumbnailCancelBatch` bricht wartende und laufende Aufträge dieses Stapels ab (Ergebnis `cancelled`).
 - **Fernziele:** Ist der Ort nicht lokal und `allowRemote == false` → sofort `remote_off`, ohne Netzzugriff. Mit `allowRemote == true`: nur Dateien bis **5 MB**, höchstens **200** Dateien je Stapel (darüber `remote_off`), nie ganze Ordner, Abbruch über Cancel. Die Frontend-Logik entscheidet über Fragen/Nie/Immer; das Backend erzwingt nur die Grenzen.
+- Nur Fernziele und Netzwerk-Mounts: nach 30 Sekunden `unreadable`; `cancelled` ausschließlich bei Stapelabbruch. Lokale Dateien haben keine Frist und werden nicht abgekoppelt.
 - Pfade/Namen nur über die vorhandene Pfad-Validierung; keine Shell, keine externen Programme.
 
 ### Ansicht (reines Frontend)

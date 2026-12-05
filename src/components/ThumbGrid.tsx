@@ -99,11 +99,14 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const size = view.size ?? settings.thumbSize ?? "m";
   const metrics = THUMB_METRICS[size];
   const archive = isArchivePath(path);
-  const remote = parseRemotePath(path) !== null;
+  const [networkPath, setNetworkPath] = useState<string | null>(null);
+  const remote = parseRemotePath(path) !== null || networkPath === path;
   const remoteMode = settings.thumbRemote ?? "ask";
   const maxMb = settings.thumbMaxFileMb ?? 256;
   const cacheMb = settings.thumbCacheLimitMb ?? 512;
   const [loadedRemote, setLoadedRemote] = useState<string | null>(null);
+  useEffect(() => { setNetworkPath(null); setLoadedRemote(null); }, [path]);
+  const newerVersion = useAppState(state => state.outcome.kind === "newerVersion");
   const allowRemote = !remote || remoteMode === "always" || (remoteMode === "ask" && loadedRemote === path);
   const ref = useRef<HTMLDivElement>(null);
   const focusIndex = Math.min(selection.focus, Math.max(0, entries.length - 1));
@@ -183,24 +186,31 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const NAV_KEYS = new Set(["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
   // Laden: ein Lader je Ordner, Neuladen und Erlaubnis; beim Verlassen wird sein Stapel abgebrochen.
-  // Das Backend liest die Grenzen beim Anlegen eines Stapels aus den gespeicherten Einstellungen: ein neuer Lader
-  // startet erst, nachdem geänderte Grenzen gespeichert sind.
-  const limitKey = `${maxMb}/${cacheMb}`;
-  const [syncedKey, setSyncedKey] = useState(limitKey);
-  useEffect(() => {
-    if (syncedKey === limitKey) return;
-    let live = true;
-    void controller.saveNow().catch(() => {}).then(() => { if (live) setSyncedKey(limitKey); });
-    return () => { live = false; };
-  }, [controller, limitKey, syncedKey]);
+  // Best effort: neuere Einstellungsformate nicht überschreiben; bei Speicherfehlern
+  // mit den zuletzt gespeicherten Grenzen laden und beim nächsten Versuch erneut speichern.
+  const limitKey = `${maxMb}/${cacheMb}/${remote}`;
+  const syncedKey = useRef<string | null>(null);
   const [loader, setLoader] = useState<ThumbLoader | null>(null);
   const [, repaint] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
-    if (archive || syncedKey !== limitKey) { setLoader(null); return; }
-    const next = new ThumbLoader(api, { remote, allowRemote, maxMb });
-    setLoader(next);
-    return () => next.dispose();
-  }, [api, path, archive, remote, allowRemote, maxMb, syncedKey, limitKey, view.reload]);
+    let live = true;
+    let next: ThumbLoader | null = null;
+    setLoader(null);
+    if (archive) return;
+    const start = async () => {
+      if (!newerVersion && syncedKey.current !== limitKey) {
+        try {
+          await controller.saveNow(true);
+          if (live) syncedKey.current = limitKey;
+        } catch { /* saveNow reports the error through the existing toast. */ }
+      }
+      if (!live) return;
+      next = new ThumbLoader(api, { remote, allowRemote, maxMb, onNetworkLocation: () => setNetworkPath(path) });
+      setLoader(next);
+    };
+    void start();
+    return () => { live = false; next?.dispose(); };
+  }, [controller, api, path, archive, remote, allowRemote, maxMb, limitKey, newerVersion, view.reload]);
   useEffect(() => loader?.subscribe(repaint), [loader]);
 
   const dir = listing.path ?? path;
