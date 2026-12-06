@@ -5,6 +5,17 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-06
+
+### Changed
+
+- Settings repair backups: the repair log and the `settings.json.bak-YYYYMMDD` backup are now keyed by the damaged file's content, not only by path and reason. A file that is damaged again (for example restored by hand) is logged and backed up again; a different original on the same day is kept as `settings.json.bak-YYYYMMDD-2` and so on, and nothing is overwritten (#113).
+
+### Fixed
+
+- Ctrl/Cmd+A now selects only the text of the dialog in the About, What's new, error, confirmation and similar text dialogs, not the whole window, as already done for the log and properties dialogs (#115).
+- Checking for ffmpeg in the thumbnail settings no longer blocks the application while it searches the PATH (#115).
+
 ## [0.5.1] - 2026-12-06
 
 ### Added
