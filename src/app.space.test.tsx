@@ -176,6 +176,7 @@ test("dupes cancellation and focus trap", async () => {
 test("dupes paginates while global confirmation includes unloaded groups", async () => {
   const sent = vi.fn();
   const group = (i: number) => ({
+    confirmed: true,
     groupIndex: i,
     size: 10,
     reclaimableBytes: 10,
@@ -210,6 +211,7 @@ test("dupes paginates while global confirmation includes unloaded groups", async
     dupesSuggest: async () => Array.from({
       length: 51
     }, (_, i) => ({
+      confirmed: true,
       groupIndex: i,
       keepPath: `${ROOT}/${i}a`,
       redundantCount: 1,
@@ -358,4 +360,42 @@ test("dupes incomplete results remain usable after cancellation and a fresh sear
   await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeEnabled());
   expect(dupes()).toHaveTextContent("unvollständig");
   expect(dupes()).not.toHaveTextContent("Die Suche wurde abgebrochen.");
+});
+
+test.each([true, false])("dupes confirmation status gates selection and trash (%s)", async confirmed => {
+  const trash = vi.fn();
+  const app = await setup(api => ({
+    ...api,
+    dupesPage: async (id, offset, limit) => {
+      const page = await api.dupesPage(id, offset, limit);
+      return { ...page, groups: page.groups.map(g => ({ ...g, confirmed })) };
+    },
+    dupesTrash: async (id, choices) => {
+      trash(choices);
+      return api.dupesTrash(id, choices);
+    }
+  }));
+  await app.user.click(screen.getByRole("button", { name: "Werkzeuge" }));
+  await app.user.click(screen.getByRole("menuitem", { name: "Duplikate finden …" }));
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  await waitFor(() => expect(within(dupes()).getAllByRole("radio").length).toBeGreaterThan(0));
+  expect(within(dupes()).getAllByText(new RegExp(confirmed ? "Bestätigt gleich" : "Wahrscheinlich gleich")).length).toBeGreaterThan(0);
+  const button = within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" });
+  if (confirmed) {
+    await waitFor(() => expect(button).toBeEnabled());
+    for (const radio of within(dupes()).getAllByRole("radio")) expect(radio).toBeEnabled();
+  } else {
+    expect(button).toBeDisabled();
+    for (const radio of within(dupes()).getAllByRole("radio")) {
+      expect(radio).toBeDisabled();
+      expect(radio).not.toBeChecked();
+      await app.user.click(radio);
+    }
+    await app.user.selectOptions(within(dupes()).getByRole("combobox"), "newest");
+    expect(button).toBeDisabled();
+    await app.user.click(button);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(trash).not.toHaveBeenCalled();
+  }
 });

@@ -401,6 +401,8 @@ const en: Record<keyof typeof de, string> = {
   "space.failed": "Scan failed",
   "dupes.title": "Find duplicates …",
   "dupes.trash": "Trash redundant files",
+  "dupes.confirmed": "Confirmed identical",
+  "dupes.probable": "Probably identical",
   "dupes.local": "Nothing leaves this computer.",
   "dupes.roots": "Search folders",
   "dupes.root": "Folder {count}",

@@ -399,6 +399,8 @@ const de = {
   "space.failed": "Messung fehlgeschlagen",
   "dupes.title": "Duplikate finden …",
   "dupes.trash": "Überzählige in den Papierkorb",
+  "dupes.confirmed": "Bestätigt gleich",
+  "dupes.probable": "Wahrscheinlich gleich",
   "dupes.local": "Nichts verlässt den Rechner.",
   "dupes.roots": "Ordner durchsuchen",
   "dupes.root": "Ordner {count}",

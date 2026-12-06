@@ -189,6 +189,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
         await h.checkpoint(id);
         page.groups = [...groups.values()].filter(g => g.entries.length > 1).sort((a, b) => b.size * (b.entries.length - 1) - a.size * (a.entries.length - 1)).map((g, i) => ({
           ...g,
+          confirmed: true,
           groupIndex: i,
           reclaimableBytes: g.size * (g.entries.length - 1)
         }));
@@ -216,10 +217,11 @@ export function createSpaceMock(h: Hooks): ScanApi {
       folder = local(folder);
       const p = dupes.get(id);
       if (!p?.ready) throw gone();
-      return p.groups.map(g => {
+      return p.groups.filter(g => g.confirmed).map(g => {
         const keepPath = mockKeep(g.entries, rule, folder)!.path;
         const count = g.entries.filter(e => e.path !== keepPath && !e.protected).length;
         return {
+          confirmed: true,
           groupIndex: g.groupIndex,
           keepPath,
           redundantCount: count,
@@ -238,7 +240,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
         }[] = [];
       for (const c of choices) {
         const g = p.groups[c.groupIndex];
-        if (!g || seen.has(c.groupIndex) || !g.entries.some(e => e.path === c.keepPath)) throw invalid();
+        if (!g || !g.confirmed || seen.has(c.groupIndex) || !g.entries.some(e => e.path === c.keepPath)) throw invalid();
         seen.add(c.groupIndex);
         const valid = (e: DupeEntry) => {
           try {
