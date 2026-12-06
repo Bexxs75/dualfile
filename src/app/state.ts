@@ -174,6 +174,7 @@ export const defaultSettings: Settings = {
   fontSize: 14,
   fontWeight: "normal",
   language: "auto",
+  savedFilters: [],
   bookmarks: [],
   paneColorLeft: "",
   paneColorRight: "",
@@ -260,12 +261,12 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
   const tab = activeTab(state.windows[w]);
   const listing = state.listings[w];
   if (listing.path !== tab.path) return NONE;
-  const key = `${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
+  const key = `${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${JSON.stringify(tab.chips)}\u0000${tab.chips?.modified ? Math.floor(Date.now() / 1000) : ""}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
   const cached = caches[w];
   if (cached && cached.raw === listing.entries && cached.key === key) return cached.result;
   const spec = visibleSort(tab.sort, state.settings);
   const base = tab.path === "/" || state.settings.showParentEntry === false ? listing.entries : [UP_ENTRY, ...listing.entries];
-  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden), spec.key, spec.direction);
+  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips), spec.key, spec.direction);
   caches[w] = { raw: listing.entries, key, result };
   return result;
 }

@@ -2881,6 +2881,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           fontSize: 13,
           fontWeight: "normal",
           language: "auto",
+          savedFilters: [],
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
         };

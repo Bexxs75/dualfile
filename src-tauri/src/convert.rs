@@ -703,6 +703,8 @@ pub struct SettingsDto {
     #[serde(default = "default_font_weight")]
     pub font_weight: String,
     pub language: String,
+    #[serde(default)]
+    pub saved_filters: Vec<settings::SavedFilter>,
     pub bookmarks: Vec<BookmarkDto>,
     #[serde(default)]
     pub extension_column: bool,
@@ -818,6 +820,7 @@ impl From<&settings::Settings> for SettingsDto {
             last_update_check: s.last_update_check.clone(),
             last_seen_version: s.last_seen_version.clone(),
 
+            saved_filters: s.saved_filters.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
             sidebar_collapsed: s.sidebar_collapsed.clone(),
@@ -902,6 +905,7 @@ impl From<&SettingsDto> for settings::Settings {
             last_update_check: s.last_update_check.clone(),
             last_seen_version: s.last_seen_version.clone(),
 
+            saved_filters: s.saved_filters.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
             sidebar_collapsed: s.sidebar_collapsed.clone(),

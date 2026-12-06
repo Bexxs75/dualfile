@@ -42,6 +42,67 @@ pub const SETTINGS_WINDOW_SIZE_MODES: [&str; 3] = ["ask", "always", "never"];
 /// window's own minimum size.
 pub const SETTINGS_WINDOW_MIN: (u32, u32) = (520, 420);
 pub const SETTINGS_WINDOW_MAX: (u32, u32) = (16384, 16384);
+/// Optional predicates combined with the text filter.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FilterChips {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+}
+impl FilterChips {
+    pub fn is_valid(&self) -> bool {
+        self.groups.len() <= 8
+            && self.groups.iter().all(|v| {
+                [
+                    "folder", "image", "audio", "video", "document", "archive", "code", "other",
+                ]
+                .contains(&v.as_str())
+            })
+            && self
+                .size
+                .as_ref()
+                .is_none_or(|v| ["small", "medium", "large"].contains(&v.as_str()))
+            && self
+                .modified
+                .as_ref()
+                .is_none_or(|v| ["today", "week", "month", "year"].contains(&v.as_str()))
+            && self.extensions.len() <= 20
+            && self.extensions.iter().all(|v| {
+                !v.is_empty()
+                    && v.chars().count() <= 16
+                    && v.chars()
+                        .all(|c| !c.is_whitespace() && ![',', '.', '/', '\\'].contains(&c))
+            })
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SavedFilter {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    pub chips: FilterChips,
+}
+impl SavedFilter {
+    pub fn is_valid(&self) -> bool {
+        !self.id.trim().is_empty()
+            && !self.name.trim().is_empty()
+            && self.name.chars().count() <= 60
+            && self.name == self.name.trim()
+            && self.chips.is_valid()
+    }
+}
+pub fn valid_saved_filters(filters: &[SavedFilter]) -> bool {
+    let mut ids = std::collections::HashSet::new();
+    filters.len() <= 50 && filters.iter().all(|f| f.is_valid() && ids.insert(&f.id))
+}
+
 /// Window size in logical pixels; 0 x 0 stands for "none".
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -116,6 +177,7 @@ pub struct Settings {
     /// Text weight of the interface: "normal" (default) or "bold".
     pub font_weight: String,
     pub language: String,
+    pub saved_filters: Vec<SavedFilter>,
     pub bookmarks: Vec<Bookmark>,
     pub session: Session,
     /// Server connection profiles. They hold no password; secrets live in the keychain or
@@ -190,6 +252,7 @@ impl Default for Settings {
             font_size: 14,
             font_weight: "normal".into(),
             language: "auto".into(),
+            saved_filters: vec![],
             bookmarks: vec![],
             session: Session::default(),
             connections: vec![],
@@ -339,6 +402,42 @@ fn migrate_v0(obj: &mut serde_json::Map<String, serde_json::Value>) {
 
 /// Liest ein Feld; fehlt es, gilt der Standardwert ohne Meldung, hat es den
 /// falschen Typ, gilt der Standardwert mit Meldung.
+fn load_saved_filters(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    fixes: &mut Vec<String>,
+) -> Vec<SavedFilter> {
+    let Some(value) = obj.remove("saved_filters") else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    let mut repaired = false;
+    if let serde_json::Value::Array(items) = value {
+        for item in items {
+            let Ok(mut filter) = serde_json::from_value::<SavedFilter>(item) else {
+                repaired = true;
+                continue;
+            };
+            let trimmed = filter.name.trim().to_owned();
+            repaired |= trimmed != filter.name;
+            filter.name = trimmed;
+            if result.len() >= 50
+                || !filter.is_valid()
+                || result.iter().any(|f: &SavedFilter| f.id == filter.id)
+            {
+                repaired = true;
+            } else {
+                result.push(filter);
+            }
+        }
+    } else {
+        repaired = true;
+    }
+    if repaired {
+        fixes.push("saved_filters".into());
+    }
+    result
+}
+
 fn field<T: serde::de::DeserializeOwned>(
     obj: &mut serde_json::Map<String, serde_json::Value>,
     key: &str,
@@ -540,6 +639,7 @@ pub fn load_with_diagnostics(
         font_size: field(&mut obj, "font_size", d.font_size, &mut fixes),
         font_weight: field(&mut obj, "font_weight", d.font_weight.clone(), &mut fixes),
         language: field(&mut obj, "language", d.language.clone(), &mut fixes),
+        saved_filters: load_saved_filters(&mut obj, &mut fixes),
         bookmarks: field(&mut obj, "bookmarks", d.bookmarks.clone(), &mut fixes),
         session: field(&mut obj, "session", d.session.clone(), &mut fixes),
         connections: Vec::new(),
@@ -958,6 +1058,88 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n != "settings.json")
             .collect()
+    }
+
+    #[test]
+    fn saved_filters_default_roundtrip_and_repairs() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":7}"#);
+        let (settings, outcome) = load(dir.path());
+        assert!(settings.saved_filters.is_empty());
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        let good = json!({"id":"a", "name":"Pictures", "text":"photo", "chips":{"groups":["image"], "size":"small", "modified":"today", "extensions":["JPG"]}});
+        let mut bad = good.clone();
+        bad["id"] = json!("b");
+        bad["chips"]["size"] = json!("huge");
+        let mut whitespace = good.clone();
+        whitespace["id"] = json!("c");
+        whitespace["name"] = json!("  Pictures  ");
+        write(
+            dir.path(),
+            &json!({"version":7,"saved_filters":[good.clone(), good.clone(), bad, whitespace, 7]})
+                .to_string(),
+        );
+        let (settings, outcome) = load(dir.path());
+        assert_eq!(settings.saved_filters.len(), 2);
+        assert_eq!(settings.saved_filters[1].name, "Pictures");
+        assert!(
+            matches!(outcome, LoadOutcome::Repaired(ref f) if f.contains(&"saved_filters".into()))
+        );
+        assert!(valid_saved_filters(&settings.saved_filters));
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()).0.saved_filters, settings.saved_filters);
+        for chips in [
+            json!({"groups":["unknown"]}),
+            json!({"modified":"tomorrow"}),
+            json!({"extensions":["a.b"]}),
+            json!({"extensions":["abcdefghijklmnopq"]}),
+            json!({"extensions":vec!["jpg";21]}),
+            json!({"groups":null}),
+            json!({"unknown":true}),
+        ] {
+            let mut invalid = good.clone();
+            invalid["chips"] = chips;
+            write(
+                dir.path(),
+                &json!({"version":7,"saved_filters":[invalid,good.clone()]}).to_string(),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert_eq!(settings.saved_filters.len(), 1);
+            assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        }
+        for name in [String::new(), " ".into(), "x".repeat(61)] {
+            let mut invalid = good.clone();
+            invalid["name"] = json!(name);
+            write(
+                dir.path(),
+                &json!({"version":7,"saved_filters":[invalid]}).to_string(),
+            );
+            assert!(load(dir.path()).0.saved_filters.is_empty());
+        }
+        let filters: Vec<_> = (0..51)
+            .map(|id| {
+                let mut f = good.clone();
+                f["id"] = json!(id.to_string());
+                f
+            })
+            .collect();
+        write(
+            dir.path(),
+            &json!({"version":7,"saved_filters":filters}).to_string(),
+        );
+        let (settings, outcome) = load(dir.path());
+        assert_eq!(settings.saved_filters.len(), 50);
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        for invalid in [json!(null), json!({}), json!(false)] {
+            write(
+                dir.path(),
+                &json!({"version":7,"saved_filters":invalid}).to_string(),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert!(settings.saved_filters.is_empty());
+            assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        }
     }
 
     #[test]
@@ -1936,7 +2118,7 @@ mod release_notes_tests {
     }
 }
 
-pub const SIDEBAR_SECTIONS: &[&str] = &["places", "remote", "devices", "network"];
+pub const SIDEBAR_SECTIONS: &[&str] = &["places", "remote", "devices", "network", "filters"];
 pub fn valid_sidebar_key(key: &str) -> bool {
     key.len() <= 4112
         && !key.chars().any(char::is_control)

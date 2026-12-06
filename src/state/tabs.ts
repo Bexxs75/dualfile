@@ -101,7 +101,7 @@ export function navigate(w: WindowState, path: string): WindowState {
   return replaceActive(w, (tab) =>
     target === tab.path || !withinLock(tab, target)
       ? tab
-      : { ...tab, path: target, filter: "", selection: createSelection(), back: [...tab.back, tab.path], forward: [] },
+      : { ...tab, path: target, filter: "", chips: undefined, selection: createSelection(), back: [...tab.back, tab.path], forward: [] },
   );
 }
 
@@ -117,7 +117,7 @@ export function back(w: WindowState): WindowState {
     return {
       ...tab,
       path: previous,
-      filter: "",
+      filter: "", chips: undefined,
       selection: createSelection(),
       back: tab.back.slice(0, -1),
       forward: [...tab.forward, tab.path],
@@ -132,7 +132,7 @@ export function forward(w: WindowState): WindowState {
     return {
       ...tab,
       path: next,
-      filter: "",
+      filter: "", chips: undefined,
       selection: createSelection(),
       back: [...tab.back, tab.path],
       forward: tab.forward.slice(0, -1),
@@ -147,6 +147,8 @@ export function resolveHistory(w: WindowState, direction: "back" | "forward", pa
 }
 
 export const setSort = (w: WindowState, sort: string): WindowState => replaceActive(w, (tab) => ({ ...tab, sort }));
+export const setChips = (w: WindowState, chips: import("../ipc/types").FilterChips): WindowState => replaceActive(w, tab => ({ ...tab, chips }));
+export const clearFilter = (w: WindowState): WindowState => replaceActive(w, tab => ({ ...tab, filter: "", chips: undefined }));
 export const setFilter = (w: WindowState, filter: string): WindowState => replaceActive(w, (tab) => ({ ...tab, filter }));
 export const setSelection = (w: WindowState, selection: SelectionState): WindowState =>
   replaceActive(w, (tab) => ({ ...tab, selection }));
