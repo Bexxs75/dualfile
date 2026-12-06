@@ -211,6 +211,9 @@ fn settings_path(text: &str) -> bool {
 
 /// Checks settings coming from the UI before they are written (the core only repairs on load).
 pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
+    if !dualfile_core::settings::valid_saved_filters(&s.saved_filters) {
+        return Err(bad_settings("saved_filters"));
+    }
     if !["hidden", "icons", "full"].contains(&s.sidebar_mode.as_str())
         || !(160..=400).contains(&s.sidebar_width)
         || s.sidebar_collapsed.len() > 8
@@ -613,8 +616,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saved_filters_validate_at_the_ipc_boundary() {
+        let mut s = settings();
+        let filter = dualfile_core::settings::SavedFilter {
+            id: "a".into(),
+            name: "Pictures".into(),
+            text: "".into(),
+            chips: Default::default(),
+        };
+        s.saved_filters = vec![filter.clone()];
+        assert!(validate_settings(&s).is_ok());
+        s.saved_filters.push(filter);
+        assert!(validate_settings(&s).is_err());
+        s.saved_filters.pop();
+        s.saved_filters[0].chips.size = Some("huge".into());
+        assert!(validate_settings(&s).is_err());
+    }
+
     fn settings() -> SettingsDto {
         SettingsDto {
+            saved_filters: vec![],
             sidebar_mode: "full".into(),
             sidebar_width: 210,
             sidebar_collapsed: vec![],

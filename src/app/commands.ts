@@ -11,7 +11,7 @@ export interface PaletteCommand {
   title: string;
   icon: IconName;
   shortcut: string;
-  group: "actions" | "bookmarks" | "connections" | "tabs";
+  group: "actions" | "bookmarks" | "connections" | "tabs" | "filters";
   enabled: (state: AppState) => boolean;
   execute: () => void;
 }
@@ -73,6 +73,10 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
     add(`theme:${theme}`, `settings.theme.${theme}`, "settings", "", () => controller.updateSettings(s => ({ ...s, theme })));
     result[result.length - 1]!.title = `${tr("palette.theme")}: ${tr(`settings.theme.${theme}`)}`;
   }
+  for (const filter of state.settings.savedFilters ?? []) result.push({
+    id: `filter:${filter.id}`, title: `${tr("palette.filter")}: ${filter.name}`, icon: "search", shortcut: "", group: "filters", enabled: () => true,
+    execute: () => controller.applySavedFilter(filter.id),
+  });
   for (const bookmark of state.settings.bookmarks) result.push({
     id: `bookmark:${bookmark.path}`, title: `${tr("palette.bookmark")}: ${bookmark.name}`, icon: "pin", shortcut: "", group: "bookmarks", enabled: () => true,
     execute: () => { void controller.openBookmark(bookmark.path); },

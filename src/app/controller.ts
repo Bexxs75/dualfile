@@ -1,3 +1,4 @@
+import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
 import { systemPlaceExists } from "../ipc/systemPlaces";
 import { currentVersion, releaseNotes } from "../release-notes";
@@ -190,6 +191,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   async function openPlace(key: string, target: "active" | "other" | "tab" = "active") {
     const state = get();
+    if (key.startsWith("filter:")) { applySavedFilter(key.slice(7)); return; }
     const place = buildPlaces(state.places, state.connections, state.settings, state.home, true).flatMap(s => s.entries).find(e => e.key === key);
     if (!place || place.disabled || isUnmountBusy()) return;
     if (place.discoveryKey) { await openConnectionEditor(undefined, place.discoveryKey); return; }
@@ -1238,6 +1240,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       update: (win) => tabs.setSort(win, formatSort(toggleSort(visibleSort(tabs.activeTab(win).sort, get().settings), key))),
     });
   }
+  const setChips = (w: WinIdx, chips: import("../ipc/types").FilterChips): void => dispatch({ type: "window", w, update: win => tabs.setChips(win, chips) });
+  const clearFilter = (w: WinIdx): void => dispatch({ type: "window", w, update: tabs.clearFilter });
+  function applySavedFilter(id: string): void {
+    const state = get(), filter = state.settings.savedFilters?.find(f => f.id === id);
+    if (filter) dispatch({ type: "window", w: state.active, update: win => tabs.setChips(tabs.setFilter(win, filter.text), structuredClone(filter.chips)) });
+  }
   const setFilter = (w: WinIdx, text: string): void => dispatch({ type: "window", w, update: (win) => tabs.setFilter(win, text) });
 
   // ---------------------------------------------------------------- Lesezeichen und Einstellungen
@@ -1417,7 +1425,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return void undo();
       case "escape": {
         if (state.pathEditing !== null) return dispatch({ type: "pathEdit", w: null });
-        if (activeTabOf(state, w).filter !== "") return setFilter(w, "");
+        if (activeTabOf(state, w).filter !== "" || hasChips(activeTabOf(state, w).chips)) return clearFilter(w);
         return select(w, sel.clear);
       }
       default:
@@ -1866,7 +1874,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     },
     openDialog: (dialog: NonNullable<AppState["dialog"]>): void => dispatch({ type: "dialog", dialog }),
     sortBy,
-    setFilter,
+    setFilter, setChips, clearFilter, applySavedFilter,
     newTab,
     closeTab,
     closeOtherTabs,

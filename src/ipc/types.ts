@@ -19,6 +19,8 @@ export type LogLevel = "error" | "warn" | "info";
 export interface Entry {
   name: string;
   kind: EntryKind;
+  /** Optional target metadata; absent when the backend only knows the link itself. */
+  targetKind?: EntryKind;
   size: number;
   /** Millisekunden seit 1970, null wenn unbekannt. */
   modified: number | null;
@@ -424,7 +426,16 @@ export interface Bookmark {
   order: number;
 }
 
+export interface FilterChips {
+  groups?: import("../state/fileGroup").FileGroup[];
+  size?: "small" | "medium" | "large";
+  modified?: "today" | "week" | "month" | "year";
+  extensions?: string[];
+}
+export interface SavedFilter { id: string; name: string; text: string; chips: FilterChips }
+
 export interface TabState {
+  chips?: FilterChips;
   path: string;
   sort: string;
   filter: string;
@@ -448,6 +459,7 @@ export type SettingsWindowSizeMode = "ask" | "always" | "never";
 export interface WindowSize { width: number; height: number }
 
 export interface Settings {
+  savedFilters?: SavedFilter[];
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
   sidebarCollapsed?: string[];

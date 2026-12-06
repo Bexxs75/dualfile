@@ -1,3 +1,5 @@
+import { FilterControls } from "./FilterChips";
+import { hasChips } from "../state/filter";
 import { useEffect, useState, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../app/context";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } from "../app/state";
@@ -117,6 +119,7 @@ function PathBar({ w }: { w: WinIdx }) {
   const tr = useT();
   const connections = useAppState(state => state.remoteConnections);
   const path = useAppState((state) => activeTabOf(state, w).path);
+  const chips = useAppState(state => activeTabOf(state, w).chips);
   const filter = useAppState((state) => activeTabOf(state, w).filter);
   const backPaths = useAppState((state) => activeTabOf(state, w).back);
   const editing = useAppState((state) => state.pathEditing === w);
@@ -167,7 +170,7 @@ function PathBar({ w }: { w: WinIdx }) {
   }, [w]);
 
   return (
-    <div className="crumbs">
+    <><div className="crumbs">
       <button type="button" className="header-icon" aria-label={tr("action.back")} title={`${tr("action.back")} (Alt+←)`} disabled={!backPaths.length} onClick={() => void controller.goBack(w)}><Icon name="back" /></button>
       <button type="button" className="header-icon" aria-label={tr("action.forward")} title={`${tr("action.forward")} (Alt+→)`} disabled={!forwardPaths.length} onClick={() => void controller.goForward(w)}><Icon name="forward" /></button>
       <button type="button" className="header-icon" aria-label={tr("action.up")} title={tr("tip.up")} disabled={path === "/"} onClick={() => void controller.goUp(w)}><Icon name="up" /></button>
@@ -212,7 +215,8 @@ function PathBar({ w }: { w: WinIdx }) {
       )}
       <button type="button" className="header-icon pin" aria-pressed={pinned} aria-label={tr(pinned ? "bookmarks.unpin" : "bookmarks.pin")} title={`${tr(pinned ? "bookmarks.unpin" : "tip.pin")} (Ctrl+D)`} onClick={() => controller.togglePin(w)}><Icon name="pin" /></button>
       <ViewMenu w={w} />
-      <div className="panel-filter">
+    </div>
+    <FilterControls w={w}><div className="panel-filter">
       <input
         ref={listRef}
         className="filter"
@@ -226,7 +230,7 @@ function PathBar({ w }: { w: WinIdx }) {
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            controller.setFilter(w, "");
+            controller.clearFilter(w);
             document.querySelector<HTMLElement>(`[data-pane="${w}"] [role="grid"]`)?.focus();
           } else if (event.key === "Enter" || event.key === "ArrowDown") {
             event.preventDefault();
@@ -235,10 +239,9 @@ function PathBar({ w }: { w: WinIdx }) {
           }
         }}
       />
-      {filter && <button type="button" aria-label={tr("header.clearFilter")} onClick={() => { controller.setFilter(w, ""); listRef.current?.focus(); }}><Icon name="close" size={12} /></button>}
+      {(filter || hasChips(chips)) && <button type="button" aria-label={tr("header.clearFilter")} onClick={() => { controller.clearFilter(w); listRef.current?.focus(); }}><Icon name="close" size={12} /></button>}
       <kbd>/</kbd>
-      </div>
-    </div>
+      </div></FilterControls></>
   );
 }
 

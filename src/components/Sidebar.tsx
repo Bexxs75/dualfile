@@ -1,3 +1,5 @@
+import { FilterNameDialog } from "./FilterChips";
+import type { SavedFilter } from "../ipc/types";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useAppState, useController, useT } from "../app/context";
 import { activeTabOf } from "../app/state";
@@ -85,6 +87,8 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
   const [menu, setMenu] = useState<{ key?: string; x: number; y: number } | null>(null);
   const [tooltip, setTooltip] = useState<Place | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
+  const [renamingFilter, setRenamingFilter] = useState<SavedFilter | null>(null);
+  const [removedFilter, setRemovedFilter] = useState<SavedFilter | null>(null);
   const [removedBookmark, setRemovedBookmark] = useState<import("../ipc/types").Bookmark | null>(null);
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tree = useRef<HTMLDivElement>(null);
@@ -235,7 +239,7 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
       {menuEntry && <>
         {!menuEntry.disabled && <>
           <button role="menuitem" onClick={() => { void controller.openPlace(menuEntry.key); setMenu(null); }}>{tr("context.open")}</button>
-          {!menuEntry.key.startsWith("trash:") && !menuEntry.discoveryKey && <>
+          {!menuEntry.key.startsWith("filter:") && !menuEntry.key.startsWith("trash:") && !menuEntry.discoveryKey && <>
             <button role="menuitem" onClick={() => { void controller.openPlace(menuEntry.key, "other"); setMenu(null); }}>{tr("sidebar.openOther")}</button>
             <button role="menuitem" onClick={() => { void controller.openPlace(menuEntry.key, "tab"); setMenu(null); }}>{tr("sidebar.openTab")}</button>
           </>}
@@ -243,6 +247,10 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
         {menuEntry.key.startsWith("bookmark:") && <>
           <button role="menuitem" onClick={() => { controller.openDialog({ kind: "bookmark", path: menuEntry.path! }); setMenu(null); }}>{tr("sidebar.edit")}</button>
           <button role="menuitem" onClick={() => { const b = orderedBookmarks.find(b => b.path === menuEntry.path); if (b) setRemovedBookmark(b); controller.unpinBookmark(menuEntry.path!); setMenu(null); }}>{tr("sidebar.removeBookmark")}</button>
+        </>}
+        {menuEntry.key.startsWith("filter:") && <>
+          <button role="menuitem" onClick={() => { setRenamingFilter(state.settings.savedFilters?.find(f => `filter:${f.id}` === menuEntry.key) ?? null); setMenu(null); }}>{tr("filters.rename")}</button>
+          <button role="menuitem" onClick={() => { const filter = state.settings.savedFilters?.find(f => `filter:${f.id}` === menuEntry.key); if (filter) { setRemovedFilter(filter); controller.updateSettings(s => ({ ...s, savedFilters: s.savedFilters?.filter(f => f.id !== filter.id) })); } setMenu(null); }}>{tr("filters.delete")}</button>
         </>}
         {menuEntry.profileId && <>
           {(menuEntry.state === "disconnected" || state.connections.find(e => e.profile.id === menuEntry.profileId)?.profile.protocol !== "system") && <button role="menuitem" onClick={() => { if (menuEntry.state === "disconnected") void controller.openPlace(menuEntry.key); else void controller.disconnectConnection(menuEntry.profileId!); setMenu(null); }}>{tr(menuEntry.state === "disconnected" ? "sidebar.connect" : "sidebar.disconnect")}</button>}
@@ -258,11 +266,13 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
           <button role="menuitem" onClick={() => { controller.openDialog({ kind: "placeConfirm", action: "emptyTrash" }); setMenu(null); }}>{tr("sidebar.emptyTrash")}</button>
         </>}
         {menuEntry.path && <button role="menuitem" onClick={() => { void controller.copyPath(undefined, menuEntry.path!); setMenu(null); }}>{tr("context.copyPath")}</button>}
-        <button role="menuitem" onClick={() => { controller.openDialog({ kind: "placeProperties", key: menuEntry.key }); setMenu(null); }}>{tr("sidebar.placeSettings")}</button>
+        {!menuEntry.key.startsWith("filter:") && <button role="menuitem" onClick={() => { controller.openDialog({ kind: "placeProperties", key: menuEntry.key }); setMenu(null); }}>{tr("sidebar.placeSettings")}</button>}
       </>}
-      {menuEntry && !menuEntry.key.startsWith("bookmark:") && <button role="menuitem" onClick={() => { controller.hidePlace(menuEntry.key, !menuEntry.hidden); setMenu(null); focus(menuEntry.key); }}>{tr(menuEntry.hidden ? "sidebar.showAgain" : "sidebar.hideEntry")}</button>}
+      {menuEntry && !menuEntry.key.startsWith("filter:") && !menuEntry.key.startsWith("bookmark:") && <button role="menuitem" onClick={() => { controller.hidePlace(menuEntry.key, !menuEntry.hidden); setMenu(null); focus(menuEntry.key); }}>{tr(menuEntry.hidden ? "sidebar.showAgain" : "sidebar.hideEntry")}</button>}
       <button role="menuitemcheckbox" aria-checked={showHidden} onClick={() => { setShowHidden(!showHidden); setMenu(null); focus(focusKey); }}>{tr("sidebar.showHidden")}</button>
     </div>}
+    {renamingFilter && <FilterNameDialog filter={renamingFilter} onClose={() => setRenamingFilter(null)} onSave={name => { controller.updateSettings(s => ({ ...s, savedFilters: s.savedFilters?.map(f => f.id === renamingFilter.id ? { ...f, name } : f) })); setRenamingFilter(null); }} />}
+    {removedFilter && <div role="status" className="sidebar-undo">{tr("filters.removed")} <button disabled={(state.settings.savedFilters?.length ?? 0) >= 50} onClick={() => { const filter = removedFilter; controller.updateSettings(s => ({ ...s, savedFilters: [...(s.savedFilters ?? []).filter(f => f.id !== filter.id), filter] })); setRemovedFilter(null); }}>{tr("sidebar.undo")}</button></div>}
     {removedBookmark && <div role="status" className="sidebar-undo">{tr("sidebar.bookmarkRemoved")} <button onClick={() => { const b = removedBookmark; controller.updateSettings(s => ({ ...s, bookmarks: [...s.bookmarks.filter(v => v.path !== b.path), b] })); setRemovedBookmark(null); }}>{tr("sidebar.undo")}</button></div>}
     <span className="sr-only" role="status" aria-live="polite">{state.placesAnnouncement}</span>
   </nav>;
