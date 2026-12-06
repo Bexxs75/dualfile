@@ -5,16 +5,21 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-06
+
+### Added
+
+- Video thumbnails: Settings now show whether ffmpeg was found and how to install it if it is missing (#107).
+
 ### Changed
 
-- Release notes: thumbnails on remote locations and network mounts are not loaded automatically by default. The setting "On remote locations" is set to "Ask for each connection", and loading is limited to files up to 5 MB and at most 200 per batch. It can be changed to "Never" or "Always" (#112).
-- Show a detected ffmpeg status and installation guidance beside video preview information in Settings (#107).
-- Expand RAW preview regression coverage (tests only) using synthetic containers; no real camera files were tested (#105).
+- Thumbnails on remote locations and network mounts are not loaded automatically by default. The setting "On remote locations" is set to "Ask for each connection", and loading is limited to files up to 5 MB and at most 200 per batch. It can be changed to "Never" or "Always" (#112).
+- Settings repairs now explain the cause: the message and the log name the original window and tab counts, and the original file is kept as `settings.json.bak-YYYYMMDD` (one backup per UTC day, never overwritten) (#110).
+- RAW preview regression coverage expanded (tests only) using synthetic containers; no real camera files were tested, and the parser is unchanged (#105).
 
 ### Fixed
 
-- Limit Ctrl/Cmd+A in the log viewer and file properties dialog to their text (#109).
-- Explain session repairs with the original window/tab counts in diagnostics and the log; preserve repaired settings in a non-overwriting daily backup (#110).
+- Ctrl/Cmd+A in the log dialog and the file properties dialog selects only their text instead of the whole window (#109).
 
 ## [0.5.0] - 2026-12-05
 
