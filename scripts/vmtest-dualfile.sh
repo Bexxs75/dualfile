@@ -30,9 +30,12 @@ if [ -n "$MUTTER_AUTH" ]; then
   # GNOME/Wayland (Ubuntu): Xwayland laeuft auf :0 mit mutter-Auth; ohne diese Umgebung (und mit
   # DISPLAY=:1/xauth_*) erscheint das Fenster nicht (0.4.5-VM-Test, Issue #58).
   export DISPLAY=:0 XAUTHORITY=$MUTTER_AUTH XDG_CURRENT_DESKTOP=ubuntu:GNOME
-else
+elif [ -S /run/user/1000/wayland-0 ]; then
   # KDE (Wayland, Auth-Datei xauth_*)
   export DISPLAY=:1 XAUTHORITY=$(ls /run/user/1000/xauth_* 2>/dev/null | head -1)
+else
+  # KDE mit X11-Sitzung (Anakin-VM): kein Wayland-Socket, Display :0 ohne Auth-Datei
+  export DISPLAY=:0
 fi
 SB=/home/tester/vmtest-sandbox; IMG=/home/tester/Dualfile.AppImage
 export XDG_DATA_HOME=$SB/data XDG_CONFIG_HOME=$SB/config XDG_CACHE_HOME=$SB/cache
