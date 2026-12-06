@@ -2,6 +2,7 @@ import type { DragEvent, MouseEvent } from "react";
 import { useController } from "../app/context";
 import type { WinIdx } from "../app/state";
 import type { Entry } from "../ipc/types";
+import { dragLeaveKind, handleDragHover } from "./dragInteraction";
 
 /**
  * Maus- und Ziehverhalten eines Eintrags, gleich für Zeile (Details) und Kachel (Miniaturen):
@@ -10,12 +11,8 @@ import type { Entry } from "../ipc/types";
 export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
   const controller = useController();
   const isDir = entry.kind === "dir";
-  const overFolder = (event: DragEvent) => {
-    if (!controller.dragOverFolder(w, index, event.shiftKey, event.clientX, event.clientY)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = event.shiftKey ? "move" : "copy";
-  };
+  // Nicht ablegbare Ordner (Ziel liegt im gezogenen Ordner) bleiben Ziel für Hinweis und Spring-Loading, nehmen aber nichts an.
+  const overFolder = (event: DragEvent) => handleDragHover(event, controller.dragOverFolder(w, index, event.shiftKey, event.clientX, event.clientY));
   return {
     // Gemeinsame Kennung für Detailzeile und Kachel: native Drops von außen finden damit den Ordner unter dem Zeiger.
     "data-entry-pane": w,
@@ -42,6 +39,10 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
           // WebKit (Tauri unter Linux) macht das Ziel nur, wenn auch dragenter abgebrochen wird.
           onDragEnter: overFolder,
           onDragOver: overFolder,
+          onDragLeave: (event: DragEvent) => {
+            const left = dragLeaveKind(event);
+            if (left !== "no") controller.dragLeaveFolder(w, index, left === "deferred");
+          },
           onDrop: (event: DragEvent) => {
             if (!controller.dropOnFolder(w, index, event.shiftKey)) return;
             event.preventDefault();

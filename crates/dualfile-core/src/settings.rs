@@ -128,6 +128,8 @@ pub struct Settings {
     #[serde(default)]
     pub accent_automatic: bool,
     pub show_parent_entry: bool,
+    pub spring_load: bool,
+    pub spring_load_delay_ms: u32,
     /// Tile size of the thumbnail view: "s", "m" or "l".
     pub thumb_size: String,
     /// Remember view mode and size per folder (UI-side storage).
@@ -222,6 +224,8 @@ impl Default for Settings {
             accent: "#4f8cff".into(),
             accent_automatic: true,
             show_parent_entry: true,
+            spring_load: true,
+            spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
             thumb_remember_view: true,
             thumb_max_file_mb: 256,
@@ -576,6 +580,10 @@ pub fn load_with_diagnostics(
     if !(80..=100).contains(&tint_strength) {
         fixes.push("pane_tint_strength".into());
     }
+    let spring_delay = field::<i64>(&mut obj, "spring_load_delay_ms", 1250, &mut fixes);
+    if !(500..=3000).contains(&spring_delay) {
+        fixes.push("spring_load_delay_ms".into());
+    }
     let legacy_owners = field(&mut obj, "show_owner_columns", false, &mut fixes);
     let mut s = Settings {
         version: SETTINGS_VERSION,
@@ -583,6 +591,8 @@ pub fn load_with_diagnostics(
         theme: field(&mut obj, "theme", d.theme.clone(), &mut fixes),
         accent: field(&mut obj, "accent", d.accent.clone(), &mut fixes),
         accent_automatic: field(&mut obj, "accent_automatic", false, &mut fixes),
+        spring_load: field(&mut obj, "spring_load", true, &mut fixes),
+        spring_load_delay_ms: spring_delay.clamp(500, 3000) as u32,
         show_parent_entry: field(&mut obj, "show_parent_entry", true, &mut fixes),
         thumb_size: field(&mut obj, "thumb_size", d.thumb_size.clone(), &mut fixes),
         thumb_remember_view: field(&mut obj, "thumb_remember_view", true, &mut fixes),
@@ -1154,6 +1164,57 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), r##"{"version":7,"accent":"#4f8cff"}"##);
         assert!(!load(dir.path()).0.accent_automatic);
+    }
+
+    #[test]
+    fn spring_loading_defaults_legacy_and_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = Settings::default();
+        assert!(fresh.spring_load);
+        assert_eq!(fresh.spring_load_delay_ms, 1250);
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.spring_load);
+        assert_eq!(legacy.spring_load_delay_ms, 1250);
+        write(dir.path(), r#"{"version":7}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert!(settings.spring_load);
+        assert_eq!(settings.spring_load_delay_ms, 1250);
+        settings.spring_load = false;
+        settings.spring_load_delay_ms = 2000;
+        save(dir.path(), &settings, false).unwrap();
+        let (loaded, _) = load(dir.path());
+        assert!(!loaded.spring_load);
+        assert_eq!(loaded.spring_load_delay_ms, 2000);
+    }
+
+    #[test]
+    fn spring_loading_repairs_invalid_values() {
+        for (value, expected) in [
+            ("-1", 500),
+            ("499", 500),
+            ("3001", 3000),
+            ("1.5", 1250),
+            ("null", 1250),
+            (r#""bad""#, 1250),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                dir.path(),
+                &format!(r#"{{"version":7,"spring_load_delay_ms":{value}}}"#),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert_eq!(settings.spring_load_delay_ms, expected);
+            let LoadOutcome::Repaired(fixes) = outcome else {
+                panic!("{value}");
+            };
+            assert!(fixes.contains(&"spring_load_delay_ms".to_owned()));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":7,"spring_load":"false"}"#);
+        let (settings, outcome) = load(dir.path());
+        assert!(settings.spring_load);
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
     }
 
     #[test]

@@ -1011,6 +1011,14 @@ const en: Record<keyof typeof de, string> = {
   "tip.settings": "Settings",
 
   // Additions B1 (UI)
+  "settings.springLoad": "Open folders while dragging",
+  "settings.springLoad.help": "When the pointer rests on a folder, path segment or place while dragging, the other pane goes there.",
+  "settings.springLoadDelayMs": "Delay before opening while dragging",
+  "ui.drag.unavailable": "Cannot drop here",
+  "ui.drag.readOnly": "Target is read-only",
+  "ui.drag.countOne": "{count} item",
+  "ui.drag.count": "{count} items",
+  "ui.drag.more": "+{count} more",
   "ui.drag.copy": "Copy to {target}",
   "ui.drag.move": "Move to {target}",
   "ui.drag.shiftHint": "Hold Shift to move",

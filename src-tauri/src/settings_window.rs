@@ -249,6 +249,10 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    spring_load: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spring_load_delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     thumb_size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumb_remember_view: Option<bool>,
@@ -324,6 +328,10 @@ pub struct SettingsPatch {
     language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spring_load: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spring_load_delay_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumb_size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,6 +411,12 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.language {
             settings.language = value.clone();
+        }
+        if let Some(value) = self.spring_load {
+            settings.spring_load = value;
+        }
+        if let Some(value) = self.spring_load_delay_ms {
+            settings.spring_load_delay_ms = value.clamp(500, 3000);
         }
         if let Some(value) = &self.show_parent_entry {
             settings.show_parent_entry = *value;
@@ -1158,6 +1172,8 @@ mod tests {
             "fontWeight",
             "language",
             "showParentEntry",
+            "springLoad",
+            "springLoadDelayMs",
             "thumbSize",
             "thumbRememberView",
             "thumbMaxFileMb",

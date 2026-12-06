@@ -1,3 +1,4 @@
+import { dragLeaveKind } from "./dragInteraction";
 import { FilterNameDialog } from "./FilterChips";
 import type { SavedFilter } from "../ipc/types";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -170,15 +171,26 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
       <button type="button" role="treeitem" aria-level={2} data-place-key={entry.key} tabIndex={entry.key === focusKey ? 0 : -1}
         aria-current={(state.active === 0 ? left : right) === entry.key ? "location" : undefined}
         aria-disabled={(entry.state === "unmounted" && !entry.canMount) || entry.disabled} aria-label={description(entry)} aria-describedby={tooltip?.key === entry.key ? tipId : undefined}
-        className={`sidebar-entry ${state.drag && !state.drag.external ? "drop-target" : ""} ${dropKey === entry.key ? "drop-over" : ""} ${entry.hidden ? "place-hidden" : ""} ${entry.state === "unmounted" || entry.disabled ? "unmounted" : ""}`}
+        className={`sidebar-entry ${state.drag?.spring === `place:${entry.key}` ? "spring-loading" : ""} ${state.drag && !state.drag.external ? "drop-target" : ""} ${dropKey === entry.key ? "drop-over" : ""} ${entry.hidden ? "place-hidden" : ""} ${entry.state === "unmounted" || entry.disabled ? "unmounted" : ""}`}
         onFocus={() => { controller.setSidebarFocus(entry.key); showTooltip(entry); }} onBlur={hideTooltip} onMouseEnter={() => showTooltip(entry)} onMouseLeave={hideTooltip}
         onClick={event => void controller.openPlace(entry.key, event.ctrlKey ? "other" : "active")}
         onAuxClick={event => { if (event.button === 1) { event.preventDefault(); void controller.openPlace(entry.key, "tab"); } }}
         draggable={bookmarkIndex >= 0}
         onDragStart={event => { if (bookmarkIndex >= 0) { controller.dragEnd(); setBookmarkDrag(bookmarkIndex); event.dataTransfer?.setData("application/x-dualfile-bookmark", String(bookmarkIndex)); } }}
         onDragEnd={() => { setBookmarkDrag(null); setDropKey(null); controller.dragEnd(); }}
-        onDragOver={event => { if (state.drag || (bookmarkDrag !== null && bookmarkIndex >= 0)) { event.preventDefault(); setDropKey(entry.key); } }}
-        onDragLeave={() => setDropKey(null)}
+        onDragEnter={event => { if (state.drag && !state.drag.external) { event.preventDefault(); controller.dragOverPlace(entry.key, event.shiftKey, event.clientX, event.clientY); } }}
+        onDragOver={event => {
+          // Wie bisher nimmt jeder Ort jeden internen Drag an (auch Papierkorb, getrennte/nicht eingehängte/deaktivierte Orte):
+          // nur so kommt das drop an und dropOnPlace zeigt seine Meldung bzw. Rückfrage.
+          if (state.drag || (bookmarkDrag !== null && bookmarkIndex >= 0)) { event.preventDefault(); setDropKey(entry.key); }
+          if (state.drag && !state.drag.external) controller.dragOverPlace(entry.key, event.shiftKey, event.clientX, event.clientY);
+        }}
+        onDragLeave={event => {
+          const left = dragLeaveKind(event);
+          if (left === "no") return;
+          setDropKey(null);
+          controller.dragLeave(`place:${entry.key}`, left === "deferred");
+        }}
         onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropKey(null); if (bookmarkDrag !== null && bookmarkIndex >= 0) { controller.moveBookmark(bookmarkDrag, bookmarkIndex); setBookmarkDrag(null); } else controller.dropOnPlace(entry.key, event.shiftKey); }}
         onContextMenu={event => { event.preventDefault(); context(entry.key, event.clientX, event.clientY); }}>
         <span className="place-icon" style={entry.color ? { color: entry.color } : undefined}><Icon name={entry.icon} />

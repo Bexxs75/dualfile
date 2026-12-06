@@ -67,6 +67,27 @@ export interface DragState {
   folder?: { w: WinIdx; name: string; path: string } | null;
   /** Files dragged in from outside Dualfile (native event); never an internal drag. */
   external?: boolean;
+  /** Namen der gezogenen Einträge (nur interne Drags), für das Overlay. */
+  names?: readonly string[];
+  /** Ziel unter dem Zeiger (Ordnerzeile/-kachel, Pfadabschnitt oder Seitenleisten-Ort); nur interne Drags. */
+  hover?: DragHover | null;
+  /** Schlüssel des Ziels, dessen Spring-Loading-Wartezeit gerade läuft (pulsiert). */
+  spring?: string | null;
+}
+
+/**
+ * Ziel eines internen Drags. `drop`: "yes" = Ablegen öffnet den Transfer; "explain" = das Ziel nimmt das Ablegen
+ * nur an, um die bisherige Meldung/Rückfrage zu zeigen (schreibgeschützt, nicht eingehängt, Papierkorb);
+ * "no" = es entsteht kein Drop. Spring-Loading ist davon unabhängig.
+ */
+export interface DragHover {
+  /** `folder:<w>:<pfad>`, `crumb:<w>:<pfad>` oder `place:<schlüssel>`. */
+  key: string;
+  /** Anzeigename des Ziels im Overlay. */
+  label: string;
+  drop: "yes" | "explain" | "no";
+  /** Text des Overlays, wenn nicht abgelegt werden kann (sonst „Hier nicht ablegbar“). */
+  note?: import("../i18n").TranslationKey;
 }
 
 export interface ContextMenuState {
@@ -152,6 +173,8 @@ export const defaultSettings: Settings = {
   accent: "#4f8cff",
   accentAutomatic: true,
   showParentEntry: true,
+  springLoad: true,
+  springLoadDelayMs: 1250,
   terminalHeight: 260,
   terminalShell: "login",
   terminalColors: "green",

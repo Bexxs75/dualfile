@@ -647,6 +647,10 @@ pub struct SettingsDto {
     pub accent_automatic: bool,
     #[serde(default = "default_show_parent_entry")]
     pub show_parent_entry: bool,
+    #[serde(default = "default_show_parent_entry")]
+    pub spring_load: bool,
+    #[serde(default = "default_spring_delay")]
+    pub spring_load_delay_ms: u32,
     #[serde(default = "default_thumb_size")]
     pub thumb_size: String,
     #[serde(default = "default_show_parent_entry")]
@@ -752,6 +756,10 @@ fn default_settings_window_size_mode() -> String {
     "ask".into()
 }
 
+fn default_spring_delay() -> u32 {
+    1250
+}
+
 fn default_show_parent_entry() -> bool {
     true
 }
@@ -801,6 +809,8 @@ impl From<&settings::Settings> for SettingsDto {
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            spring_load: s.spring_load,
+            spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
             thumb_remember_view: s.thumb_remember_view,
             thumb_max_file_mb: s.thumb_max_file_mb,
@@ -886,6 +896,8 @@ impl From<&SettingsDto> for settings::Settings {
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            spring_load: s.spring_load,
+            spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
             thumb_remember_view: s.thumb_remember_view,
             thumb_max_file_mb: s.thumb_max_file_mb,
@@ -1550,6 +1562,8 @@ mod tests {
             font_size: 15,
             font_weight: "bold".into(),
             show_parent_entry: false,
+            spring_load: false,
+            spring_load_delay_ms: 2000,
             terminal_height: 420,
             terminal_shell: "login".into(),
             terminal_colors: "amber".into(),
@@ -1588,6 +1602,17 @@ mod tests {
         );
         assert_eq!(value["fontSize"], 15);
         assert_eq!(value["showParentEntry"], false);
+        assert_eq!(value["springLoad"], false);
+        assert_eq!(value["springLoadDelayMs"], 2000);
+        let mut before_spring = value.clone();
+        before_spring.as_object_mut().unwrap().remove("springLoad");
+        before_spring
+            .as_object_mut()
+            .unwrap()
+            .remove("springLoadDelayMs");
+        let before_spring: SettingsDto = serde_json::from_value(before_spring).unwrap();
+        assert!(before_spring.spring_load);
+        assert_eq!(before_spring.spring_load_delay_ms, 1250);
         assert_eq!(value["thumbSize"], "m");
         assert_eq!(value["thumbRememberView"], true);
         assert_eq!(value["thumbMaxFileMb"], 256);
