@@ -1134,6 +1134,8 @@ const en: Record<keyof typeof de, string> = {
   "multirename.error.unopened": "A “]” has no opening bracket (“]]” gives a literal bracket).",
   "multirename.error.noDate": "The item has no modification time for the placeholder [{token}].",
   "multirename.error.noExifDate": "No EXIF capture date for the placeholder [{token}].",
+  "multirename.missingMetadata": "Missing metadata (empty placeholder).",
+  "multirename.ph.exifDate": "Capture date (YYYY-MM-DD, DateTimeOriginal)",
   "multirename.error.tagsLoading": "The EXIF/ID3 data is still loading …",
   "multirename.error.counterRange": "The counter is outside the allowed range.",
   "multirename.error.counterInvalid": "Counter: enter whole numbers (start 0 or more, digits 1 to 9).",
