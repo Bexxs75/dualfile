@@ -3,10 +3,12 @@ import { useT } from "../../app/context";
 import type { DualfileApi } from "../../ipc/api";
 import type { SshPrompt } from "../../ipc/types";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 
 const clean = (text: string) => [...text.replace(/[\p{Cc}\p{Cf}]/gu, "")].slice(0, 4096).join("");
 
 function PromptDialog({ prompt, answer }: { prompt: SshPrompt; answer: (text: string | null) => void }) {
+  const textRegion = useRef<HTMLDivElement>(null);
   const tr = useT();
   const input = useRef<HTMLInputElement>(null);
   const done = useRef(false);
@@ -20,15 +22,15 @@ function PromptDialog({ prompt, answer }: { prompt: SshPrompt; answer: (text: st
     if (input.current) input.current.value = "";
     answer(text);
   }
-  return <Modal title={tr(prompt.kind === "other" ? "ssh.prompt.unknown" : `ssh.prompt.${prompt.kind}`)} onClose={() => submit(null)} footer={<>
+  return <Modal onKeyDown={prompt.kind === "hostKey" ? event => selectText(event, textRegion.current) : undefined} title={tr(prompt.kind === "other" ? "ssh.prompt.unknown" : `ssh.prompt.${prompt.kind}`)} onClose={() => submit(null)} footer={<>
     <button onClick={() => submit(null)}>{tr("action.cancel")}</button>
     <button onClick={() => submit(prompt.kind === "hostKey" ? "yes" : input.current?.value ?? "")}>{tr("ssh.connect")}</button>
-  </>}>
+  </>}><div ref={textRegion} className="dlg-text">
     <p style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{clean(prompt.text)}</p>
     {prompt.kind !== "hostKey" && <form onSubmit={(event) => { event.preventDefault(); submit(input.current?.value ?? ""); }} autoComplete="off">
       <label>{tr("ssh.answer")}<input ref={input} data-autofocus type="password" autoComplete="off" maxLength={4096} /></label>
     </form>}
-  </Modal>;
+  </div></Modal>;
 }
 
 /** Answers exist only in the input and the one IPC call, never in app state or storage. */

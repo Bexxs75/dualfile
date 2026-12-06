@@ -6,6 +6,7 @@ import { useDialogFocus } from "./useDialogFocus";
 import { WhatsNewDialog } from "./WhatsNewDialog";
 import { currentVersion } from "../../release-notes";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 import type { AutostartMode } from "../../ipc/system";
 import { Highlight } from "../../settings/Highlight";
 import config from "../../../src-tauri/tauri.conf.json";
@@ -149,38 +150,42 @@ export function UpdateSettings({ query = "" }: { query?: string }) {
 }
 
 function StartMenuPrompt() {
+  const textRegion = useRef<HTMLDivElement>(null);
   const { system } = useSystem();
   const tr = useT();
   const [never, setNever] = useState(false);
   const { busy, error, run } = useAction();
   const answer = (install: boolean) => { if (!busy) void run(() => system.answerPrompt(install, never)); };
-  return <Modal title={tr("system.promptTitle")} closeDisabled={busy} onClose={() => answer(false)} footer={<>
+  return <Modal onKeyDown={event => selectText(event, textRegion.current)} title={tr("system.promptTitle")} closeDisabled={busy} onClose={() => answer(false)} footer={<>
     <button className="tb" disabled={busy} data-autofocus onClick={() => answer(false)}>{tr("system.noThanks")}</button>
     <button className="tb primary" disabled={busy} onClick={() => answer(true)}>{tr("system.add")}</button>
-  </>}>
+  </>}><div ref={textRegion} className="dlg-text">
     <p className="muted">{tr("system.promptHelp")}</p>
     <label className="system-row"><input type="checkbox" checked={never} disabled={busy} onChange={e => setNever(e.target.checked)} />{tr("system.never")}</label>
     {error && <p role="alert" className="field-error">{error}</p>}
-  </Modal>;
+  </div></Modal>;
 }
 
 /** Asked once; closing it any way counts as "not now" (off) and it does not return. */
 function AutostartPrompt() {
+  const textRegion = useRef<HTMLDivElement>(null);
   const { system } = useSystem();
   const tr = useT();
   const { busy, error, run } = useAction();
   const answer = (mode: AutostartMode) => { if (!busy) void run(() => system.answerAutostart(mode)); };
-  return <Modal title={tr("system.autostartPromptTitle")} closeDisabled={busy} onClose={() => answer("off")} footer={<>
+  return <Modal onKeyDown={event => selectText(event, textRegion.current)} title={tr("system.autostartPromptTitle")} closeDisabled={busy} onClose={() => answer("off")} footer={<>
     <button className="tb" disabled={busy} data-autofocus onClick={() => answer("off")}>{tr("system.autostartLater")}</button>
     <button className="tb" disabled={busy} onClick={() => answer("minimized")}>{tr("system.autostart.minimized")}</button>
     <button className="tb" disabled={busy} onClick={() => answer("shown")}>{tr("system.autostart.shown")}</button>
-  </>}>
+  </>}><div ref={textRegion} className="dlg-text">
     <p className="muted">{tr("system.autostartPromptHelp")}</p>
     {error && <p role="alert" className="field-error">{tr("system.autostartFailed", { message: error })}</p>}
-  </Modal>;
+  </div></Modal>;
 }
 
 export function SystemUpdates() {
+  const progressText = useRef<HTMLDivElement>(null);
+  const textRegion = useRef<HTMLDivElement>(null);
   const [relocating, setRelocating] = useState(true);
   const { system, state } = useSystem();
   const tr = useT();
@@ -217,16 +222,16 @@ export function SystemUpdates() {
       <button className="tb" onClick={() => system.dismiss()}>{tr("updates.later")}</button>
       {busyJobs && <p id="update-jobs" className="field-error">{tr("updates.jobs")}</p>}
     </div>}
-    {notes && update && <Modal title={`${tr("updates.notes")} · ${update.version}`} onClose={() => setNotes(false)} footer={<button className="tb primary" data-autofocus onClick={() => setNotes(false)}>{tr("action.close")}</button>}>
+    {notes && update && <Modal onKeyDown={event => selectText(event, textRegion.current)} title={`${tr("updates.notes")} · ${update.version}`} onClose={() => setNotes(false)} footer={<button className="tb primary" data-autofocus onClick={() => setNotes(false)}>{tr("action.close")}</button>}><div ref={textRegion} className="dlg-text">
       <div className="update-notes">{update.notes || tr("updates.noNotes")}</div>
-    </Modal>}
-    {state.installing && update && <Modal title={tr("updates.progressTitle", { version: update.version })} onClose={cancel} closeDisabled={state.installed || progress?.phase !== "download"} footer={<>
+    </div></Modal>}
+    {state.installing && update && <Modal onKeyDown={event => selectText(event, progressText.current)} title={tr("updates.progressTitle", { version: update.version })} onClose={cancel} closeDisabled={state.installed || progress?.phase !== "download"} footer={<>
       {state.installed ? (relaunchFailed ? <button className="tb primary" onClick={relaunch}>{tr("updates.restart")}</button> : null) : <button className="tb" disabled={cancellation.busy || progress?.phase !== "download"} onClick={cancel}>{tr("action.cancel")}</button>}
-    </>}>
+    </>}><div ref={progressText} className="dlg-text">
       <p className="muted">{tr("updates.progressHelp")}</p>
       <progress ref={progressRef} className="update-progress" aria-label={tr("updates.downloading")} max={100} value={percent} />
       <p role="status" className="muted">{state.installed ? tr(relaunchFailed ? "updates.restartFailed" : "updates.installed") : progress?.phase === "install" ? tr("updates.installing") : <>{percent !== undefined ? `${percent} % · ` : ""}{tr(progress?.total ? "updates.bytes" : "updates.bytesUnknown", { downloaded: ((progress?.downloaded ?? 0) / 1e6).toFixed(1), total: ((progress?.total ?? 0) / 1e6).toFixed(1) })}</>}</p>
-    </Modal>}
+    </div></Modal>}
     <AppImageRelocation hidden={otherDialog || notes || state.installing || busyJobs} onActiveChange={setRelocating} />
     {state.prompt && !relocating && !otherDialog && !notes && !state.installing && <StartMenuPrompt />}
     {state.autostartPrompt && !relocating && !state.prompt && !otherDialog && !notes && !state.installing && <AutostartPrompt />}

@@ -1,15 +1,17 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useAppState, useController, useLanguage, useT } from "../../app/context";
 import type { ConflictInfo } from "../../ipc/types";
 import { formatBytes, formatDate } from "../../i18n";
 import { conflictDisplayPath } from "../../state/paths";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 
 /**
  * Konflikt beim Ziel. Der Standardknopf ist „Überspringen“ – Überschreiben gibt es nur durch
  * ausdrücklichen Klick; Esc bricht den Auftrag ab (es wird nichts überschrieben).
  */
 export function ConflictDialog({ conflict }: { conflict: ConflictInfo }) {
+  const textRegion = useRef<HTMLDivElement>(null);
   const controller = useController();
   const tr = useT();
   const language = useLanguage();
@@ -22,7 +24,7 @@ export function ConflictDialog({ conflict }: { conflict: ConflictInfo }) {
     date: formatDate(entry.modified, language),
   });
   return (
-    <Modal
+    <Modal onKeyDown={event => selectText(event, textRegion.current)}
       key={`${conflict.jobId}-${conflict.destinationPath}`}
       role="alertdialog"
       title={tr("dialog.conflict.title")}
@@ -43,7 +45,7 @@ export function ConflictDialog({ conflict }: { conflict: ConflictInfo }) {
           </button>
         </>
       }
-    >
+    ><div ref={textRegion} className="dlg-text">
       <p>{tr("dialog.conflict.body", { name: conflictDisplayPath(conflict.destinationPath, destination) })}</p>
       <p className="muted">{tr("dialog.conflict.source", describe(conflict.source))}</p>
       <p className="muted">{tr("dialog.conflict.destination", describe(conflict.destination))}</p>
@@ -51,6 +53,6 @@ export function ConflictDialog({ conflict }: { conflict: ConflictInfo }) {
         <input type="checkbox" checked={all} onChange={(event) => setAll(event.target.checked)} />
         {tr("dialog.conflict.applyToAll")}
       </label>
-    </Modal>
+    </div></Modal>
   );
 }

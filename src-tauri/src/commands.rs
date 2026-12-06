@@ -949,7 +949,9 @@ pub async fn thumbnail_cancel_batch(
 #[tauri::command]
 pub async fn thumbnail_video_available(window: tauri::Window) -> Result<bool, UiError> {
     thumb_cache_window(window.label())?;
-    Ok(dualfile_core::thumbs::video::available())
+    tauri::async_runtime::spawn_blocking(dualfile_core::thumbs::video::available)
+        .await
+        .map_err(|_| UiError::internal())
 }
 
 /// Also available to the settings window, which shows the size of the cache.

@@ -31,6 +31,7 @@ import { SettingsPreview } from "../../settings/SettingsPreview";
 import { Highlight } from "../../settings/Highlight";
 import { Icon } from "../Icon";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 
 function Segmented<V extends string>({
   labelledBy,
@@ -290,7 +291,7 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
       {section === "tastatur" && <KeybindingsSettings commands={commands} query={query} />}
     </section>;
   };
-  return <div className="settings-shell" onKeyDown={e => { if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); e.stopPropagation(); searchRef.current?.focus(); } }}>
+  return <div className="settings-shell" onKeyDown={e => { if (tab === "info" && !filtering) selectText(e, contentRef.current); if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); e.stopPropagation(); searchRef.current?.focus(); } }}>
     <div className="settings-layout"><aside className="settings-side">
       <input ref={searchRef} className="settings-search" type="search" aria-label={tr("settings.search")} placeholder={tr("settings.search")} value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); } }} />
       <div className="settings-filters"><button className="tb" aria-pressed={!modified} onClick={() => setModified(false)}>{tr("settings.all")}</button><button className="tb" aria-pressed={modified} onClick={() => setModified(true)}>{tr("settings.modified", { n: count })}</button></div>

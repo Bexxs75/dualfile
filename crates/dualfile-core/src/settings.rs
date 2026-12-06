@@ -2277,23 +2277,48 @@ mod repair_tests {
     }
 
     #[test]
-    fn backup_failure_is_logged_and_does_not_prevent_repair() {
+    fn backup_fails_when_target_is_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let data = br#"{"version":7,"session":{"windows":[]}}"#;
+        fs::create_dir(dir.path().join("settings.json.bak-20240229")).unwrap();
+        let mut logged = Vec::new();
+        let result =
+            backup_repaired_on_day(&path, data, "20240229", &mut |m| logged.push(m.to_owned()));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn load_repairs_an_empty_session_despite_backup_failure() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         fs::write(&path, br#"{"version":7,"session":{"windows":[]}}"#).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // Cover a UTC midnight between preparing the targets and loading settings.
+        for seconds in [now, now + 86_400] {
+            fs::create_dir(
+                dir.path()
+                    .join(format!("settings.json.bak-{}", backup_date(seconds))),
+            )
+            .unwrap();
+        }
         let mut logged = Vec::new();
-        let (settings, outcome) = load_with_diagnostics(dir.path(), |m| {
-            if m.starts_with("Settings repaired:") {
-                // Remove the destination after reading, independent of the current date.
-                fs::remove_file(&path).unwrap();
-                fs::remove_dir(dir.path()).unwrap();
-            }
-            logged.push(m.to_owned());
-        });
+        let (settings, outcome) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        assert!(path.is_file());
+        assert!(
+            logged
+                .iter()
+                .any(|m| m.starts_with("Settings repair backup failed:")),
+            "{logged:?}"
+        );
         assert!(matches!(outcome, LoadOutcome::Repaired(_)));
         assert!(!settings.session.windows.is_empty());
-        assert!(logged
-            .iter()
-            .any(|m| m.starts_with("Settings repair backup failed:")));
+        assert_eq!(settings.session.active_window, 0);
+        for window in settings.session.windows {
+            assert!(window.active_tab < window.tabs.len());
+        }
     }
 }

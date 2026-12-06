@@ -4,6 +4,7 @@ import { CoreError, type DualfileApi } from "../../ipc/api";
 import type { ConnectionProfile, ConnectOutcome, SystemPlace } from "../../ipc/types";
 import { errorKey } from "../../i18n";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 import { newSshProfile } from "./ConnectionProfileForm";
 import "./ssh.css";
 import { SystemPlacesDialog } from "./SystemPlacesDialog";
@@ -11,6 +12,7 @@ import { SystemPlacesDialog } from "./SystemPlacesDialog";
 const isAuthFailure = (e: unknown) => e instanceof CoreError && (e.kind === "auth" || e.kind === "smbAuth" || e.kind === "needsPassword");
 
 export function ConnectionsDialog({ api, onClose, entry }: { api: DualfileApi; onClose: () => void; entry?: { action: "import" | "system" | "connect" | "disconnect"; profile?: ConnectionProfile; onConnected?: (root: string) => Promise<boolean> } }) {
+  const textRegion = useRef<HTMLDivElement>(null);
   const tr = useT();
   const controller = useController();
   const active = useAppState((s) => s.active);
@@ -108,21 +110,21 @@ export function ConnectionsDialog({ api, onClose, entry }: { api: DualfileApi; o
     }
   }, [entry]);
   if (showSystem) return <SystemPlacesDialog api={api} places={places} profiles={entries.map(e => e.profile)} onClose={() => setShowSystem(false)} onImported={async () => { await refresh(); setShowSystem(false); }} />;
-  if (deleting) return <Modal title={tr("ssh.delete")} onClose={() => { if (!busy) { setDeleting(null); setError(""); } }} footer={<>
+  if (deleting) return <Modal onKeyDown={event => selectText(event, textRegion.current)} title={tr("ssh.delete")} onClose={() => { if (!busy) { setDeleting(null); setError(""); } }} footer={<>
     <button className="tb" disabled={busy} onClick={() => { setDeleting(null); setError(""); }}>{tr("action.cancel")}</button>
     <button className="tb warn" disabled={busy} onClick={() => {
       setBusy(true); setError("");
       void api.connectionDelete(deleting.id).then(async () => { await refresh(); setDeleting(null); })
         .catch(fail).finally(() => setBusy(false));
     }}>{tr("ssh.delete")}</button>
-  </>}><p>{tr("ssh.deleteConfirm", { name: deleting.name })}</p>{error && <p role="alert">{error}</p>}</Modal>;
+  </>}><div ref={textRegion} className="dlg-text"><p>{tr("ssh.deleteConfirm", { name: deleting.name })}</p>{error && <p role="alert">{error}</p>}</div></Modal>;
   if (password) return <Modal title={tr("ssh.prompt.password")} onClose={() => setPassword(null)}>
     <form autoComplete="off" onSubmit={(event) => { event.preventDefault(); const secret = input.current?.value ?? ""; if (input.current) input.current.value = ""; void connect(password, secret); }}>
       <label>{tr("ssh.prompt.password")}<input ref={input} data-autofocus type="password" autoComplete="off" /></label>
       <button className="tb" type="button" onClick={() => setPassword(null)}>{tr("action.cancel")}</button><button className="tb">{tr("ssh.connect")}</button>
     </form>
   </Modal>;
-  if (trust) return <Modal title={tr("ssh.prompt.hostKey")} onClose={() => setTrust(null)} footer={<>
+  if (trust) return <Modal onKeyDown={event => selectText(event, textRegion.current)} title={tr("ssh.prompt.hostKey")} onClose={() => setTrust(null)} footer={<>
     <button className="tb" onClick={() => setTrust(null)}>{tr("action.cancel")}</button>
     {trust.outcome.state === "needsTrust" && <button className="tb" disabled={busy} onClick={() => {
       if (trust.outcome.state !== "needsTrust") return;
@@ -132,11 +134,11 @@ export function ConnectionsDialog({ api, onClose, entry }: { api: DualfileApi; o
         // The trust step finishes the same connect; a stale stored password falls back to the password prompt (#52).
         .catch(async (e: unknown) => { const { profile, askOnAuthFailure } = trust; setTrust(null); if (askOnAuthFailure && isAuthFailure(e)) setPassword(profile); else await failAttempt(profile, e); }).finally(() => setBusy(false));
     }}>{tr("ssh.trustOnce")}</button>}
-  </>}>
+  </>}><div ref={textRegion} className="dlg-text">
     <p>{tr(trust.outcome.state === "pinMismatch" ? "error.pinMismatch" : "ssh.verifyKey")}</p>
     <code style={{ overflowWrap: "anywhere" }}>{trust.outcome.state === "needsTrust" ? trust.outcome.fingerprint : `${trust.outcome.old} → ${trust.outcome.new}`}</code>
     {error && <p role="alert">{error}</p>}
-  </Modal>;
+  </div></Modal>;
   if (hosts) return <Modal title={tr("ssh.import")} onClose={() => { if (!busy) setHosts(null); }} footer={<>
     <button className="tb" disabled={busy} onClick={() => setHosts(null)}>{tr("action.cancel")}</button>
     <button className="tb" disabled={busy || selected.length === 0} onClick={() => {
