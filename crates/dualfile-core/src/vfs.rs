@@ -450,6 +450,11 @@ pub struct Entry {
     pub hidden: bool,
     pub link_target: Option<String>,
     pub broken_link: bool,
+    /// Kind of the entry a symlink finally points to (`File` or `Dir`). `None` for entries that are
+    /// not links, for broken links and wherever resolving the target would cost an extra request
+    /// (remote backends, archives, plugins).
+    #[serde(default)]
+    pub target_kind: Option<EntryKind>,
     /// A per-entry inspection failure does not prevent other entries from being listed.
     pub error: Option<String>,
 }
@@ -682,7 +687,20 @@ impl LocalVfs {
         } else {
             None
         };
-        let broken_link = kind == EntryKind::Symlink && fs::metadata(path).is_err();
+        // One followed stat serves both: whether the link is broken and what it points to.
+        let target = if kind == EntryKind::Symlink {
+            fs::metadata(path).ok()
+        } else {
+            None
+        };
+        let broken_link = kind == EntryKind::Symlink && target.is_none();
+        let target_kind = target.map(|target| {
+            if target.is_dir() {
+                EntryKind::Dir
+            } else {
+                EntryKind::File
+            }
+        });
         let entry_error = if kind == EntryKind::Dir {
             fs::read_dir(path).err().map(|error| error.to_string())
         } else {
@@ -717,6 +735,7 @@ impl LocalVfs {
             mode,
             link_target,
             broken_link,
+            target_kind,
             error: entry_error,
         })
     }
@@ -1007,6 +1026,7 @@ impl Vfs for LocalVfs {
                             hidden: false,
                             link_target: None,
                             broken_link: false,
+                            target_kind: None,
                             error: Some(error.to_string()),
                         }),
                     }
@@ -1022,6 +1042,7 @@ impl Vfs for LocalVfs {
                     hidden: false,
                     link_target: None,
                     broken_link: false,
+                    target_kind: None,
                     error: Some(error.to_string()),
                 }),
             }
@@ -1229,6 +1250,44 @@ mod tests {
         assert!(VPath::local("/tmp/a\0b").is_err());
         assert!(VPath::local("/tmp/a").is_ok());
         assert!(VPath::local("/tmp").unwrap().join("../escape").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_reports_what_a_symlink_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        fs::write(dir.path().join("file.txt"), "hello").unwrap();
+        // The link names deliberately lie about the target: only the target kind tells them apart.
+        std::os::unix::fs::symlink("folder", dir.path().join("to-dir.jpg")).unwrap();
+        std::os::unix::fs::symlink("file.txt", dir.path().join("to-file")).unwrap();
+        std::os::unix::fs::symlink("to-dir.jpg", dir.path().join("chain")).unwrap();
+        std::os::unix::fs::symlink("missing", dir.path().join("broken")).unwrap();
+        let root = VPath::local(dir.path()).unwrap();
+        let entries = LocalVfs.list(&root).unwrap();
+        let of = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+        for (name, target) in [
+            ("to-dir.jpg", Some(EntryKind::Dir)),
+            ("to-file", Some(EntryKind::File)),
+            ("chain", Some(EntryKind::Dir)),
+            ("broken", None),
+        ] {
+            assert_eq!(of(name).kind, EntryKind::Symlink, "{name}");
+            assert_eq!(of(name).target_kind, target, "{name}");
+            assert_eq!(of(name).broken_link, target.is_none(), "{name}");
+            let stat = LocalVfs.stat(&root.join(name).unwrap()).unwrap();
+            assert_eq!(stat.target_kind, target, "{name}");
+        }
+        // Entries that are not links never carry a target kind.
+        assert_eq!(of("folder").target_kind, None);
+        assert_eq!(of("file.txt").target_kind, None);
+        // Files written before the field existed still load.
+        let old: Entry = serde_json::from_value(serde_json::json!({
+            "name": "x", "kind": "Symlink", "size": 0, "modified": null, "mode": null,
+            "hidden": false, "link_target": "y", "broken_link": false, "error": null
+        }))
+        .unwrap();
+        assert_eq!(old.target_kind, None);
     }
 
     #[test]

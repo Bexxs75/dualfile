@@ -84,6 +84,7 @@ fn remote_open_copies_into_a_private_0600_file_and_enforces_the_cap() {
                 hidden: false,
                 link_target: None,
                 broken_link: false,
+                target_kind: None,
                 error: None,
             })
         }

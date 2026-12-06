@@ -275,6 +275,10 @@ pub struct EntryDto {
     pub hidden: bool,
     pub link_target: Option<String>,
     pub broken_link: bool,
+    /// "file" or "dir": what a symlink points to. Left out when unknown (not a link, broken link,
+    /// remote/archive listing), matching the optional `targetKind` of the UI type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<&'static str>,
     pub error: Option<String>,
 }
 
@@ -316,6 +320,7 @@ pub fn entry_dto(entry: &Entry) -> EntryDto {
         hidden: entry.hidden,
         link_target: entry.link_target.clone(),
         broken_link: entry.broken_link,
+        target_kind: entry.target_kind.map(kind_name),
         error: entry.error.clone(),
     }
 }
@@ -1195,6 +1200,7 @@ mod tests {
             hidden: name.starts_with('.'),
             link_target: None,
             broken_link: false,
+            target_kind: None,
             error: None,
         }
     }
@@ -1241,6 +1247,14 @@ mod tests {
                 "uid": null, "gid": null, "ownerName": null, "groupName": null, "permissions": "rw-r--r--"
             })
         );
+        // A resolved link adds `targetKind`; without a target the key is absent (asserted above).
+        e.broken_link = false;
+        e.target_kind = Some(EntryKind::Dir);
+        let value = serde_json::to_value(entry_dto(&e)).unwrap();
+        assert_eq!(value["targetKind"], "dir");
+        e.target_kind = Some(EntryKind::File);
+        let value = serde_json::to_value(entry_dto(&e)).unwrap();
+        assert_eq!(value["targetKind"], "file");
     }
 
     #[test]
