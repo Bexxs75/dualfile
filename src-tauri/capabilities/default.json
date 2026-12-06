@@ -73,6 +73,7 @@
     "allow-watch",
     "allow-file-info",
     "allow-read-block",
+    "allow-media-tags",
     "allow-find-in-file",
     "allow-cancel-search",
     "allow-compare-dirs",
