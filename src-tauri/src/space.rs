@@ -218,6 +218,7 @@ pub struct DupeEntryDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupeGroupDto {
+    pub confirmed: bool,
     pub group_index: usize,
     pub size: u64,
     pub reclaimable_bytes: u64,
@@ -271,6 +272,8 @@ pub fn dupes_page(
             .skip(offset)
             .take(limit.clamp(1, 100))
             .map(|(i, g)| DupeGroupDto {
+                // Core results contain only full-hash matches.
+                confirmed: true,
                 group_index: i,
                 size: g.size,
                 reclaimable_bytes: g.reclaimable_bytes,
@@ -291,6 +294,7 @@ pub fn dupes_page(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeepSuggestionDto {
+    pub confirmed: bool,
     #[serde(flatten)]
     pub choice: KeepChoice,
     pub redundant_count: usize,
@@ -324,6 +328,7 @@ pub fn suggestions(
                     })
                     .count();
                 KeepSuggestionDto {
+                    confirmed: true,
                     choice: KeepChoice {
                         group_index: i,
                         keep_path: s.keep.path.to_string_lossy().into_owned(),

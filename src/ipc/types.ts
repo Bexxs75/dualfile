@@ -19,6 +19,8 @@ export type LogLevel = "error" | "warn" | "info";
 export interface Entry {
   name: string;
   kind: EntryKind;
+  /** Optional target metadata; absent when the backend only knows the link itself. */
+  targetKind?: EntryKind;
   size: number;
   /** Millisekunden seit 1970, null wenn unbekannt. */
   modified: number | null;
@@ -57,6 +59,8 @@ export interface FileInfo {
 export interface MediaTags {
   /** EXIF-Aufnahmezeitpunkt als "YYYY:MM:DD HH:MM:SS", leer wenn nicht vorhanden. */
   taken: string;
+  /** Strict EXIF DateTimeOriginal, without the legacy DateTime fallback. */
+  originalTaken?: string;
   camera: string;
   artist: string;
   title: string;
@@ -424,7 +428,16 @@ export interface Bookmark {
   order: number;
 }
 
+export interface FilterChips {
+  groups?: import("../state/fileGroup").FileGroup[];
+  size?: "small" | "medium" | "large";
+  modified?: "today" | "week" | "month" | "year";
+  extensions?: string[];
+}
+export interface SavedFilter { id: string; name: string; text: string; chips: FilterChips }
+
 export interface TabState {
+  chips?: FilterChips;
   path: string;
   sort: string;
   filter: string;
@@ -448,6 +461,7 @@ export type SettingsWindowSizeMode = "ask" | "always" | "never";
 export interface WindowSize { width: number; height: number }
 
 export interface Settings {
+  savedFilters?: SavedFilter[];
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
   sidebarCollapsed?: string[];
@@ -473,6 +487,8 @@ export interface Settings {
   accent: string;
   accentAutomatic?: boolean;
   showParentEntry?: boolean;
+  springLoad?: boolean;
+  springLoadDelayMs?: number;
   /** Höhe (px) des eingebetteten Terminals; fehlt der Wert, gilt 260. */
   terminalHeight?: number;
   /** Shell des eingebetteten Terminals: "auto" (fish mit Vorschlägen, sonst bash/sh), "bash" (immer schlichte bash/sh) oder "login" (eigene $SHELL mit Konfiguration). Fehlt der Wert, gilt "login". */
@@ -717,11 +733,11 @@ export interface UsagePage { ready: boolean; progress: ScanProgress; seconds: nu
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "inFolder";
 export interface KeepChoice { groupIndex: number; keepPath: string }
 export interface DupeEntry { path: string; modified: number | null; protected: boolean }
-export interface DupeGroup { groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
+export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
 export interface DupesPage { cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
 export interface DupesTrashResult { jobId: number; skipped: { path: string; reason: string }[] }
 
-export interface KeepSuggestion extends KeepChoice { redundantCount: number; redundantBytes: number }
+export interface KeepSuggestion extends KeepChoice { confirmed: boolean; redundantCount: number; redundantBytes: number }
 
 export type SimilarRule = "largestResolution" | "largestFile" | "oldest" | "newest" | "shortestPath";
 export interface SimilarEntry extends DupeEntry { size: number; width: number; height: number; hash: string; distanceToReference: number }
@@ -777,7 +793,7 @@ export interface SystemPlace {
 }
 
 export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */

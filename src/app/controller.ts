@@ -1,3 +1,4 @@
+import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
 import { systemPlaceExists } from "../ipc/systemPlaces";
 import { currentVersion, releaseNotes } from "../release-notes";
@@ -24,7 +25,7 @@ import {
   type OperationPlan,
   type PaneSnapshot,
 } from "../state/operations";
-import { currentRemotePath, parseRemotePath, archiveHostFolder, archiveRootOf, archiveBaseName, baseName, isArchiveName, isArchivePath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
+import { currentRemotePath, displayPath, parseRemotePath, archiveHostFolder, archiveRootOf, archiveBaseName, baseName, isArchiveName, isArchivePath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
 import { suggestPackBase } from "../state/pack";
 import * as sel from "../state/selection";
 import { formatSort, toggleSort, visibleSort, type SortKey } from "../state/sort";
@@ -44,6 +45,7 @@ import {
   visibleEntries,
   type Action,
   type AppState,
+  type DragState,
   type JobKind,
   type WinIdx,
 } from "./state";
@@ -96,6 +98,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   let unsubscribeEvents: (() => void) | null = null;
   let unsubscribeStore: (() => void) | null = null;
   let disposed = false;
+  /** Spring-Loading: genau ein Ziel/Timer; `fired` bleibt bis zum Verlassen stehen, wenn der Wechsel nichts änderte. */
+  let spring: { key: string; timer: unknown; fired: boolean } | null = null;
+  /** Entprelltes Verlassen (WebKit meldet dragleave oft ohne relatedTarget). */
+  let leave: { key: string; timer: unknown } | null = null;
 
   const unmounting = new Set<string>();
   let placesRequest: Promise<void> | null = null;
@@ -190,6 +196,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   async function openPlace(key: string, target: "active" | "other" | "tab" = "active") {
     const state = get();
+    if (key.startsWith("filter:")) { applySavedFilter(key.slice(7)); return; }
     const place = buildPlaces(state.places, state.connections, state.settings, state.home, true).flatMap(s => s.entries).find(e => e.key === key);
     if (!place || place.disabled || isUnmountBusy()) return;
     if (place.discoveryKey) { await openConnectionEditor(undefined, place.discoveryKey); return; }
@@ -211,8 +218,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       newTab(w);
       dispatch({ type: "window", w, update: win => ({ ...win, tabs: win.tabs.map((t, i) => i === win.activeTab ? { ...t, lockRoot: undefined } : t) }) });
     }
+    await enterPlace(w, key, place, destination);
+  }
+  /** Wechselt das Fenster zu einem erreichbaren Ort (Verbindungsfluss, Remote-Pfadabbildung); auch für Spring-Loading. */
+  async function enterPlace(w: WinIdx, key: string, place: import("../state/places").Place, destination: string | undefined): Promise<void> {
     if (place.profileId) {
-      const entry = state.connections.find(e => e.profile.id === place.profileId);
+      const entry = get().connections.find(e => e.profile.id === place.profileId);
       if (entry) await chooseConnection(w, entry.profile);
     } else if (place.systemKey) {
       const profile = await saveSystemPlace(key, place.systemKey);
@@ -253,23 +264,30 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout" } as const;
     toast(tr(keys[code as keyof typeof keys] ?? "sidebar.errorPermission"), "error");
   }
+  const remoteConnected = (id: string): boolean => get().connections.some(e => e.connected && (e.profile.id === id || e.connectionId === id));
+  /** Was das Ablegen auf einem Ort bewirkt: Meldung (abgelehnt), Papierkorb-Rückfrage oder Transfer in den Pfad. */
+  function placeDropTarget(key: string, place: import("../state/places").Place, from: WinIdx): { block: TranslationKey } | { trash: true } | { path: string } {
+    if (key.startsWith("trash:")) return inArchive(from) || parseRemotePath(activeTabOf(get(), from).path) ? { block: "error.readOnly" } : { trash: true };
+    if (place.state === "disconnected") return { block: "sidebar.dropConnect" };
+    if (place.state === "unmounted" || place.disabled || !place.path) return { block: "sidebar.dropMount" };
+    if (isArchivePath(place.path) || place.readOnly || readOnlyPlace(place.path)) return { block: "error.readOnly" };
+    const remote = parseRemotePath(place.path);
+    if (remote && !remoteConnected(remote.id)) return { block: "sidebar.dropConnect" };
+    return { path: place.path };
+  }
   function dropOnPlace(key: string, shift: boolean) {
     const drag = get().drag; dragEnd();
     if (!drag) return;
     const place = findPlace(key);
     if (!place) return;
-    if (key.startsWith("trash:")) {
-      if (inArchive(drag.from) || parseRemotePath(activeTabOf(get(), drag.from).path)) { toast(tr("error.readOnly"), "error"); return; }
+    const target = placeDropTarget(key, place, drag.from);
+    if ("block" in target) { toast(tr(target.block), "error"); return; }
+    if ("trash" in target) {
       const paths = targetPaths(drag.from);
       if (paths.length) dispatch({ type: "dialog", dialog: { kind: "trashConfirm", paths } });
       return;
     }
-    if (place.state === "disconnected") { toast(tr("sidebar.dropConnect"), "error"); return; }
-    if (place.state === "unmounted" || place.disabled || !place.path) { toast(tr("sidebar.dropMount"), "error"); return; }
-    if (isArchivePath(place.path) || place.readOnly || readOnlyPlace(place.path)) { toast(tr("error.readOnly"), "error"); return; }
-    const remote = parseRemotePath(place.path);
-    if (remote && !get().connections.some(e => e.connected && (e.profile.id === remote.id || e.connectionId === remote.id))) { toast(tr("sidebar.dropConnect"), "error"); return; }
-    openTransfer(shift ? "move" : "copy", drag.from, place.path);
+    openTransfer(shift ? "move" : "copy", drag.from, target.path);
   }
   /** Merkt einen Ordner als Lesezeichen (Ort); false, wenn das Limit erreicht ist oder er nicht gemerkt werden kann. */
   function pinBookmarkPath(path: string): boolean {
@@ -757,13 +775,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   // ---------------------------------------------------------------- Operationen
 
-  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path): void {
+  /** Meldung, mit der ein Transfer in dieses Ziel abgelehnt wird; null, wenn er geöffnet werden kann. */
+  function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
     // Archive sind schreibgeschützt: nicht hinein kopieren, nicht daraus verschieben (das würde die Quelle löschen).
-    if (isArchivePath(destination) || readOnlyPlace(destination) || (kind === "move" && inArchive(from))) {
-      toast(tr("error.readOnly"), "error");
-      return;
-    }
-    if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
+    if (isArchivePath(destination) || readOnlyPlace(destination) || (kind === "move" && inArchive(from))) return "error.readOnly";
+    return unmountedPlace(destination) ? "sidebar.dropMount" : null;
+  }
+  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path): void {
+    const block = transferBlock(kind, from, destination);
+    if (block) { toast(tr(block), "error"); return; }
     const plan = planOperation(kind, snapshot(from), { ...snapshot(otherWindow(from)), path: destination });
     if (!plan) return;
     // Beide Fenster zeigen denselben Ordner: Kopieren legt ohne Rückfrage eine Kopie mit freiem Namen an (#46).
@@ -1238,6 +1258,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       update: (win) => tabs.setSort(win, formatSort(toggleSort(visibleSort(tabs.activeTab(win).sort, get().settings), key))),
     });
   }
+  const setChips = (w: WinIdx, chips: import("../ipc/types").FilterChips): void => dispatch({ type: "window", w, update: win => tabs.setChips(win, chips) });
+  const clearFilter = (w: WinIdx): void => dispatch({ type: "window", w, update: tabs.clearFilter });
+  function applySavedFilter(id: string): void {
+    const state = get(), filter = state.settings.savedFilters?.find(f => f.id === id);
+    if (filter) dispatch({ type: "window", w: state.active, update: win => tabs.setChips(tabs.setFilter(win, filter.text), structuredClone(filter.chips)) });
+  }
   const setFilter = (w: WinIdx, text: string): void => dispatch({ type: "window", w, update: (win) => tabs.setFilter(win, text) });
 
   // ---------------------------------------------------------------- Lesezeichen und Einstellungen
@@ -1417,7 +1443,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return void undo();
       case "escape": {
         if (state.pathEditing !== null) return dispatch({ type: "pathEdit", w: null });
-        if (activeTabOf(state, w).filter !== "") return setFilter(w, "");
+        if (activeTabOf(state, w).filter !== "" || hasChips(activeTabOf(state, w).chips)) return clearFilter(w);
         return select(w, sel.clear);
       }
       default:
@@ -1465,27 +1491,140 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   // ---------------------------------------------------------------- Ziehen
 
+  type DragAccept = boolean | "hover";
+  interface HoverSpec {
+    key: string;
+    label: string;
+    drop: "yes" | "explain" | "no";
+    note?: TranslationKey;
+    folder: { w: WinIdx; name: string; path: string } | null;
+    /** Fenster, das beim Spring-Loading wechselt, und der Wechsel selbst; null = kein Spring-Loading für dieses Ziel. */
+    spring: { target: WinIdx; navigate: () => Promise<unknown> } | null;
+  }
+  const round6 = (value: number): number => Math.round(value / 6) * 6;
+  const dragMode = (shift: boolean): "copy" | "move" => (shift ? "move" : "copy");
+  /** Kurzer Overlay-Text zu einer Ablehnungsmeldung (die Meldung selbst erscheint beim Ablegen). */
+  const overlayNote = (block: TranslationKey): TranslationKey => (block === "error.readOnly" ? "ui.drag.readOnly" : block);
+
+  function clearLeave(): void {
+    if (leave) timers.clear(leave.timer);
+    leave = null;
+  }
+  function cancelSpring(): void {
+    if (spring && spring.timer !== null) timers.clear(spring.timer);
+    spring = null;
+    clearLeave();
+  }
+  /** Ist der Pfad ohne Weiteres betretbar? Entscheidet allein über Spring-Loading, nie über das Ablegen. */
+  function reachablePath(path: string): boolean {
+    if (isTrashPath(path) || unmountedPlace(path)) return false;
+    const remote = parseRemotePath(path);
+    return !remote || remoteConnected(remote.id);
+  }
+  const samePath = (a: string, b: string): boolean => normalizePath(a) === normalizePath(b);
+  /** Liegt das Ziel in einem der gezogenen Ordner (oder ist es einer davon)? Dann wäre das Ablegen sinnlos. */
+  function insideDragged(drag: DragState, path: string): boolean {
+    const source = activeTabOf(get(), drag.from).path;
+    const entries = entriesOf(drag.from);
+    const target = normalizePath(path);
+    return (drag.names ?? []).some(name => entries.some(e => e.name === name && e.kind === "dir") && inside(target, joinPath(source, name)));
+  }
+  function armSpring(key: string, plan: NonNullable<HoverSpec["spring"]>): void {
+    const configured = get().settings.springLoadDelayMs;
+    const delay = typeof configured === "number" && Number.isFinite(configured) ? Math.min(3000, Math.max(500, configured)) : 1250;
+    const armed = { key, fired: false, timer: null as unknown };
+    armed.timer = timers.set(() => {
+      armed.timer = null;
+      if (spring !== armed) return;
+      const drag = get().drag;
+      // Ein noch offenes Verlassen gilt als verlassen; ebenso ein inzwischen anderes Ziel oder der Aus-Schalter.
+      if (disposed || !drag || drag.external || drag.hover?.key !== key || leave?.key === key || get().settings.springLoad === false) {
+        cancelSpring();
+        if (drag && !drag.external && (drag.spring || drag.hover?.key === key)) dispatch({ type: "drag", drag: { ...drag, folder: null, hover: null, spring: null, over: null } });
+        return;
+      }
+      armed.fired = true;
+      const before = activeTabOf(get(), plan.target).path;
+      // Das alte Ziel gilt nicht mehr: Overlay und Ablegeziel werden erst vom nächsten dragover neu bestimmt.
+      dispatch({ type: "drag", drag: { ...drag, folder: null, hover: null, spring: null, over: null } });
+      void plan.navigate().catch(() => undefined).then(() => {
+        // Neu scharf stellen nur, wenn das Fenster wirklich gewechselt hat; sonst bis zum Verlassen nicht erneut versuchen.
+        if (spring === armed && activeTabOf(get(), plan.target).path !== before) spring = null;
+      });
+    }, delay);
+    spring = armed;
+  }
+  /** Setzt das Ziel unter dem Zeiger und verwaltet den einen Spring-Loading-Timer. */
+  function hoverTarget(spec: HoverSpec, shift: boolean, x: number, y: number): void {
+    const drag = get().drag;
+    if (!drag || drag.external) return;
+    clearLeave();
+    if (spring && spring.key !== spec.key) cancelSpring();
+    if (!spec.spring || get().settings.springLoad === false) cancelSpring();
+    else if (!spring) armSpring(spec.key, spec.spring);
+    const pulsing = spring && !spring.fired ? spec.key : null;
+    const mode = dragMode(shift);
+    const rx = round6(x), ry = round6(y);
+    const h = drag.hover;
+    if (h && h.key === spec.key && h.label === spec.label && h.drop === spec.drop && h.note === spec.note
+      && (drag.folder?.path ?? null) === (spec.folder?.path ?? null) && (drag.folder?.w ?? null) === (spec.folder?.w ?? null)
+      && drag.over === null && (drag.spring ?? null) === pulsing && drag.mode === mode && drag.x === rx && drag.y === ry) return;
+    dispatch({ type: "drag", drag: { ...drag, over: null, folder: spec.folder, hover: { key: spec.key, label: spec.label, drop: spec.drop, note: spec.note }, spring: pulsing, mode, x: rx, y: ry } });
+  }
+  function leaveNow(key: string): void {
+    const drag = get().drag;
+    if (!drag || drag.external || drag.hover?.key !== key) return;
+    cancelSpring();
+    dispatch({ type: "drag", drag: { ...drag, folder: null, hover: null, spring: null, over: null } });
+  }
+  /**
+   * Der Zeiger hat ein Ziel verlassen. `deferred`: das Ereignis war nicht eindeutig (kein relatedTarget);
+   * dann gilt es erst, wenn kurz darauf kein dragenter/dragover auf demselben Ziel folgt.
+   */
+  function dragLeave(key: string, deferred = false): void {
+    if (get().drag?.hover?.key !== key) return;
+    clearLeave();
+    if (!deferred) { leaveNow(key); return; }
+    const pending = { key, timer: null as unknown };
+    pending.timer = timers.set(() => {
+      if (leave !== pending) return;
+      leave = null;
+      leaveNow(key);
+    }, 80);
+    leave = pending;
+  }
+  /** Escape bricht einen internen Drag ab (und damit die Wartezeit). */
+  function dragKey(event: KeyboardEvent): void {
+    const drag = get().drag;
+    if (event.key === "Escape" && drag && !drag.external) dragEnd();
+  }
+
   function dragStart(w: WinIdx, index: number): void {
+    cancelSpring();
     const entry = entriesOf(w)[index];
     if (!entry || entry.name === "..") return;
     dispatch({ type: "active", w });
     if (!selectionOf(w).selected.has(entry.name)) select(w, (s, entries) => sel.click(s, entries, index));
-    dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0 } });
+    dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
   }
   function dragOver(w: WinIdx, shift: boolean, x: number, y: number): void {
     const drag = get().drag;
     if (!drag) return;
+    cancelSpring();
     const over = w === drag.from ? null : w;
-    const mode = shift ? "move" : "copy";
-    const rx = Math.round(x / 6) * 6;
-    const ry = Math.round(y / 6) * 6;
-    if (drag.over === over && !drag.folder && drag.mode === mode && drag.x === rx && drag.y === ry) return;
-    dispatch({ type: "drag", drag: { ...drag, over, folder: null, mode, x: rx, y: ry } });
+    const mode = dragMode(shift);
+    const rx = round6(x);
+    const ry = round6(y);
+    if (drag.over === over && !drag.folder && !drag.hover && !drag.spring && drag.mode === mode && drag.x === rx && drag.y === ry) return;
+    dispatch({ type: "drag", drag: { ...drag, over, folder: null, hover: null, spring: null, mode, x: rx, y: ry } });
   }
-  const dragEnd = (): void => dispatch({ type: "drag", drag: null });
+  const dragEnd = (): void => {
+    cancelSpring();
+    if (get().drag) dispatch({ type: "drag", drag: null });
+  };
   function drop(w: WinIdx, shift: boolean): void {
     const drag = get().drag;
-    dispatch({ type: "drag", drag: null });
+    dragEnd();
     if (!drag || w === drag.from) return;
     openTransfer(shift ? "move" : "copy", drag.from);
   }
@@ -1498,26 +1637,118 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (w === drag.from && selectionOf(w).selected.has(entry.name)) return null;
     return { w, name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) };
   }
-  /** Ziehen über einer Ordnerzeile; true, wenn dort abgelegt werden darf. */
-  function dragOverFolder(w: WinIdx, index: number, shift: boolean, x: number, y: number): boolean {
+  /**
+   * Ziehen über einer Ordnerzeile/-kachel: true = dort darf abgelegt werden (bzw. das Ablegen zeigt die bisherige
+   * Meldung), "hover" = nur Ziel für Hinweis/Spring-Loading, es entsteht kein Drop; false = die Zeile ist kein Ziel.
+   */
+  function dragOverFolder(w: WinIdx, index: number, shift: boolean, x: number, y: number): DragAccept {
     const drag = get().drag;
     const folder = folderTarget(w, index);
     if (!drag || !folder) return false;
-    const mode = shift ? "move" : "copy";
-    const rx = Math.round(x / 6) * 6;
-    const ry = Math.round(y / 6) * 6;
-    if (drag.folder?.w === folder.w && drag.folder.name === folder.name && drag.mode === mode && drag.x === rx && drag.y === ry) return true;
-    dispatch({ type: "drag", drag: { ...drag, over: null, folder, mode, x: rx, y: ry } });
-    return true;
+    const mode = dragMode(shift);
+    if (drag.external) {
+      const rx = round6(x), ry = round6(y);
+      if (drag.folder?.w === folder.w && drag.folder.name === folder.name && drag.mode === mode && drag.x === rx && drag.y === ry) return true;
+      dispatch({ type: "drag", drag: { ...drag, over: null, folder, mode, x: rx, y: ry } });
+      return true;
+    }
+    const blocked = insideDragged(drag, folder.path);
+    const block = blocked ? null : transferBlock(mode, drag.from, folder.path);
+    // Spring-Loading hängt nur an Gegenüber-Fenster und Erreichbarkeit, nicht an der Ablegbarkeit.
+    const canSpring = w !== drag.from && !entriesOf(w)[index]?.error && reachablePath(folder.path);
+    hoverTarget({
+      key: `folder:${w}:${folder.path}`, label: folder.path,
+      drop: blocked ? "no" : block ? "explain" : "yes", note: block ? overlayNote(block) : undefined,
+      folder: blocked || block ? null : folder,
+      spring: canSpring ? { target: w, navigate: async () => { if (reachablePath(folder.path)) await navigateTo(w, folder.path); } } : null,
+    }, shift, x, y);
+    return blocked ? "hover" : true;
   }
-  /** Ablegen auf einer Ordnerzeile (auch im selben Fenster); true, wenn der Auftrag geöffnet wurde. */
+  function dragLeaveFolder(w: WinIdx, index: number, deferred: boolean): void {
+    const entry = entriesOf(w)[index];
+    if (entry) dragLeave(`folder:${w}:${joinPath(activeTabOf(get(), w).path, entry.name)}`, deferred);
+  }
+  /** Ablegen auf einer Ordnerzeile (auch im selben Fenster); true, wenn die Zeile das Ablegen übernommen hat. */
   function dropOnFolder(w: WinIdx, index: number, shift: boolean): boolean {
     const folder = folderTarget(w, index);
     const drag = get().drag;
+    // Kein Ziel: der Drag bleibt unberührt, das Fenster übernimmt wie bisher.
     if (!drag || !folder) return false;
-    dispatch({ type: "drag", drag: null });
+    dragEnd();
+    // In einen der gezogenen Ordner selbst: kein Transfer (das Overlay sagte „nicht ablegbar“), auch nicht ins Fenster.
+    if (!drag.external && insideDragged(drag, folder.path)) return true;
     openTransfer(shift ? "move" : "copy", drag.from, folder.path);
     return true;
+  }
+  /** Ablehnungsmeldung für das Ablegen auf einem Pfadabschnitt; null, wenn der Transfer geöffnet werden kann. */
+  function crumbBlock(kind: OperationKind, from: WinIdx, path: string): TranslationKey | null {
+    const block = transferBlock(kind, from, path);
+    if (block) return block;
+    const remote = parseRemotePath(path);
+    return remote && !remoteConnected(remote.id) ? "sidebar.dropConnect" : null;
+  }
+  /** Ist der Pfadabschnitt überhaupt ein eigenes Ziel? Der eigene Quellordner im Quellfenster ist es nicht (No-op, wie bisher). */
+  function crumbTarget(w: WinIdx, path: string): DragState | null {
+    const drag = get().drag;
+    if (!drag || drag.external) return null;
+    if (w === drag.from && samePath(path, activeTabOf(get(), w).path)) return null;
+    return drag;
+  }
+  /** Ziehen über einem Pfadabschnitt (Brotkrume); Rückgabe wie bei `dragOverFolder`. */
+  function dragOverPath(w: WinIdx, path: string, shift: boolean, x: number, y: number): DragAccept {
+    const drag = crumbTarget(w, path);
+    if (!drag) return false;
+    const blocked = insideDragged(drag, path);
+    const block = blocked ? null : crumbBlock(dragMode(shift), drag.from, path);
+    const canSpring = w !== drag.from && reachablePath(path) && !samePath(path, activeTabOf(get(), w).path);
+    hoverTarget({
+      key: `crumb:${w}:${path}`, label: displayPath(path, get().remoteConnections),
+      drop: blocked ? "no" : block ? "explain" : "yes", note: block ? overlayNote(block) : undefined,
+      folder: blocked || block ? null : { w, name: baseName(path), path },
+      spring: canSpring ? { target: w, navigate: async () => { if (reachablePath(path)) await navigateTo(w, path); } } : null,
+    }, shift, x, y);
+    return blocked ? "hover" : true;
+  }
+  /** Ablegen auf einem Pfadabschnitt; true, wenn der Abschnitt das Ablegen übernommen hat. */
+  function dropOnPath(w: WinIdx, path: string, shift: boolean): boolean {
+    const drag = crumbTarget(w, path);
+    if (!drag) return false;
+    dragEnd();
+    if (insideDragged(drag, path)) return true;
+    const kind = dragMode(shift);
+    const block = crumbBlock(kind, drag.from, path);
+    if (block) toast(tr(block), "error");
+    else openTransfer(kind, drag.from, path);
+    return true;
+  }
+  /** Darf das Gegenüber-Fenster per Spring-Loading zu diesem Ort wechseln? Nur erreichbare Orte, nie Papierkorb/Filter. */
+  function placeSpringable(key: string, place: import("../state/places").Place, target: WinIdx): boolean {
+    if (!place.path || place.disabled || place.discoveryKey || place.systemKey || key.startsWith("trash:") || isUnmountBusy()) return false;
+    if (place.state === "unmounted" || place.state === "disconnected" || place.state === "connecting") return false;
+    const path = currentRemotePath(place.path, get().remoteConnections);
+    return reachablePath(path) && !samePath(path, activeTabOf(get(), target).path);
+  }
+  /** Ziehen über einem Seitenleisten-Ort. Das Ablegen selbst bleibt bei `dropOnPlace` (jeder Ort erhält weiter sein drop). */
+  function dragOverPlace(key: string, shift: boolean, x: number, y: number): void {
+    const drag = get().drag;
+    if (!drag || drag.external) return;
+    const place = findPlace(key);
+    const hoverKey = `place:${key}`;
+    if (!place) { hoverTarget({ key: hoverKey, label: "", drop: "explain", folder: null, spring: null }, shift, x, y); return; }
+    const kind = dragMode(shift);
+    const target = placeDropTarget(key, place, drag.from);
+    const block = "block" in target ? target.block : "path" in target ? transferBlock(kind, drag.from, target.path) : null;
+    const other = otherWindow(drag.from);
+    hoverTarget({
+      key: hoverKey, label: place.label ? tr(place.label) : place.name,
+      drop: block || "trash" in target ? "explain" : "yes",
+      note: block ? overlayNote(block) : "trash" in target ? "action.trash" : undefined,
+      folder: null,
+      spring: placeSpringable(key, place, other) ? { target: other, navigate: async () => {
+        const current = findPlace(key);
+        if (current && placeSpringable(key, current, other)) await enterPlace(other, key, current, current.path);
+      } } : null,
+    }, shift, x, y);
   }
 
   // ---------------------------------------------------------------- Aufträge und Ereignisse
@@ -1759,6 +1990,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       syncPlacesVisibility();
       window.addEventListener("focus", focusPlaces);
       document.addEventListener("visibilitychange", visibilityPlaces);
+      document.addEventListener("keydown", dragKey, true);
       later(pollPlaces, 60000);
       await Promise.all([refreshPlaces(), refreshDiscovery()]);
       lastSaved = currentSnapshot();
@@ -1786,6 +2018,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function dispose(): void {
     if (saveTimer !== null) void saveNow();
     disposed = true;
+    cancelSpring();
+    document.removeEventListener("keydown", dragKey, true);
     window.removeEventListener("focus", focusPlaces);
     document.removeEventListener("visibilitychange", visibilityPlaces);
     void api.placesSetVisible(false).catch(() => {});
@@ -1866,7 +2100,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     },
     openDialog: (dialog: NonNullable<AppState["dialog"]>): void => dispatch({ type: "dialog", dialog }),
     sortBy,
-    setFilter,
+    setFilter, setChips, clearFilter, applySavedFilter,
     newTab,
     closeTab,
     closeOtherTabs,
@@ -1926,6 +2160,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dragStart,
     dragOver,
     dragEnd,
+    dragLeave,
+    dragLeaveFolder,
+    dragOverPath,
+    dropOnPath,
+    dragOverPlace,
     drop,
     dragOverFolder,
     dropOnFolder,

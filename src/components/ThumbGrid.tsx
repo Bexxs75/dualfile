@@ -1,3 +1,4 @@
+import { dropFolderName, springFolderName } from "./dragInteraction";
 // Miniaturansicht eines Fensters (#43): Kachelraster mit Vorschau, Name und Endung. Virtualisiert
 // wie die Liste: nur die sichtbaren Reihen (plus ein Puffer) stehen im DOM, auch bei 50 000 Dateien.
 import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
@@ -37,6 +38,7 @@ interface TileProps {
   selected: boolean;
   current: boolean;
   dropInto: boolean;
+  springLoading: boolean;
   language: Language;
   /** Nur für die Fokus-Kachel außerhalb des gezeichneten Bereichs. */
   style?: CSSProperties;
@@ -44,11 +46,11 @@ interface TileProps {
 
 const SYMBOLS: Partial<Record<TileKind, IconName>> = { up: "up", dir: "dir", imageOther: "image", video: "film" };
 
-const Tile = memo(function Tile({ w, index, entry, kind, preview, selected, current, dropInto, language, style }: TileProps) {
+const Tile = memo(function Tile({ w, index, entry, kind, preview, selected, current, dropInto, springLoading, language, style }: TileProps) {
   const tr = useT();
   const interaction = useEntryInteraction(w, index, entry);
   const { name, ext } = tileLabel(entry);
-  const classes = ["tile", kind === "dir" || kind === "up" ? "d" : "", kind === "up" ? "parent-entry" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", dropInto ? "drop-into" : ""].filter(Boolean).join(" ");
+  const classes = ["tile", kind === "dir" || kind === "up" ? "d" : "", kind === "up" ? "parent-entry" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", dropInto ? "drop-into" : "", springLoading ? "spring-loading" : ""].filter(Boolean).join(" ");
   let face;
   if (kind === "up" || kind === "dir") face = <div className="tp plain dir"><Icon name={SYMBOLS[kind]!} size={64} className="big" /></div>;
   else if ((kind === "image" || kind === "video") && preview === "loading") face = <div className="tp sk" aria-busy="true"><span className="sr-only">{tr("thumb.loading")}</span></div>;
@@ -95,7 +97,8 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const active = useAppState(state => state.active === w);
   const settings = useAppState(state => state.settings);
   const view = useAppState(state => state.view[w]);
-  const dropFolder = useAppState(state => (state.drag?.folder?.w === w ? state.drag.folder.name : null));
+  const dropFolder = useAppState((state) => dropFolderName(state, w));
+  const springFolder = useAppState((state) => springFolderName(state, w));
   const size = view.size ?? settings.thumbSize ?? "m";
   const metrics = THUMB_METRICS[size];
   const archive = isArchivePath(path);
@@ -248,7 +251,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
 
   const renderTile = (index: number, style?: CSSProperties) => {
     const entry = entries[index]!;
-    return <Tile key={entry.name} w={w} index={index} entry={entry} kind={kinds[index]!} preview={previewOf(index)} selected={selection.selected.has(entry.name)} current={index === focusIndex} dropInto={dropFolder === entry.name} language={language} style={style} />;
+    return <Tile key={entry.name} w={w} index={index} entry={entry} kind={kinds[index]!} preview={previewOf(index)} selected={selection.selected.has(entry.name)} current={index === focusIndex} dropInto={dropFolder === entry.name} springLoading={springFolder === entry.name} language={language} style={style} />;
   };
   const renderRow = (row: number, style?: CSSProperties) => {
     const tiles = [];

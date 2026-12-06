@@ -1,3 +1,5 @@
+import { extension, fileGroup } from "./fileGroup";
+import type { FilterChips } from "../ipc/types";
 import type { Entry } from "../ipc/types";
 
 /**
@@ -52,13 +54,38 @@ export function matchPattern(name: string, pattern: string): boolean {
  * für den ganzen Namen. ".." bleibt immer sichtbar (sonst käme man nicht mehr hoch), versteckte
  * Einträge nur bei `showHidden`.
  */
-export function filterEntries<T extends Entry>(entries: readonly T[], text: string, showHidden: boolean): T[] {
+export function filterEntries<T extends Entry>(entries: readonly T[], text: string, showHidden: boolean, chips: FilterChips = {}, now = Date.now()): T[] {
   const parts = splitPatterns(text);
   return entries.filter((entry) => {
     if (entry.name === "..") return true;
     if (entry.hidden && !showHidden) return false;
+    if (!matchesChips(entry, chips, now)) return false;
     if (parts.length === 0) return true;
     const lower = entry.name.toLowerCase();
     return parts.some((part) => (hasWildcard(part) ? globMatch(entry.name, part) : lower.includes(part.toLowerCase())));
   });
+}
+
+export const hasChips = (chips?: FilterChips): boolean => !!(chips?.groups?.length || chips?.size || chips?.modified || chips?.extensions?.length);
+export function parseExtensions(text: string): string[] {
+  return [...new Set(text.toLowerCase().split(/[\s,]+/).map(s => s.replace(/^\./, "")).filter(Boolean))];
+}
+export const validExtensions = (values: string[]): boolean => values.length <= 20 && values.every(v => [...v].length >= 1 && [...v].length <= 16 && !/[\s,./\\]/u.test(v));
+function matchesChips(entry: Entry, chips: FilterChips, now: number): boolean {
+  if (chips.groups?.length && !chips.groups.includes(fileGroup(entry))) return false;
+  if (chips.extensions?.length && !chips.extensions.some(ext => ext.toLowerCase() === extension(entry.name))) return false;
+  if (chips.size) {
+    if (fileGroup(entry) === "folder") return false;
+    const mib = entry.size / 1048576;
+    if (chips.size === "small" ? mib >= 1 : chips.size === "medium" ? mib < 1 || mib > 100 : mib <= 100) return false;
+  }
+  if (chips.modified) {
+    if (entry.modified === null || entry.modified > now) return false;
+    const start = new Date(now);
+    if (chips.modified === "year") start.setMonth(0, 1);
+    if (chips.modified === "year" || chips.modified === "today") start.setHours(0, 0, 0, 0);
+    else start.setTime(now - (chips.modified === "week" ? 7 : 30) * 86400000);
+    if (entry.modified < start.getTime()) return false;
+  }
+  return true;
 }

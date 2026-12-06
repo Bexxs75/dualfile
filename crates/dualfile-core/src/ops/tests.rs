@@ -1973,6 +1973,7 @@ impl Vfs for LyingSizeVfs {
             hidden: false,
             link_target: None,
             broken_link: false,
+            target_kind: None,
             error: None,
         })
     }

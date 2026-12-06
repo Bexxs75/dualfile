@@ -70,6 +70,7 @@ export interface MultiRenameInput {
 
 /** True, wenn eine Maske einen EXIF-/ID3-Platzhalter (`[X..]`/`[T..]`) nutzt; die braucht geladene Tags. */
 export function maskUsesTags(mask: string): boolean {
+  if (/\{(?:exif|tag):[^}]*\}/.test(mask)) return true;
   for (let i = 0; i < mask.length; i += 1) {
     if (mask.charAt(i) !== "[") continue;
     if (mask.charAt(i + 1) === "[") {
@@ -92,6 +93,7 @@ export interface PreviewRow {
   /** Der berechnete Name; bei einem Fehler vor der Namensbildung leer. */
   newName: string;
   status: RowStatus;
+  missingMetadata?: boolean;
   errorKey?: TranslationKey;
   errorParams?: TranslationParams;
 }
@@ -132,6 +134,7 @@ class MaskError extends Error {
 }
 
 interface MaskContext {
+  missingMetadata?: boolean;
   base: string;
   ext: string;
   index: number;
@@ -186,8 +189,52 @@ function dateText(letter: string, context: MaskContext, token: string): string {
   }
 }
 
-/** Tag-Werte dürfen keine Pfadtrenner oder Zeilenumbrüche in den Dateinamen bringen. */
-const safe = (text: string): string => text.replace(/[/\\\r\n]/g, "").trim();
+/** Bound metadata to 120 UTF-8 bytes, leaving room for other mask parts and the extension. */
+const safe = (text: string): string => {
+  const cleaned = text.normalize("NFC").replace(/[\p{Cc}<>:"|?*\/\\]/gu, "").replace(/\.{2,}/g, ".").replace(/^[.\s]+|[.\s]+$/g, "");
+  let result = "";
+  for (const char of cleaned) {
+    if (new TextEncoder().encode(result + char).length > 120) break;
+    result += char;
+  }
+  result = result.replace(/[.\s]+$/g, "");
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(result)) result = "_" + result;
+  return result.normalize("NFC");
+};
+
+function metadataPlaceholder(token: string, context: MaskContext): string {
+  let value: string;
+  switch (token) {
+    // Deliberately fixed ISO date; legacy [XY]/[XM]/[XD] remain available separately.
+    case "exif:Datum":
+    case "exif:date": {
+      const match = /^(\d{4}):(\d{2}):(\d{2})[ T]/.exec(context.tags.originalTaken ?? "");
+      value = match ? `${match[1]}-${match[2]}-${match[3]}` : "";
+      break;
+    }
+    case "tag:Künstler":
+    case "tag:artist":
+      value = context.tags.artist;
+      break;
+    case "tag:Album":
+    case "tag:album":
+      value = context.tags.album;
+      break;
+    case "tag:Titel":
+    case "tag:title":
+      value = context.tags.title;
+      break;
+    case "tag:Nr":
+    case "tag:track":
+      value = context.tags.track > 0 ? String(context.tags.track) : "";
+      break;
+    default:
+      throw new MaskError("multirename.error.placeholder", { token });
+  }
+  const result = safe(value);
+  if (!result) context.missingMetadata = true;
+  return result;
+}
 
 function exifText(letter: string, context: MaskContext, token: string): string {
   const match = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(context.tags.taken);
@@ -231,7 +278,12 @@ function evaluateMask(mask: string, context: MaskContext): string {
   let out = "";
   for (let i = 0; i < mask.length; i += 1) {
     const char = mask.charAt(i);
-    if (char === "[") {
+    if (char === "{" && /^(exif|tag):/.test(mask.slice(i + 1))) {
+      const close = mask.indexOf("}", i + 1);
+      if (close < 0) throw new MaskError("multirename.error.unclosed");
+      out += metadataPlaceholder(mask.slice(i + 1, close), context);
+      i = close;
+    } else if (char === "[") {
       if (mask.charAt(i + 1) === "[") {
         out += "[";
         i += 1;
@@ -319,6 +371,7 @@ export function rulesProblem(rules: MultiRenameRules): TranslationKey | null {
 export const needsRegex = (rules: MultiRenameRules): boolean => rules.searchMode === "regex" && rules.search !== "";
 
 interface Stage {
+  missingMetadata?: boolean;
   /** Name nach der jeweiligen Stufe, null bei Fehler. */
   name: string | null;
   error?: { key: TranslationKey; params?: TranslationParams };
@@ -331,9 +384,10 @@ function maskStage(input: MultiRenameInput): Stage[] {
     const context: MaskContext = { base, ext, index, modified: source.modified, tags: source.tags, parentName, rules };
     try {
       const name = evaluateMask(rules.nameMask, context);
-      if (source.kind === "dir") return { name };
+      if (!name.trim() && context.missingMetadata) throw new MaskError("error.name.empty");
+      if (source.kind === "dir") return { name, missingMetadata: context.missingMetadata };
       const extension = evaluateMask(rules.extMask, context);
-      return { name: extension === "" ? name : `${name}.${extension}` };
+      return { name: extension === "" ? name : `${name}.${extension}`, missingMetadata: context.missingMetadata };
     } catch (error) {
       if (error instanceof MaskError) return { name: null, error: { key: error.key, params: error.params } };
       throw error;
@@ -409,7 +463,7 @@ export function planRename(input: MultiRenameInput, regex?: RegexOutcome): Renam
     }
     const invalid = nameError(stage.name, []);
     if (invalid) return { oldName: source.name, newName: stage.name, status: "error", errorKey: invalid };
-    return { oldName: source.name, newName: stage.name, status: stage.name === source.name ? "unchanged" : "ok" };
+    return { oldName: source.name, newName: stage.name, status: stage.name === source.name ? "unchanged" : "ok", missingMetadata: stage.missingMetadata };
   });
 
   // Doppelte Ziele und Kollisionen mit Einträgen, die ihren Namen behalten. Wer selbst umbenannt wird,
@@ -513,6 +567,15 @@ export const deletePreset = (presets: readonly RenamePreset[], name: string): Re
 
 /** Platzhalter für das Einfügemenü: Text, der in die Maske kommt, und Schlüssel der Erklärung. */
 export const PLACEHOLDERS: readonly { insert: string; label: TranslationKey }[] = [
+  { insert: "{exif:Datum}", label: "multirename.ph.exifDate" },
+  { insert: "{exif:date}", label: "multirename.ph.exifDate" },
+  { insert: "{tag:Künstler}", label: "multirename.ph.id3Artist" },
+  { insert: "{tag:artist}", label: "multirename.ph.id3Artist" },
+  { insert: "{tag:Album}", label: "multirename.ph.id3Album" },
+  { insert: "{tag:album}", label: "multirename.ph.id3Album" },
+  { insert: "{tag:Titel}", label: "multirename.ph.id3Title" },
+  { insert: "{tag:title}", label: "multirename.ph.id3Title" },
+  { insert: "{tag:Nr}", label: "multirename.ph.id3Track" },
   { insert: "[N]", label: "multirename.ph.name" },
   { insert: "[N1-3]", label: "multirename.ph.nameRange" },
   { insert: "[E]", label: "multirename.ph.ext" },

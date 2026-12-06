@@ -1155,7 +1155,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const entry = { ...node.entry };
     if (entry.kind === "symlink" && entry.linkTarget !== null) {
       const target = entry.linkTarget.startsWith("/") ? entry.linkTarget : `${parentPath}/${entry.linkTarget}`;
-      entry.brokenLink = find(target) === null;
+      const node = find(target);
+      entry.brokenLink = node === null;
+      // Wie das Backend: Zielart (Datei/Ordner) des Links mitliefern; bei defektem Link oder Link auf Link fehlt sie.
+      if (node && node.entry.kind !== "symlink") entry.targetKind = node.entry.kind;
     }
     return entry;
   };
@@ -2881,6 +2884,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           fontSize: 13,
           fontWeight: "normal",
           language: "auto",
+          savedFilters: [],
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
         };

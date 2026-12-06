@@ -58,8 +58,9 @@ fn equal_size_different_content_and_empty_files_excluded() {
 #[test]
 fn same_prefix_different_end_and_large_different_middle() {
     for (size, difference, expected_full) in [
-        (128 << 10, (128 << 10) - 1, true),
-        (2 << 20, 1 << 20, true),
+        (128 << 10, (128 << 10) - 1, false),
+        (2 << 20, 1 << 20, false),
+        (2 << 20, 256 << 10, true),
         (2 << 20, (2 << 20) - 1, false),
     ] {
         let d = tempfile::tempdir().unwrap();
@@ -415,4 +416,93 @@ fn fifo_is_not_opened_and_unreadable_file_is_skipped() {
         .skipped
         .iter()
         .any(|(_, kind)| *kind == ScanIssue::Io(std::io::ErrorKind::PermissionDenied)));
+}
+
+#[test]
+fn sample_ranges_and_size_prefix_at_threshold() {
+    for size in [0, 1, (256 << 10) - 1, 256 << 10, (256 << 10) + 1, 2 << 20] {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("sample");
+        let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        put(&path, &data);
+        let candidate = Candidate {
+            meta: scan_fs::metadata(&path).unwrap(),
+            entry: DupeEntry {
+                path,
+                linked_paths: vec![],
+                modified: None,
+                hard_links: 1,
+            },
+        };
+        let mut bytes = 0;
+        let hash = hash_file(&candidate, false, &JobHandle::silent(), &mut |n| bytes += n).unwrap();
+        let mut expected = Sha256::new();
+        expected.update((size as u64).to_le_bytes());
+        if size <= 256 << 10 {
+            expected.update(&data);
+            assert_eq!(bytes, size as u64);
+        } else {
+            let chunk = 64 << 10;
+            let middle = (size - chunk) / 2;
+            expected.update(&data[..chunk]);
+            expected.update(&data[middle..middle + chunk]);
+            expected.update(&data[size - chunk..]);
+            assert_eq!(bytes, 3 * chunk as u64);
+        }
+        assert_eq!(
+            hash,
+            expected
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+    }
+}
+
+#[test]
+fn disappearing_during_full_hash_is_not_confirmed() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a", "b"] {
+        put(&d.path().join(name), &vec![42; 512 << 10]);
+    }
+    let mut removed = false;
+    let result = find_duplicates(
+        &[d.path().to_path_buf()],
+        &DupeOptions::default(),
+        &JobHandle::silent(),
+        &mut |p| {
+            if p.stage == DupeStage::FullHash && !removed {
+                removed = true;
+                fs::remove_file(d.path().join("a")).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert!(removed);
+    assert!(result.groups.is_empty());
+    assert!(result.incomplete);
+    assert_eq!(
+        result.skipped[0].1,
+        ScanIssue::Io(std::io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn matching_samples_still_read_entire_files_before_returning_groups() {
+    let d = tempfile::tempdir().unwrap();
+    let data = vec![42; 512 << 10];
+    for name in ["a", "b"] {
+        put(&d.path().join(name), &data);
+    }
+    let result = run(d.path());
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(
+        result.groups[0].hash,
+        Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    assert_eq!(result.bytes_read, 2 * ((3 * 64 << 10) + data.len() as u64));
 }

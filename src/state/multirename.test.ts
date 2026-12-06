@@ -379,3 +379,45 @@ describe("Mehrfach-Umbenennen: EXIF-/ID3-Platzhalter", () => {
     expect(planRename({ ...input([s], { nameMask: "neu" }), tagsPending: true }).canApply).toBe(true);
   });
 });
+
+describe("named metadata placeholders", () => {
+  const tagged = (tags: Partial<MediaTags>, name = "old.mp3"): RenameSource => ({ ...file(name), tags: { ...emptyTags, ...tags } });
+  test("German and English aliases resolve with a fixed capture date and track number", () => {
+    const source = tagged({ originalTaken: "2021:07:15 14:32:08", artist: "Björk", album: "Album", title: "Titel", track: 7 });
+    for (const mask of ["{exif:Datum}-{tag:Künstler}-{tag:Album}-{tag:Titel}-{tag:Nr}", "{exif:date}-{tag:artist}-{tag:album}-{tag:title}-{tag:track}"]) {
+      expect(names(input([source], { nameMask: mask }))).toEqual(["2021-07-15-Björk-Album-Titel-7.mp3"]);
+    }
+  });
+  test("missing values warn, empty bases fail even when the extension remains", () => {
+    const source = tagged({ taken: "2021:07:15 14:32:08" });
+    const warning = planRename(input([source], { nameMask: "[N]-{exif:date}" }));
+    expect(warning.rows[0]).toMatchObject({ missingMetadata: true, newName: "old-.mp3" });
+    expect(warning.canApply).toBe(true);
+    for (const nameMask of ["{exif:Datum}", "{tag:artist}", "{tag:Nr}"]) {
+      const plan = planRename(input([source], { nameMask }));
+      expect(plan.rows[0]?.errorKey).toBe("error.name.empty");
+      expect(plan.canApply).toBe(false);
+      expect(plan.items).toEqual([]);
+    }
+  });
+  test("pending metadata blocks new placeholders in either mask", () => {
+    for (const rules of [{ nameMask: "{tag:title}" }, { extMask: "{tag:album}" }]) {
+      expect(planRename(input([file("a.mp3")], rules, { tagsPending: true })).canApply).toBe(false);
+    }
+  });
+  test.each(["../x", "a/b", "a\\b", "CON", "con.txt", "...", "\0\n\t", '<>:"|?*', "a..b", "x".repeat(500), "e\u0301"])("sanitizes hostile metadata: %s", (title) => {
+    const plan = planRename(input([tagged({ title })], { nameMask: "{tag:title}", extMask: "" }));
+    const result = plan.rows[0]!.newName;
+    expect(result).not.toMatch(/[\\/\p{Cc}<>:"|?*]|\.\./u);
+    expect(result).not.toMatch(/^[.\s]|[.\s]$/);
+    expect(result).not.toMatch(/^con(?:\.|$)/i);
+    expect(result).toBe(result.normalize("NFC"));
+    expect(new TextEncoder().encode(result).length).toBeLessThanOrEqual(121);
+    if (!result) expect(plan.canApply).toBe(false);
+  });
+  test("metadata collisions use the existing duplicate target check", () => {
+    const plan = planRename(input([tagged({ title: "same" }, "a.mp3"), tagged({ title: "same" }, "b.mp3")], { nameMask: "{tag:title}" }));
+    expect(plan.rows.every((row) => row.errorKey === "multirename.error.duplicate")).toBe(true);
+    expect(plan.canApply).toBe(false);
+  });
+});

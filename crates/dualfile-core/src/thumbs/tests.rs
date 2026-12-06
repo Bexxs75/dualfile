@@ -89,6 +89,7 @@ impl Vfs for Arc<Remote> {
             hidden: false,
             link_target: None,
             broken_link: false,
+            target_kind: None,
             error: None,
         })
     }
@@ -1897,6 +1898,21 @@ fn raw_sensor_jpeg_is_never_used_as_a_preview() {
         run(&path, &limits(256, false), &cache).status,
         ThumbStatus::Unreadable
     );
+}
+
+#[test]
+fn raw_cr2_preview_strip_without_photometric_is_used() {
+    let jpg = raw_jpeg(40, 20);
+    let mut b = b"II\x2a\0\x08\0\0\0".to_vec();
+    b.extend(raw_ifd(&[
+        (0x103, 3, 1, 6),
+        (0x111, 4, 1, 50),
+        (0x117, 4, 1, jpg.len() as u32),
+    ]));
+    b.extend(&jpg);
+    let image = raw::decode(Cursor::new(&b), b.len() as u64, &JobHandle::silent())
+        .unwrap_or_else(|_| panic!("strip preview without photometric"));
+    assert_eq!((image.width(), image.height()), (40, 20));
 }
 
 #[test]

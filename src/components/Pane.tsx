@@ -1,3 +1,6 @@
+import { dragLeaveKind, handleDragHover } from "./dragInteraction";
+import { FilterControls } from "./FilterChips";
+import { hasChips } from "../state/filter";
 import { useEffect, useState, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../app/context";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } from "../app/state";
@@ -117,6 +120,7 @@ function PathBar({ w }: { w: WinIdx }) {
   const tr = useT();
   const connections = useAppState(state => state.remoteConnections);
   const path = useAppState((state) => activeTabOf(state, w).path);
+  const chips = useAppState(state => activeTabOf(state, w).chips);
   const filter = useAppState((state) => activeTabOf(state, w).filter);
   const backPaths = useAppState((state) => activeTabOf(state, w).back);
   const editing = useAppState((state) => state.pathEditing === w);
@@ -125,6 +129,9 @@ function PathBar({ w }: { w: WinIdx }) {
   const places = useAppState(state => state.places);
   const drives = places?.drives ?? [];
   const crumbs = crumbsOf(path, connections);
+  // Pfadabschnitte sind Ablageziele (#79): hervorgehoben wie Ordnerzeilen, pulsierend während der Spring-Loading-Wartezeit.
+  const dropCrumb = useAppState(state => (state.drag?.hover?.key.startsWith(`crumb:${w}:`) && state.drag.folder ? state.drag.folder.path : null));
+  const springCrumb = useAppState(state => { const prefix = `crumb:${w}:`; return state.drag?.spring?.startsWith(prefix) ? state.drag.spring.slice(prefix.length) : null; });
   const remote = parseRemotePath(path);
   const connection = remote ? connections[remote.id] : undefined;
   const archive = isArchivePath(path);
@@ -167,7 +174,7 @@ function PathBar({ w }: { w: WinIdx }) {
   }, [w]);
 
   return (
-    <div className="crumbs">
+    <><div className="crumbs">
       <button type="button" className="header-icon" aria-label={tr("action.back")} title={`${tr("action.back")} (Alt+←)`} disabled={!backPaths.length} onClick={() => void controller.goBack(w)}><Icon name="back" /></button>
       <button type="button" className="header-icon" aria-label={tr("action.forward")} title={`${tr("action.forward")} (Alt+→)`} disabled={!forwardPaths.length} onClick={() => void controller.goForward(w)}><Icon name="forward" /></button>
       <button type="button" className="header-icon" aria-label={tr("action.up")} title={tr("tip.up")} disabled={path === "/"} onClick={() => void controller.goUp(w)}><Icon name="up" /></button>
@@ -203,6 +210,19 @@ function PathBar({ w }: { w: WinIdx }) {
                 aria-current={index === crumbs.length - 1 ? "location" : undefined}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void controller.navigateTo(w, crumb.path)}
+                className={[dropCrumb === crumb.path ? "drop-into" : "", springCrumb === crumb.path ? "spring-loading" : ""].filter(Boolean).join(" ") || undefined}
+                onDragEnter={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
+                onDragOver={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
+                onDragLeave={(event) => {
+                  const left = dragLeaveKind(event);
+                  if (left !== "no") controller.dragLeave(`crumb:${w}:${crumb.path}`, left === "deferred");
+                }}
+                onDrop={(event) => {
+                  // Übernimmt der Abschnitt das Ablegen nicht (eigener Quellordner, Drag von außen), bleibt es beim Fenster.
+                  if (!controller.dropOnPath(w, crumb.path, event.shiftKey)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
               >
                 {crumb.label}
               </button>
@@ -212,7 +232,8 @@ function PathBar({ w }: { w: WinIdx }) {
       )}
       <button type="button" className="header-icon pin" aria-pressed={pinned} aria-label={tr(pinned ? "bookmarks.unpin" : "bookmarks.pin")} title={`${tr(pinned ? "bookmarks.unpin" : "tip.pin")} (Ctrl+D)`} onClick={() => controller.togglePin(w)}><Icon name="pin" /></button>
       <ViewMenu w={w} />
-      <div className="panel-filter">
+    </div>
+    <FilterControls w={w}><div className="panel-filter">
       <input
         ref={listRef}
         className="filter"
@@ -226,7 +247,7 @@ function PathBar({ w }: { w: WinIdx }) {
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            controller.setFilter(w, "");
+            controller.clearFilter(w);
             document.querySelector<HTMLElement>(`[data-pane="${w}"] [role="grid"]`)?.focus();
           } else if (event.key === "Enter" || event.key === "ArrowDown") {
             event.preventDefault();
@@ -235,10 +256,9 @@ function PathBar({ w }: { w: WinIdx }) {
           }
         }}
       />
-      {filter && <button type="button" aria-label={tr("header.clearFilter")} onClick={() => { controller.setFilter(w, ""); listRef.current?.focus(); }}><Icon name="close" size={12} /></button>}
+      {(filter || hasChips(chips)) && <button type="button" aria-label={tr("header.clearFilter")} onClick={() => { controller.clearFilter(w); listRef.current?.focus(); }}><Icon name="close" size={12} /></button>}
       <kbd>/</kbd>
-      </div>
-    </div>
+      </div></FilterControls></>
   );
 }
 

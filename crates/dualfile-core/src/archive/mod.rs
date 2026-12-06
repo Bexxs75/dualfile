@@ -429,6 +429,7 @@ impl ArchiveVfs {
             mode: node.mode,
             link_target: node.link_target.clone(),
             broken_link: false,
+            target_kind: None,
             error: match node.flag {
                 Flag::Ok => None,
                 Flag::Unsafe(reason) | Flag::Unreadable(reason) => Some(reason.to_string()),

@@ -5,6 +5,24 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-06
+
+### Added
+
+- Dragging: hovering a dragged selection over a folder, a path segment or a sidebar place for about 1.25 s switches the opposite pane there (Settings: spring-loading and delay, 0.5 to 3 s). Path segments accept drops (copy, Shift moves), and an overlay shows what is dragged and where it would go (#79).
+- Filter chips (type, size, modified, extension) above the file list and saved filters, shown in the sidebar and in the command palette (#80).
+- Multi-rename: new placeholders for the EXIF capture date (`{exif:date}`) and the ID3 tags artist, album, title and track (`{tag:artist}` and so on, German aliases too). Files without that metadata are flagged (#82).
+
+### Changed
+
+- Find duplicates: a quick sample hash narrows the candidates before the full comparison; only fully confirmed groups can be selected or trashed (#77).
+
+### Fixed
+
+- Multi-rename: the EXIF/ID3 placeholders (including the old `[XY]`) stayed empty in the packaged app because the command was not allowed; an automated test now checks every registered command (#82).
+- RAW previews: Canon CR2 files without a photometric tag in the preview IFD now show their embedded JPEG (#105).
+- Filter chips: a symbolic link to a folder is classified by its target, not by its name (#80).
+
 ## [0.5.2] - 2026-12-06
 
 ### Changed

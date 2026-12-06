@@ -67,6 +67,27 @@ export interface DragState {
   folder?: { w: WinIdx; name: string; path: string } | null;
   /** Files dragged in from outside Dualfile (native event); never an internal drag. */
   external?: boolean;
+  /** Namen der gezogenen Einträge (nur interne Drags), für das Overlay. */
+  names?: readonly string[];
+  /** Ziel unter dem Zeiger (Ordnerzeile/-kachel, Pfadabschnitt oder Seitenleisten-Ort); nur interne Drags. */
+  hover?: DragHover | null;
+  /** Schlüssel des Ziels, dessen Spring-Loading-Wartezeit gerade läuft (pulsiert). */
+  spring?: string | null;
+}
+
+/**
+ * Ziel eines internen Drags. `drop`: "yes" = Ablegen öffnet den Transfer; "explain" = das Ziel nimmt das Ablegen
+ * nur an, um die bisherige Meldung/Rückfrage zu zeigen (schreibgeschützt, nicht eingehängt, Papierkorb);
+ * "no" = es entsteht kein Drop. Spring-Loading ist davon unabhängig.
+ */
+export interface DragHover {
+  /** `folder:<w>:<pfad>`, `crumb:<w>:<pfad>` oder `place:<schlüssel>`. */
+  key: string;
+  /** Anzeigename des Ziels im Overlay. */
+  label: string;
+  drop: "yes" | "explain" | "no";
+  /** Text des Overlays, wenn nicht abgelegt werden kann (sonst „Hier nicht ablegbar“). */
+  note?: import("../i18n").TranslationKey;
 }
 
 export interface ContextMenuState {
@@ -152,6 +173,8 @@ export const defaultSettings: Settings = {
   accent: "#4f8cff",
   accentAutomatic: true,
   showParentEntry: true,
+  springLoad: true,
+  springLoadDelayMs: 1250,
   terminalHeight: 260,
   terminalShell: "login",
   terminalColors: "green",
@@ -174,6 +197,7 @@ export const defaultSettings: Settings = {
   fontSize: 14,
   fontWeight: "normal",
   language: "auto",
+  savedFilters: [],
   bookmarks: [],
   paneColorLeft: "",
   paneColorRight: "",
@@ -260,12 +284,12 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
   const tab = activeTab(state.windows[w]);
   const listing = state.listings[w];
   if (listing.path !== tab.path) return NONE;
-  const key = `${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
+  const key = `${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${JSON.stringify(tab.chips)}\u0000${tab.chips?.modified ? Math.floor(Date.now() / 1000) : ""}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
   const cached = caches[w];
   if (cached && cached.raw === listing.entries && cached.key === key) return cached.result;
   const spec = visibleSort(tab.sort, state.settings);
   const base = tab.path === "/" || state.settings.showParentEntry === false ? listing.entries : [UP_ENTRY, ...listing.entries];
-  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden), spec.key, spec.direction);
+  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips), spec.key, spec.direction);
   caches[w] = { raw: listing.entries, key, result };
   return result;
 }

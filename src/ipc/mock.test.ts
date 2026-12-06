@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { fileGroup } from "../state/fileGroup";
 import { CoreError, type DualfileApi } from "./api";
 import { createMockApi, MOCK_SEARCH_LIMIT, type MockScheduler } from "./mock";
 import type { ConflictInfo, CoreEvent, JobStatus, Settings } from "./types";
@@ -79,6 +80,11 @@ describe("Beispieldaten und list", () => {
     expect(byName.get("Projekte-Link")?.kind).toBe("symlink");
     expect(byName.get("Projekte-Link")?.brokenLink).toBe(false);
     expect(byName.get("Defekter-Link")?.brokenLink).toBe(true);
+    // #80: die Zielart eines Links kommt mit dem Listing; bei defektem Link und bei Nicht-Links fehlt sie.
+    expect(byName.get("Projekte-Link")?.targetKind).toBe("dir");
+    expect(byName.get("Defekter-Link")?.targetKind).toBeUndefined();
+    expect(byName.get("Dokumente")?.targetKind).toBeUndefined();
+    expect(fileGroup(byName.get("Projekte-Link")!)).toBe("folder");
     expect(await names(api, DOCS)).toContain("Änderungen.txt");
     expect(await names(api, DOWNLOADS)).toEqual(expect.arrayContaining(["Datei1.txt", "Datei2.txt", "Datei10.txt"]));
   });
@@ -999,6 +1005,7 @@ describe("Archive im Mock (Phase 4b)", () => {
     expect(deeper.path).toBe(at("/rezepte/desserts"));
     expect(deeper.entries.map((e) => e.name)).toEqual(["tiramisu.txt"]);
     expect(root.entries.find((e) => e.name === "aktuell")).toMatchObject({ kind: "symlink", linkTarget: "rezepte/pizza.txt" });
+    expect(root.entries.find((e) => e.name === "aktuell")?.targetKind).toBe("file");
     // verschachteltes Archiv im Archiv
     const nested = at("/", at("/extras.zip"));
     expect(nested).toBe(`archive:archive:${ARCHIVE}%21/extras.zip!/`);

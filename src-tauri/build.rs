@@ -87,6 +87,7 @@ const COMMANDS: &[&str] = &[
     "watch",
     "file_info",
     "read_block",
+    "media_tags",
     "find_in_file",
     "cancel_search",
     "compare_dirs",

@@ -211,6 +211,9 @@ fn settings_path(text: &str) -> bool {
 
 /// Checks settings coming from the UI before they are written (the core only repairs on load).
 pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
+    if !dualfile_core::settings::valid_saved_filters(&s.saved_filters) {
+        return Err(bad_settings("saved_filters"));
+    }
     if !["hidden", "icons", "full"].contains(&s.sidebar_mode.as_str())
         || !(160..=400).contains(&s.sidebar_width)
         || s.sidebar_collapsed.len() > 8
@@ -251,6 +254,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
         || !dualfile_core::settings::valid_thumb_cache_limit(s.thumb_cache_limit_mb)
     {
         return Err(bad_settings("Miniaturen"));
+    }
+    if !(500..=3000).contains(&s.spring_load_delay_ms) {
+        return Err(bad_settings("Spring-Loading"));
     }
     if !["auto", "bash", "login"].contains(&s.terminal_shell.as_str()) {
         return Err(bad_settings("Terminal-Shell"));
@@ -613,8 +619,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn saved_filters_validate_at_the_ipc_boundary() {
+        let mut s = settings();
+        let filter = dualfile_core::settings::SavedFilter {
+            id: "a".into(),
+            name: "Pictures".into(),
+            text: "".into(),
+            chips: Default::default(),
+        };
+        s.saved_filters = vec![filter.clone()];
+        assert!(validate_settings(&s).is_ok());
+        s.saved_filters.push(filter);
+        assert!(validate_settings(&s).is_err());
+        s.saved_filters.pop();
+        s.saved_filters[0].chips.size = Some("huge".into());
+        assert!(validate_settings(&s).is_err());
+    }
+
     fn settings() -> SettingsDto {
         SettingsDto {
+            saved_filters: vec![],
             sidebar_mode: "full".into(),
             sidebar_width: 210,
             sidebar_collapsed: vec![],
@@ -628,6 +653,8 @@ mod tests {
             accent: "#4f8cff".into(),
             accent_automatic: false,
             show_parent_entry: true,
+            spring_load: true,
+            spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
             thumb_remember_view: true,
             thumb_max_file_mb: 256,

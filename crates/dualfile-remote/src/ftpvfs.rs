@@ -305,6 +305,7 @@ pub(crate) fn entry_from(listed: &ListedEntry, problem: Option<&'static str>) ->
         hidden,
         link_target: listed.link_target.clone(),
         broken_link: false,
+        target_kind: None,
         error: problem.map(str::to_owned),
     }
 }
@@ -547,6 +548,7 @@ impl<T: FtpTransport> FtpVfs<T> {
                 hidden: false,
                 link_target: None,
                 broken_link: false,
+                target_kind: None,
                 error: None,
             }));
         }

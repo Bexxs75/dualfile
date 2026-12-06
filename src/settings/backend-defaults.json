@@ -17,6 +17,8 @@
   "accent": "#4f8cff",
   "accentAutomatic": true,
   "showParentEntry": true,
+  "springLoad": true,
+  "springLoadDelayMs": 1250,
   "terminalHeight": 260,
   "terminalShell": "login",
   "terminalColors": "green",
@@ -39,6 +41,7 @@
   "fontSize": 14,
   "fontWeight": "normal",
   "language": "auto",
+  "savedFilters": [],
   "bookmarks": [],
   "session": {
     "windows": [

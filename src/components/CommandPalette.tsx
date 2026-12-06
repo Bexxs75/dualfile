@@ -31,7 +31,7 @@ export function CommandPalette({ commands, recent, onRun, onClose }: { commands:
   const recentMatches = query.trim() ? [] : recent.flatMap(key => matches.filter(m => m.command.id === key));
   const groups = [
     { name: tr("palette.recent"), entries: recentMatches },
-    ...(["actions", "bookmarks", "connections", "tabs"] as const).map(group => ({ name: tr(`palette.${group}`), entries: matches.filter(m => m.command.group === group && !recentMatches.includes(m)) })),
+    ...(["actions", "bookmarks", "filters", "connections", "tabs"] as const).map(group => ({ name: tr(`palette.${group}`), entries: matches.filter(m => m.command.group === group && !recentMatches.includes(m)) })),
   ];
   const entries = groups.flatMap(g => g.entries);
   const current = entries[Math.min(index, entries.length - 1)];
