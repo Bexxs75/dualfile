@@ -6,6 +6,8 @@ export function selectText(event: KeyboardEvent<HTMLElement>, region: HTMLElemen
   if (!region) return;
   if (event.target instanceof HTMLElement) {
     if (event.target.closest('textarea, [contenteditable]:not([contenteditable="false"])')) return;
+    const control = event.target.closest('select, input[type="checkbox"], input[type="radio"], button:not([data-autofocus])');
+    if (control && region.contains(control)) return;
     const input = event.target.closest("input");
     if (input && ["text", "search", "url", "tel", "email", "password", "number"].includes(input.type)) return;
   }

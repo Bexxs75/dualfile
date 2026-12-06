@@ -6,14 +6,17 @@ use crate::error::{from_io, Error, Result};
 use crate::plugins::{validate_plugins, PluginEntry, MAX_PLUGINS};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 static TEMP: AtomicU64 = AtomicU64::new(0);
+static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
+    std::sync::OnceLock::new();
 /// Version 2 added `connections` (server profiles), version 3 `plugins` (confirmed plugins),
 /// version 4 the SSH transport (old profiles default to Builtin), version 5 checksum policy, version 6 system mount profiles (optional system_url).
 /// Version 7 added the thumbnail settings (`thumb_*`).
@@ -734,25 +737,20 @@ pub fn load_with_diagnostics(
 
     if !fixes.is_empty() {
         // Repeated reads (including thumbnail batches) must not repeat diagnostics or IO.
-        // Include the path so independent config directories do not suppress each other.
-        static REPORTED: std::sync::OnceLock<
-            std::sync::Mutex<std::collections::BTreeSet<(PathBuf, String)>>,
-        > = std::sync::OnceLock::new();
-        let new_reasons: Vec<_> = {
-            let mut reported = REPORTED
-                .get_or_init(Default::default)
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            fixes
-                .iter()
-                .filter(|reason| reported.insert((path.clone(), (*reason).clone())))
-                .collect()
-        };
-        if !new_reasons.is_empty() {
-            for reason in new_reasons {
+        let mut hasher = DefaultHasher::new();
+        data.hash(&mut hasher);
+        let hash = hasher.finish();
+        let changed = REPORTED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.clone(), hash)
+            != Some(hash);
+        if changed {
+            for reason in &fixes {
                 report(&format!("Settings repaired: {reason}"));
             }
-            if let Err(error) = backup_repaired(&path, &data) {
+            if let Err(error) = backup_repaired(&path, &data, &mut report) {
                 report(&format!("Settings repair backup failed: {error}"));
             }
         }
@@ -802,15 +800,23 @@ fn backup_date(seconds: u64) -> String {
     format!("{year:04}{month:02}{day_of_month:02}")
 }
 
-fn backup_repaired(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+fn backup_repaired(path: &Path, data: &[u8], report: &mut impl FnMut(&str)) -> std::io::Result<()> {
     let stamp = backup_date(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
     );
-    let target = path.with_file_name(format!("settings.json.bak-{stamp}"));
+    backup_repaired_on_day(path, data, &stamp, report)
+}
+
+fn backup_repaired_on_day(
+    path: &Path,
+    data: &[u8],
+    stamp: &str,
+    report: &mut impl FnMut(&str),
+) -> std::io::Result<()> {
+    use std::io::Write;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -818,18 +824,35 @@ fn backup_repaired(path: &Path, data: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = match options.open(&target) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && target.is_file() => {
-            return Ok(())
+    for number in 1..=9 {
+        let suffix = if number == 1 {
+            String::new()
+        } else {
+            format!("-{number}")
+        };
+        let target = path.with_file_name(format!("settings.json.bak-{stamp}{suffix}"));
+        let mut file = match options.open(&target) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if fs::read(&target)? == data {
+                    return Ok(());
+                }
+                report(&format!(
+                    "Settings repair backup kept: {}",
+                    target.display()
+                ));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let result = file.write_all(data).and_then(|()| file.sync_all());
+        if result.is_err() {
+            let _ = fs::remove_file(target);
         }
-        Err(error) => return Err(error),
-    };
-    let result = file.write_all(data).and_then(|()| file.sync_all());
-    if result.is_err() {
-        let _ = fs::remove_file(target);
+        return result;
     }
-    result
+    report("Settings repair backup limit reached");
+    Ok(())
 }
 
 /// Kopie der unlesbaren Datei; vorhandene Sicherungen werden nie überschrieben.
@@ -909,6 +932,12 @@ pub fn save(dir: impl AsRef<Path>, settings: &Settings, force_newer: bool) -> Re
     })();
     if result.is_err() {
         let _ = fs::remove_file(tmp);
+    } else {
+        REPORTED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&target);
     }
     result
 }
@@ -2115,16 +2144,8 @@ mod repair_tests {
         }
     }
 
-    #[test]
-    fn repair_backup_preserves_original_once_per_utc_day() {
-        assert_eq!(backup_date(0), "19700101");
-        assert_eq!(backup_date(1_709_164_800), "20240229");
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        let original = br#"{"version":7,"session":{"windows":[]}}"#;
-        fs::write(&path, original).unwrap();
-        let (settings, _) = load(dir.path());
-        let backups: Vec<_> = fs::read_dir(dir.path())
+    fn repair_backups(dir: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| {
@@ -2134,92 +2155,170 @@ mod repair_tests {
                     .starts_with("settings.json.bak-")
             })
             .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            backups[0].file_name().unwrap().to_string_lossy().len(),
-            "settings.json.bak-YYYYMMDD".len()
-        );
-        assert_eq!(fs::read(&backups[0]).unwrap(), original);
-        save(dir.path(), &settings, false).unwrap();
-        fs::write(&path, br#"{"version":7,"font_size":999}"#).unwrap();
-        load(dir.path());
-        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+        paths.sort();
+        paths
     }
 
     #[test]
-    fn repeated_repairs_report_and_attempt_backup_once_but_keep_the_banner() {
+    fn repeated_content_reports_and_attempts_backup_once_but_keeps_banner() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        let stamp = backup_date(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        );
-        let backup = dir.path().join(format!("settings.json.bak-{stamp}"));
-        fs::create_dir(&backup).unwrap();
-        fs::write(&path, br#"{"version":7,"session":{"windows":[]}}"#).unwrap();
+        let original = br#"{"version":7,"font_size":999}"#;
+        fs::write(&path, original).unwrap();
         let mut logged = Vec::new();
         let (_, first) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
-        fs::remove_dir(&backup).unwrap();
+        assert!(matches!(first, LoadOutcome::Repaired(_)));
+        assert_eq!(logged, ["Settings repaired: font_size"]);
+        let backups = repair_backups(dir.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+        fs::remove_file(&backups[0]).unwrap();
+        logged.clear();
         for _ in 0..3 {
             let (_, repeated) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
             assert_eq!(repeated, first);
         }
-        assert_eq!(
-            logged
-                .iter()
-                .filter(|m| m.starts_with("Settings repaired:"))
-                .count(),
-            1
-        );
-        assert_eq!(
-            logged
-                .iter()
-                .filter(|m| m.starts_with("Settings repair backup failed:"))
-                .count(),
-            1
-        );
-        assert!(!backup.exists(), "same defect must not retry the backup");
-        fs::write(
-            &path,
-            br#"{"version":7,"session":{"windows":[{"tabs":[{}],"active_tab":9}]}}"#,
-        )
-        .unwrap();
-        let (_, changed) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
-        assert!(matches!(changed, LoadOutcome::Repaired(_)));
-        assert_eq!(
-            logged
-                .iter()
-                .filter(|m| m.starts_with("Settings repaired:"))
-                .count(),
-            2
-        );
-        assert!(logged.last().unwrap().contains("active_tab=9"));
-        assert!(backup.is_file(), "new defect gets its own backup attempt");
+        assert!(logged.is_empty());
+        assert!(repair_backups(dir.path()).is_empty());
     }
 
     #[test]
-    fn backup_failure_is_logged_and_does_not_prevent_repair() {
+    fn changed_content_reports_all_reasons_and_preserves_both_contents() {
         let dir = tempfile::tempdir().unwrap();
-        let stamp = backup_date(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        );
-        fs::create_dir(dir.path().join(format!("settings.json.bak-{stamp}"))).unwrap();
-        fs::write(
-            dir.path().join("settings.json"),
-            br#"{"version":7,"session":{"windows":[]}}"#,
-        )
-        .unwrap();
+        let path = dir.path().join("settings.json");
+        let original = br#"{"version":7,"font_size":999,"theme":"invalid"}"#;
+        let changed = br#"{"version":7,"font_size":998,"theme":"invalid"}"#;
+        fs::write(&path, original).unwrap();
+        load(dir.path());
+        let first = repair_backups(dir.path()).pop().unwrap();
+        fs::write(&path, changed).unwrap();
         let mut logged = Vec::new();
-        let (settings, outcome) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
-        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
-        assert!(!settings.session.windows.is_empty());
+        load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        assert!(logged.iter().any(|m| m == "Settings repaired: font_size"));
+        assert!(logged.iter().any(|m| m == "Settings repaired: theme"));
+        assert_eq!(fs::read(&first).unwrap(), original);
+        let backups = repair_backups(dir.path());
+        assert_eq!(backups.len(), 2);
+        let second = backups.iter().find(|p| **p != first).unwrap();
+        assert_eq!(fs::read(second).unwrap(), changed);
+        // A midnight between loads may start a new day's unsuffixed backup.
+        if second.to_string_lossy().ends_with("-2") {
+            assert!(logged
+                .iter()
+                .any(|m| m.starts_with("Settings repair backup kept:")));
+        }
+    }
+
+    #[test]
+    fn successful_save_resets_reported_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = br#"{"version":7,"font_size":999}"#;
+        fs::write(&path, original).unwrap();
+        let (settings, _) = load(dir.path());
+        save(dir.path(), &settings, false).unwrap();
+        // Removing the backup proves a new attempt as well as a new log.
+        for backup in repair_backups(dir.path()) {
+            fs::remove_file(backup).unwrap();
+        }
+        fs::write(&path, original).unwrap();
+        let mut logged = Vec::new();
+        load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        assert_eq!(logged, ["Settings repaired: font_size"]);
+        let backups = repair_backups(dir.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+    }
+
+    #[test]
+    fn same_day_backups_keep_originals_and_stop_at_nine() {
+        assert_eq!(backup_date(0), "19700101");
+        assert_eq!(backup_date(1_709_164_800), "20240229");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut logged = Vec::new();
+        for number in 1..=9 {
+            backup_repaired_on_day(&path, &[number], "20240229", &mut |m| {
+                logged.push(m.to_owned())
+            })
+            .unwrap();
+        }
+        let backups = repair_backups(dir.path());
+        assert_eq!(backups.len(), 9);
+        for (index, backup) in backups.iter().enumerate() {
+            assert_eq!(fs::read(backup).unwrap(), [index as u8 + 1]);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(backup).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
+        assert!(backups[1].ends_with("settings.json.bak-20240229-2"));
         assert!(logged
             .iter()
-            .any(|m| m.starts_with("Settings repair backup failed:")));
+            .all(|m| m.starts_with("Settings repair backup kept:")));
+        logged.clear();
+        backup_repaired_on_day(&path, &[1], "20240229", &mut |m| logged.push(m.to_owned()))
+            .unwrap();
+        assert!(logged.is_empty());
+        backup_repaired_on_day(&path, &[10], "20240229", &mut |m| logged.push(m.to_owned()))
+            .unwrap();
+        assert_eq!(
+            logged.last().unwrap(),
+            "Settings repair backup limit reached"
+        );
+        assert_eq!(repair_backups(dir.path()), backups);
+        for (index, backup) in backups.iter().enumerate() {
+            assert_eq!(fs::read(backup).unwrap(), [index as u8 + 1]);
+        }
+    }
+
+    #[test]
+    fn backup_fails_when_target_is_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let data = br#"{"version":7,"session":{"windows":[]}}"#;
+        fs::create_dir(dir.path().join("settings.json.bak-20240229")).unwrap();
+        let mut logged = Vec::new();
+        let result =
+            backup_repaired_on_day(&path, data, "20240229", &mut |m| logged.push(m.to_owned()));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn load_repairs_an_empty_session_despite_backup_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, br#"{"version":7,"session":{"windows":[]}}"#).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        // Cover a UTC midnight between preparing the targets and loading settings.
+        for seconds in [now, now + 86_400] {
+            fs::create_dir(
+                dir.path()
+                    .join(format!("settings.json.bak-{}", backup_date(seconds))),
+            )
+            .unwrap();
+        }
+        let mut logged = Vec::new();
+        let (settings, outcome) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        assert!(path.is_file());
+        assert!(
+            logged
+                .iter()
+                .any(|m| m.starts_with("Settings repair backup failed:")),
+            "{logged:?}"
+        );
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        assert!(!settings.session.windows.is_empty());
+        assert_eq!(settings.session.active_window, 0);
+        for window in settings.session.windows {
+            assert!(window.active_tab < window.tabs.len());
+        }
     }
 }

@@ -1,13 +1,16 @@
+import { useRef } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
 import { formatBytes } from "../../i18n";
 import type { DeleteDialogModel } from "../../state/operations";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 
 /**
  * Endgültiges Löschen: Umfang, Warntext, Standardknopf „Abbrechen“. Bestätigt wird nur mit dem
  * Token genau dieses Plans (`controller.confirmDelete` prüft es noch einmal).
  */
 export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reason: "permanent" | "trashFailed" }) {
+  const textRegion = useRef<HTMLDivElement>(null);
   const controller = useController();
   const tr = useT();
   const language = useLanguage();
@@ -17,7 +20,7 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
     model.links > 0 ? tr("dialog.delete.links", { count: model.links }) : null,
   ].filter((part): part is string => part !== null);
   return (
-    <Modal
+    <Modal onKeyDown={event => selectText(event, textRegion.current)}
       role="alertdialog"
       title={tr("dialog.delete.title")}
       onClose={() => controller.closeDialog()}
@@ -31,7 +34,7 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
           </button>
         </>
       }
-    >
+    ><div ref={textRegion} className="dlg-text">
       {reason === "trashFailed" ? <p className="field-error">{tr("ui.dialog.delete.trashFailed")}</p> : null}
       <p>
         <strong>{counts.join(", ")}</strong>
@@ -46,6 +49,6 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
       </ul>
       <p className="field-error">{tr(model.warningKey)}</p>
       <p className="muted">{tr("dialog.delete.partialWarning")}</p>
-    </Modal>
+    </div></Modal>
   );
 }

@@ -4,6 +4,7 @@ import { formatBytes, formatDate, type TranslationKey } from "../../i18n";
 import type { DupesPage, KeepSuggestion, KeepRule, ScanProgress, UsageEntry, UsagePage } from "../../ipc/types";
 import { parentPath, baseName } from "../../state/paths";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 import { useDialogFocus } from "./useDialogFocus";
 const terminal = (s: string) => ["done", "failed", "cancelled"].includes(s);
 /** Runs `step` now and every 150 ms while it resolves to true; the returned cleanup stops the loop (step gets `dead()` to check). */
@@ -137,15 +138,16 @@ export function Confirmation({
   confirm: () => void;
   cancel: () => void;
 }) {
+  const textRegion = useRef<HTMLDivElement>(null);
   const tr = useT(),
     language = useLanguage();
-  return <Modal role="alertdialog" title={tr("dialog.trash.title")} onClose={cancel} footer={<><button className="tb" data-autofocus={confirmDefault ? undefined : true} onClick={cancel}>{tr("action.cancel")}</button><button className="tb danger" data-autofocus={confirmDefault ? true : undefined} onClick={confirm}>{tr("dialog.trash.confirm")}</button></>}><p>{name || names ? tr("dialog.trash.body", {
+  return <Modal onKeyDown={event => selectText(event, textRegion.current)} role="alertdialog" title={tr("dialog.trash.title")} onClose={cancel} footer={<><button className="tb" data-autofocus={confirmDefault ? undefined : true} onClick={cancel}>{tr("action.cancel")}</button><button className="tb danger" data-autofocus={confirmDefault ? true : undefined} onClick={confirm}>{tr("dialog.trash.confirm")}</button></>}><div ref={textRegion} className="dlg-text"><p>{name || names ? tr("dialog.trash.body", {
         name: name ?? names?.[0] ?? "",
         count: names ? count : 1
       }) : tr(similar ? "similar.selectionSummary" : "space.excess", {
         count,
         size: formatBytes(size, language)
-      })}</p>{names && <ul>{names.slice(0, 20).map(path => <li key={path}>{path}</li>)}{names.length > 20 && <li>{tr("dialog.trash.more", { count: names.length - 20 })}</li>}</ul>}<p>{tr("space.undoHint")}</p></Modal>;
+      })}</p>{names && <ul>{names.slice(0, 20).map(path => <li key={path}>{path}</li>)}{names.length > 20 && <li>{tr("dialog.trash.more", { count: names.length - 20 })}</li>}</ul>}<p>{tr("space.undoHint")}</p></div></Modal>;
 }
 export function UsageDialog({
   root,

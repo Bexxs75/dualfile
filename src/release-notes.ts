@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.5.2": {
+    date: "2026-12-06",
+    de: {
+      new: [],
+      improved: ["Sicherung bei Einstellungs-Reparatur: Wird eine Einstellungsdatei erneut beschädigt (zum Beispiel von Hand zurückgespielt), meldet Dualfile das wieder und sichert sie wieder; ein abweichendes Original am selben Tag bleibt als settings.json.bak-JJJJMMTT-2 usw. erhalten, nichts wird überschrieben."],
+      fixed: ["Strg+A markiert in Info-, Neuigkeiten-, Fehler- und Bestätigungsdialogen jetzt nur den Dialogtext statt des ganzen Fensters.", "Die ffmpeg-Prüfung in den Miniatur-Einstellungen blockiert die Anwendung nicht mehr."],
+    },
+    en: {
+      new: [],
+      improved: ["Settings repair backups: if a settings file is damaged again (for example restored by hand), Dualfile reports and backs it up again; a different original on the same day is kept as settings.json.bak-YYYYMMDD-2 and so on, and nothing is overwritten."],
+      fixed: ["Ctrl+A in the About, What's new, error and confirmation dialogs now selects only the dialog's text instead of the whole window.", "The ffmpeg check in the thumbnail settings no longer blocks the application."],
+    },
+  },
   "0.5.1": {
     date: "2026-12-06",
     de: {
