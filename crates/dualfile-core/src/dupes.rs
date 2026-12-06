@@ -189,12 +189,17 @@ fn hash_file(
     }
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 << 10];
-    let ranges = if full {
+    if !full {
+        digest.update(before.len.to_le_bytes());
+    }
+    let ranges = if full || before.len <= 256 << 10 {
         vec![(0, before.len)]
-    } else if before.len > 1 << 20 {
-        vec![(0, 64 << 10), (before.len - (64 << 10), 64 << 10)]
     } else {
-        vec![(0, before.len.min(64 << 10))]
+        vec![
+            (0, 64 << 10),
+            ((before.len - (64 << 10)) / 2, 64 << 10),
+            (before.len - (64 << 10), 64 << 10),
+        ]
     };
     for (offset, mut left) in ranges {
         file.seek(SeekFrom::Start(offset)).map_err(io)?;

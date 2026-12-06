@@ -337,7 +337,7 @@ export function DupesDialog({
       scan.setRunning(!done);
       if (done) {
         const c = await api.dupesSuggest(scan.id!, rule, root);
-        if (!dead() && scan.isCurrent(scan.id!)) setChoices(c);
+        if (!dead() && scan.isCurrent(scan.id!)) setChoices(c.filter(choice => choice.confirmed && !p.groups.some(g => g.groupIndex === choice.groupIndex && !g.confirmed)));
       }
       return !done;
     }, e => {
@@ -354,7 +354,7 @@ export function DupesDialog({
     if (scan.id === null || !page?.ready) return;
     setBusy(true);
     try {
-      setChoices(await api.dupesSuggest(scan.id, value, root));
+      setChoices((await api.dupesSuggest(scan.id, value, root)).filter(c => c.confirmed && !page.groups.some(g => g.groupIndex === c.groupIndex && !g.confirmed)));
     } catch (e) {
       scan.setError(String(e));
     } finally {
@@ -376,14 +376,15 @@ export function DupesDialog({
       setBusy(false);
     }
   };
-  const excessCount = choices.reduce((n, c) => n + c.redundantCount, 0);
-  const excessBytes = choices.reduce((n, c) => n + c.redundantBytes, 0);
+  const confirmedChoices = choices.filter(c => c.confirmed && !page?.groups.some(g => g.groupIndex === c.groupIndex && !g.confirmed));
+  const excessCount = confirmedChoices.reduce((n, c) => n + c.redundantCount, 0);
+  const excessBytes = confirmedChoices.reduce((n, c) => n + c.redundantBytes, 0);
   const remove = async () => {
-    if (scan.id === null) return;
+    if (scan.id === null || !page?.ready || !confirmedChoices.length) return;
     setConfirm(false);
     setBusy(true);
     try {
-      const result = await api.dupesTrash(scan.id, choices.map(({
+      const result = await api.dupesTrash(scan.id, confirmedChoices.map(({
         groupIndex,
         keepPath
       }) => ({
@@ -407,7 +408,7 @@ export function DupesDialog({
   return <><Modal title={tr("dupes.title")} className="space-dialog" onClose={onClose} footer={<><span>{tr("space.excess", {
           count: excessCount,
           size: formatBytes(excessBytes, language)
-        })}</span><button className="tb danger" disabled={!page?.ready || !excessCount || !choices.length || busy || scan.running} onClick={() => setConfirm(true)}>{tr("dupes.trash")}</button></>}><div ref={anchor}>
+        })}</span><button className="tb danger" disabled={!page?.ready || !excessCount || !confirmedChoices.length || busy || scan.running} onClick={() => setConfirm(true)}>{tr("dupes.trash")}</button></>}><div ref={anchor}>
     <p>{tr("dupes.local")}</p><fieldset disabled={scan.running || busy}><legend>{tr("dupes.roots")}</legend>{roots.map((r, i) => <div className="space-root" key={i}><input aria-label={tr("dupes.root", {
               count: i + 1
             })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label><button className="tb" data-autofocus onClick={start}>{tr("dupes.start")}</button></fieldset>
@@ -416,11 +417,12 @@ export function DupesDialog({
               count: page.total,
               size: formatBytes(page.reclaimableBytes, language)
             })}</p><label>{tr("dupes.keep")}<select disabled={busy} value={rule} onChange={e => void applyRule((e.target.value as KeepRule))}>{(["oldest", "newest", "shortestPath", "inFolder"] as const).map(r => <option key={r} value={r}>{tr(`dupes.rule.${r}`)}</option>)}</select></label>
-      <ul className="dupe-groups">{page.groups.map(g => <li key={g.groupIndex}><fieldset disabled={busy}><legend>{tr("dupes.group", {
+      <ul className="dupe-groups">{page.groups.map(g => <li key={g.groupIndex}><fieldset disabled={busy || !g.confirmed}><legend>{tr("dupes.group", {
                     size: formatBytes(g.size, language),
                     count: g.entries.length,
                     reclaimable: formatBytes(g.reclaimableBytes, language)
-                  })}</legend>{g.entries.map(e => <label className="dupe-entry" key={e.path}><input type="radio" name={`keep-${g.groupIndex}`} checked={choices.find(c => c.groupIndex === g.groupIndex)?.keepPath === e.path} onChange={() => setChoices(cs => [...cs.filter(c => c.groupIndex !== g.groupIndex), {
+                  })} — {tr(g.confirmed ? "dupes.confirmed" : "dupes.probable")}</legend>{g.entries.map(e => <label className="dupe-entry" key={e.path}><input type="radio" name={`keep-${g.groupIndex}`} checked={confirmedChoices.find(c => c.groupIndex === g.groupIndex)?.keepPath === e.path} onChange={() => setChoices(cs => [...cs.filter(c => c.groupIndex !== g.groupIndex), {
+                    confirmed: g.confirmed,
                     groupIndex: g.groupIndex,
                     keepPath: e.path,
                     redundantCount: g.entries.filter(other => !other.protected && other.path !== e.path).length,

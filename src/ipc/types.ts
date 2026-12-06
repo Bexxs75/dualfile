@@ -717,11 +717,11 @@ export interface UsagePage { ready: boolean; progress: ScanProgress; seconds: nu
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "inFolder";
 export interface KeepChoice { groupIndex: number; keepPath: string }
 export interface DupeEntry { path: string; modified: number | null; protected: boolean }
-export interface DupeGroup { groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
+export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
 export interface DupesPage { cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
 export interface DupesTrashResult { jobId: number; skipped: { path: string; reason: string }[] }
 
-export interface KeepSuggestion extends KeepChoice { redundantCount: number; redundantBytes: number }
+export interface KeepSuggestion extends KeepChoice { confirmed: boolean; redundantCount: number; redundantBytes: number }
 
 export type SimilarRule = "largestResolution" | "largestFile" | "oldest" | "newest" | "shortestPath";
 export interface SimilarEntry extends DupeEntry { size: number; width: number; height: number; hash: string; distanceToReference: number }
