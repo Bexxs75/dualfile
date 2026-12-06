@@ -1368,6 +1368,8 @@ const en: Record<keyof typeof de, string> = {
   "view.cmd.size.m": "Thumbnail size: Medium",
   "view.cmd.size.l": "Thumbnail size: Large",
   "view.cleared": "Thumbnail cache cleared.",
+  "thumb.video": "Video previews",
+  "thumb.ffmpegMissing": "ffmpeg not found. Install ffmpeg using your system’s package manager or from ffmpeg.org and add it to PATH. Then restart Dualfile.",
   "thumb.ffmpeg": "Video previews need ffmpeg (local files only).",
   "thumb.listLabel": "thumbnails",
   "thumb.remoteOff": "Thumbnails are off on remote locations.",

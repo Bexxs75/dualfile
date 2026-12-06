@@ -1035,7 +1035,7 @@ impl AppState {
             && destination.scheme() == Scheme::Local;
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
-        let policy = settings::load(&self.config_dir).0.verify_policy;
+        let policy = self.load_core_settings().0.verify_policy;
         let verify = crate::verification::mode(&destination, policy);
         self.submit_job_with_lane(
             name,
@@ -1612,8 +1612,12 @@ impl AppState {
             .collect()
     }
 
+    fn load_core_settings(&self) -> (settings::Settings, settings::LoadOutcome) {
+        settings::load_with_diagnostics(&self.config_dir, |message| log::warn!("{message}"))
+    }
+
     pub fn load_settings(&self) -> LoadedSettingsDto {
-        let (loaded, outcome) = settings::load(&self.config_dir);
+        let (loaded, outcome) = self.load_core_settings();
         LoadedSettingsDto {
             settings: SettingsDto::from(&loaded),
             outcome: outcome.into(),
@@ -1629,7 +1633,7 @@ impl AppState {
             self.discovery.set_enabled(false, self.shared.sink.as_ref());
         }
         let _guard = lock(&self.connections.settings_lock);
-        let (current, _) = settings::load(&self.config_dir);
+        let (current, _) = self.load_core_settings();
         let mut updated = settings::Settings::from(new);
         updated.connections = current.connections;
         updated.plugins = current.plugins;

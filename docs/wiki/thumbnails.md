@@ -2,6 +2,8 @@
 
 ## Deutsch
 
+Fehlt ffmpeg, zeigt „Video-Vorschau“ in den Einstellungen einen Installationshinweis (Paketverwaltung oder ffmpeg.org, danach zum PATH hinzufügen und Dualfile neu starten); Video-Kacheln behalten ohne Fehlermeldung ihr Symbol.
+
 Die Miniaturansicht unterstützt JPG/JPEG, PNG, WebP, GIF, BMP, SVG und TIF/TIFF sowie RAW-Dateien (siehe unten).
 TIFF zeigt die erste Seite; 16-Bit-, CMYK- und RGB-Float-Bilder werden für die Vorschau
 konvertiert. Beschädigte oder übergroße Bilder zeigen „Nicht lesbar“.
@@ -48,6 +50,8 @@ Lokale MP4-, MKV-, MOV-, AVI-, WebM- und M4V-Dateien zeigen optional ein Standbi
 Die Video-Dekodierung endet nach höchstens zehn Sekunden; Vorschauen sind höchstens 320 Pixel groß. Die Bildgrößengrenze gilt nicht für lokale Videos. Ab ffmpeg 6 wird ein seekbarer geöffneter Deskriptor verwendet. Ältere Versionen oder Builds mit fehlschlagendem fd-Protokoll nutzen eine nicht seekbare Pipe als Rückfall; MP4/MOV mit Index am Ende können dann ohne Vorschau bleiben. Externe Ressourcen bleiben gesperrt. Defekte Dateien zeigen „Nicht lesbar“. SVGZ, HEIC/HEIF und andere nicht unterstützte Formate behalten ihre Symbole.
 
 ## English
+
+If ffmpeg is missing, “Video previews” in Settings shows installation guidance (system package manager or ffmpeg.org, then add it to PATH and restart Dualfile); video tiles keep their icons without an error message.
 
 Thumbnail view supports JPG/JPEG, PNG, WebP, GIF, BMP, SVG and TIF/TIFF, plus RAW files (see below).
 TIFF previews show the first page; 16-bit, CMYK and RGB float images are converted

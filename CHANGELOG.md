@@ -8,6 +8,13 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 ### Changed
 
 - Release notes: thumbnails on remote locations and network mounts are not loaded automatically by default. The setting "On remote locations" is set to "Ask for each connection", and loading is limited to files up to 5 MB and at most 200 per batch. It can be changed to "Never" or "Always" (#112).
+- Show a detected ffmpeg status and installation guidance beside video preview information in Settings (#107).
+- Expand RAW preview regression coverage (tests only) using synthetic containers; no real camera files were tested (#105).
+
+### Fixed
+
+- Limit Ctrl/Cmd+A in the log viewer and file properties dialog to their text (#109).
+- Explain session repairs with the original window/tab counts in diagnostics and the log; preserve repaired settings in a non-overwriting daily backup (#110).
 
 ## [0.5.0] - 2026-12-05
 

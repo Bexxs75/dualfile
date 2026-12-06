@@ -102,6 +102,7 @@ const COMMANDS: &[&str] = &[
     "similar_thumbnail",
     "thumbnail_get",
     "thumbnail_cancel_batch",
+    "thumbnail_video_available",
     "thumbnail_cache_info",
     "thumbnail_cache_clear",
     "similar_trash",

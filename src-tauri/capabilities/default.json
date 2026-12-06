@@ -127,6 +127,7 @@
     "allow-similar-thumbnail",
     "allow-thumbnail-get",
     "allow-thumbnail-cancel-batch",
+    "allow-thumbnail-video-available",
     "allow-thumbnail-cache-info",
     "allow-thumbnail-cache-clear",
     "allow-similar-trash",

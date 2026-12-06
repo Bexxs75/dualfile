@@ -1829,7 +1829,7 @@ fn raw_orientation_is_applied_exactly_once_and_jpeg_exif_is_the_fallback() {
     segment.extend(((exif.len() + 2) as u16).to_be_bytes());
     segment.extend(exif);
     jpeg.splice(2..2, segment);
-    for ext in ["raf", "dng"] {
+    for ext in RAW_EXTS {
         let path = d.path().join(format!("oriented.{ext}"));
         fs::write(&path, raw_fixture(ext, &jpeg)).unwrap();
         let r = run(&path, &limits(256, false), &cache);
@@ -2298,5 +2298,219 @@ fn svg_opacity_budget_and_nonfinite_scale() {
             run(&path, &limits(256, false), &cache).status,
             ThumbStatus::Unreadable
         );
+    }
+}
+
+#[test]
+fn raw_all_containers_reject_every_truncation_and_forged_lengths() {
+    for ext in RAW_EXTS {
+        let good = raw_fixture(ext, &raw_jpeg(4, 2));
+        for end in 0..good.len() {
+            assert!(
+                matches!(
+                    raw::decode(Cursor::new(&good[..end]), end as u64, &JobHandle::silent()),
+                    Err(Fail::Unreadable)
+                ),
+                "{ext} truncated at {end}"
+            );
+        }
+        let fields: &[usize] = match ext {
+            "raf" => &[84, 88],
+            "cr3" => &[20, 52, 72],
+            _ => &[4, 30, 42],
+        };
+        for &at in fields {
+            let mut bad = good.clone();
+            bad[at..at + 4].fill(0xff);
+            assert!(
+                matches!(
+                    raw::decode(Cursor::new(&bad), bad.len() as u64, &JobHandle::silent()),
+                    Err(Fail::Unreadable)
+                ),
+                "{ext} field {at}"
+            );
+        }
+        let missing = raw_fixture(ext, &[]);
+        assert!(
+            matches!(
+                raw::decode(
+                    Cursor::new(&missing),
+                    missing.len() as u64,
+                    &JobHandle::silent()
+                ),
+                Err(Fail::Unreadable)
+            ),
+            "{ext} missing preview"
+        );
+    }
+}
+
+#[test]
+fn raw_cr3_extended_box_lengths_never_allocate_from_untrusted_size() {
+    for length in [0, 7, 15, u64::MAX] {
+        let mut bytes = raw_box(b"ftyp", b"crx \0\0\0\0crx ");
+        bytes.extend(1u32.to_be_bytes());
+        bytes.extend(b"moov");
+        bytes.extend(length.to_be_bytes());
+        assert!(matches!(
+            raw::decode(
+                Cursor::new(&bytes),
+                bytes.len() as u64,
+                &JobHandle::silent()
+            ),
+            Err(Fail::Unreadable)
+        ));
+    }
+}
+
+#[test]
+fn raw_oversized_preview_is_rejected_before_buffering_for_every_container() {
+    struct MetadataOnly(Cursor<Vec<u8>>);
+    impl Read for MetadataOnly {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            assert!(
+                buffer.len() <= 16,
+                "attempted to buffer an oversized preview"
+            );
+            self.0.read(buffer)
+        }
+    }
+    impl std::io::Seek for MetadataOnly {
+        fn seek(&mut self, position: std::io::SeekFrom) -> io::Result<u64> {
+            self.0.seek(position)
+        }
+    }
+    for ext in RAW_EXTS {
+        let mut bytes = raw_fixture(ext, &raw_jpeg(4, 2));
+        let length = 64 * 1024 * 1024 + 1u32;
+        let (offset, value) = match ext {
+            "raf" => (88, length.to_be_bytes()),
+            "cr3" => {
+                // Keep all enclosing ranges valid in the claimed sparse file.
+                bytes[20..24].copy_from_slice(&(length + 56).to_be_bytes());
+                bytes[52..56].copy_from_slice(&(length + 24).to_be_bytes());
+                (72, length.to_be_bytes())
+            }
+            "nef" => (42, length.to_be_bytes()),
+            _ => (42, length.to_le_bytes()),
+        };
+        bytes[offset..offset + 4].copy_from_slice(&value);
+        assert!(
+            matches!(
+                raw::decode(
+                    MetadataOnly(Cursor::new(bytes)),
+                    128 * MB,
+                    &JobHandle::silent()
+                ),
+                Err(Fail::Unreadable)
+            ),
+            "{ext}"
+        );
+    }
+}
+
+fn raw_jpeg_exif(mut jpeg: Vec<u8>, tiff: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0xff, 0xe1];
+    segment.extend(((tiff.len() + 8) as u16).to_be_bytes());
+    segment.extend(b"Exif\0\0");
+    segment.extend(tiff);
+    jpeg.splice(2..2, segment);
+    jpeg
+}
+
+#[test]
+fn raw_every_format_applies_all_eight_jpeg_exif_orientations() {
+    let pixels = ImageBuffer::from_fn(40, 20, |x, y| Rgb([(x * 5) as u8, (y * 10) as u8, 70]));
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg).encode_image(&pixels).unwrap();
+    for value in 1..=8u16 {
+        let mut metadata = b"II\x2a\0\x08\0\0\0".to_vec();
+        metadata.extend(raw_ifd(&[(0x112, 3, 1, u32::from(value))]));
+        let oriented = raw_jpeg_exif(jpeg.clone(), &metadata);
+        let mut expected = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).unwrap();
+        expected.apply_orientation(image::metadata::Orientation::from_exif(value as u8).unwrap());
+        for ext in RAW_EXTS {
+            let mut bytes = raw_fixture(ext, &oriented);
+            if !matches!(ext, "raf" | "cr3") {
+                // No container override: test the embedded JPEG EXIF for every format.
+                bytes[18..20].fill(0);
+            }
+            let decoded = raw::decode(
+                Cursor::new(&bytes),
+                bytes.len() as u64,
+                &JobHandle::silent(),
+            )
+            .unwrap_or_else(|_| panic!("{ext} orientation {value}"));
+            assert_eq!(
+                decoded.to_rgb8(),
+                expected.to_rgb8(),
+                "{ext} orientation {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn raw_every_container_with_multiple_previews_selects_the_expected_image() {
+    let small = raw_jpeg(4, 2);
+    let large = raw_jpeg(40, 20);
+    for ext in RAW_EXTS {
+        for large_first in [false, true] {
+            let (first, second) = if large_first {
+                (&large, &small)
+            } else {
+                (&small, &large)
+            };
+            let bytes = match ext {
+                "cr3" => {
+                    let mut bytes = raw_cr3(first);
+                    bytes.extend(&raw_cr3(second)[20..]);
+                    bytes
+                }
+                "raf" => {
+                    // RAF has one primary JPEG pointer. Its EXIF thumbnail is a second
+                    // embedded preview and must never replace the designated primary.
+                    let mut tiff = b"II\x2a\0\x08\0\0\0".to_vec();
+                    tiff.extend(raw_ifd(&[]));
+                    tiff[10..14].copy_from_slice(&14u32.to_le_bytes());
+                    tiff.extend(raw_ifd(&[
+                        (0x201, 4, 1, 44),
+                        (0x202, 4, 1, second.len() as u32),
+                    ]));
+                    tiff.extend(second);
+                    raw_fixture(ext, &raw_jpeg_exif(first.clone(), &tiff))
+                }
+                _ => {
+                    let be = ext == "nef";
+                    let magic = match ext {
+                        "orf" => 0x4f52,
+                        "rw2" => 85,
+                        _ => 42,
+                    };
+                    let encode_offset = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+                    let mut bytes = raw_tiff(magic, first, 1, be);
+                    let next = bytes.len() as u32;
+                    bytes[46..50].copy_from_slice(&encode_offset(next));
+                    let mut following = raw_tiff(magic, second, 1, be).split_off(8);
+                    following[22..26].copy_from_slice(&encode_offset(next + 42));
+                    bytes.extend(following);
+                    bytes
+                }
+            };
+            let decoded = raw::decode(
+                Cursor::new(&bytes),
+                bytes.len() as u64,
+                &JobHandle::silent(),
+            )
+            .unwrap_or_else(|_| panic!("{ext} large_first={large_first}"));
+            let expected = if ext == "raf" { first } else { &large };
+            let expected =
+                image::load_from_memory_with_format(expected, ImageFormat::Jpeg).unwrap();
+            assert_eq!(
+                decoded.to_rgb8(),
+                expected.to_rgb8(),
+                "{ext} large_first={large_first}"
+            );
+        }
     }
 }

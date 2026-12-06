@@ -1,11 +1,14 @@
+import { useRef } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
 import type { Entry } from "../../ipc/types";
 import { createTranslator, formatBytes, formatDate } from "../../i18n";
 import { fileType } from "../../state/sort";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 
 export function PropertiesDialog({ entry, path }: { entry: Entry; path: string }) {
   const controller = useController();
+  const details = useRef<HTMLDListElement>(null);
   const tr = useT();
   const language = useLanguage();
   const kind =
@@ -19,6 +22,7 @@ export function PropertiesDialog({ entry, path }: { entry: Entry; path: string }
   return (
     <Modal
       title={tr("dialog.properties.title")}
+      onKeyDown={event => selectText(event, details.current)}
       onClose={() => controller.closeDialog()}
       footer={
         <button type="button" className="tb primary" data-autofocus onClick={() => controller.closeDialog()}>
@@ -26,7 +30,7 @@ export function PropertiesDialog({ entry, path }: { entry: Entry; path: string }
         </button>
       }
     >
-      <dl className="props">
+      <dl className="props" tabIndex={-1} ref={details}>
         <dt>{tr("dialog.properties.name")}</dt>
         <dd>{entry.name}</dd>
         <dt>{tr("dialog.properties.kind")}</dt>

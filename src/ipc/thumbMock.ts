@@ -6,7 +6,7 @@ import type { Entry, ThumbResult } from "./types";
 import { parseRemotePath } from "../state/paths";
 import { MB, REMOTE_MAX_BYTES, REMOTE_MAX_FILES, THUMB_EXTENSIONS } from "../state/thumbs";
 
-type Api = Pick<DualfileApi, "thumbnailGet" | "thumbnailCancelBatch" | "thumbnailCacheInfo" | "thumbnailCacheClear">;
+type Api = Pick<DualfileApi, "thumbnailVideoAvailable" | "thumbnailGet" | "thumbnailCancelBatch" | "thumbnailCacheInfo" | "thumbnailCacheClear">;
 export interface ThumbMockHooks {
   resolve(path: string): string;
   entry(path: string): Entry;
@@ -106,6 +106,7 @@ export function createThumbMock(hooks: ThumbMockHooks): Api {
       return { status: "ok", mime: "image/png", ...picture };
     },
     async thumbnailCancelBatch(batch) { cancelled.add(batch); remoteSeen.delete(batch); },
+    async thumbnailVideoAvailable() { return true; },
     async thumbnailCacheInfo() { return { bytes: [...made.values()].reduce((n, v) => n + v, 0), files: made.size }; },
     async thumbnailCacheClear() { made.clear(); remoteSeen = new Map(); },
   };

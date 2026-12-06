@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-thumbnail-video-available"
+description = "Enables the thumbnail_video_available command without any pre-configured scope."
+commands.allow = ["thumbnail_video_available"]
+
+[[permission]]
+identifier = "deny-thumbnail-video-available"
+description = "Denies the thumbnail_video_available command without any pre-configured scope."
+commands.deny = ["thumbnail_video_available"]

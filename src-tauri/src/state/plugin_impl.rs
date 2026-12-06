@@ -101,7 +101,7 @@ impl AppState {
     }
 
     fn stored_plugins(&self) -> Vec<PluginEntry> {
-        let (loaded, outcome) = settings::load(&self.config_dir);
+        let (loaded, outcome) = self.load_core_settings();
         match outcome {
             LoadOutcome::NewerVersion(_) => Vec::new(),
             _ => loaded.plugins,
@@ -175,7 +175,7 @@ impl AppState {
     /// started (that happens at first use), and plugins confirmed to run without the sandbox
     /// are not touched at all: they need the user's activation again.
     pub(super) fn restore_plugins(&self) {
-        let (loaded, outcome) = settings::load(&self.config_dir);
+        let (loaded, outcome) = self.load_core_settings();
         if matches!(outcome, LoadOutcome::NewerVersion(_)) {
             return;
         }

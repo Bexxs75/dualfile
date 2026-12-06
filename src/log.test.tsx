@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { setupApp } from "./test-utils";
 
@@ -73,4 +73,71 @@ test("Toast: nur Fehler haben den Knopf; Fehler werden geloggt, ein Fehler dabei
   await app.user.click(screen.getByRole("button", { name: "Details in der Logdatei" }));
   expect(await screen.findByRole("dialog", { name: "Logdatei" })).toBeInTheDocument();
   expect(app.runtime.store.getState().toasts.filter(t => t.kind === "error")).toHaveLength(0);
+});
+
+test.each(["ctrlKey", "metaKey"] as const)("Log select-all stays inside the viewer (%s)", async modifier => {
+  const text = "ERROR ~/a <server-1>\nsecond line";
+  const app = await setupApp({ wrap: api => ({ ...api, logRead: async () => text }) });
+  act(() => app.runtime.controller.openDialog({ kind: "log" }));
+  const viewer = await screen.findByRole("region", { name: "Inhalt der Logdatei" });
+  await waitFor(() => expect(viewer.textContent).toBe(text));
+  // Copy is disabled while loading; the initial fallback focus must also stay in the dialog.
+  const initial = document.activeElement as HTMLElement;
+  expect(app.dialog()).toContainElement(initial);
+  expect(fireEvent.keyDown(initial, { key: "a", [modifier]: true })).toBe(false);
+  expect(window.getSelection()?.toString()).toBe(text);
+  const checkbox = screen.getByRole("checkbox");
+  checkbox.focus();
+  expect(checkbox).toHaveFocus();
+  window.getSelection()?.removeAllRanges();
+  expect(fireEvent.keyDown(checkbox, { key: "a", [modifier]: true })).toBe(false);
+  expect(window.getSelection()?.toString()).toBe(text);
+  expect(window.getSelection()?.getRangeAt(0).commonAncestorContainer).toBe(viewer);
+  const button = screen.getByRole("button", { name: "Kopieren" });
+  button.focus();
+  expect(button).toHaveFocus();
+  expect(fireEvent.keyDown(button, { key: "a", [modifier]: true })).toBe(false);
+  expect(window.getSelection()?.toString()).toBe(text);
+  expect(window.getSelection()?.getRangeAt(0).commonAncestorContainer).toBe(viewer);
+  expect(fireEvent.keyDown(viewer, { key: "a" })).toBe(true);
+  window.getSelection()?.removeAllRanges();
+});
+
+test.each(["ctrlKey", "metaKey"] as const)("properties select-all from the default button stays within the details (%s)", async modifier => {
+  const app = await setupApp();
+  act(() => app.runtime.controller.openDialog({ kind: "properties", path: "/example/file.txt", entry: {
+    name: "file.txt", kind: "file", size: 12, modified: null, mode: null,
+    hidden: false, linkTarget: null, brokenLink: false, error: null,
+  } }));
+  const details = app.dialog().querySelector(".props") as HTMLElement;
+  expect(details.tabIndex).toBe(-1);
+  const button = app.dialog().querySelector("[data-autofocus]") as HTMLElement;
+  expect(button).toHaveFocus();
+  expect(fireEvent.keyDown(button, { key: "a", [modifier]: true })).toBe(false);
+  expect(window.getSelection()?.getRangeAt(0).commonAncestorContainer).toBe(details);
+  expect(window.getSelection()?.toString()).toContain("/example/file.txt");
+  window.getSelection()?.removeAllRanges();
+});
+
+test.each(["input", "textarea", "contenteditable"])("dialog select-all leaves %s editing native", async kind => {
+  const app = await setupApp({ wrap: api => ({ ...api, logRead: async () => "log content" }) });
+  act(() => app.runtime.controller.openDialog({ kind: "log" }));
+  const viewer = await screen.findByRole("region", { name: "Inhalt der Logdatei" });
+  await waitFor(() => expect(viewer).toHaveTextContent("log content"));
+  const input = document.createElement(kind === "contenteditable" ? "div" : kind);
+  if (kind === "contenteditable") input.setAttribute("contenteditable", "true");
+  else (input as HTMLInputElement).value = "editable content";
+  app.dialog().append(input);
+  input.focus();
+  for (const modifier of ["ctrlKey", "metaKey"]) {
+    expect(fireEvent.keyDown(input, { key: "a", [modifier]: true })).toBe(true);
+    expect(window.getSelection()?.toString()).not.toBe("log content");
+  }
+  if (kind !== "contenteditable") {
+    await app.user.keyboard("{Control>}a{/Control}");
+    const field = input as HTMLInputElement;
+    expect(field.selectionStart).toBe(0);
+    expect(field.selectionEnd).toBe(field.value.length);
+  }
+  input.remove();
 });

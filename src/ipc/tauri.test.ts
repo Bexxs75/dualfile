@@ -54,6 +54,7 @@ describe("Befehle: Name und Argumentform", () => {
     ["similarTrash", a=>a.similarTrash(3,[{groupIndex:1,trashPaths:["/chosen/a"]}]), "similar_trash", {id:3,choices:[{groupIndex:1,trashPaths:["/chosen/a"]}]}],
     ["thumbnailGet", a=>a.thumbnailGet(7,"/chosen/a.jpg",false), "thumbnail_get", {batch:7,location:"/chosen/a.jpg",allowRemote:false}],
     ["thumbnailCancelBatch", a=>a.thumbnailCancelBatch(7), "thumbnail_cancel_batch", {batch:7}],
+    ["thumbnailVideoAvailable", a=>a.thumbnailVideoAvailable(), "thumbnail_video_available", undefined],
     ["thumbnailCacheInfo", a=>a.thumbnailCacheInfo(), "thumbnail_cache_info", undefined],
     ["thumbnailCacheClear", a=>a.thumbnailCacheClear(), "thumbnail_cache_clear", undefined],
     ["spaceFree", a => a.spaceFree("/chosen"), "space_free", {path: "/chosen"}],
