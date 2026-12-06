@@ -387,6 +387,7 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
                   <td className="old">{row.oldName}</td>
                   <td className="new">{row.newName}</td>
                   <td className="st">
+                    {row.missingMetadata && <span className="field-error">{tr("multirename.missingMetadata")} </span>}
                     {row.status === "error" && row.errorKey ? (
                       <span className="field-error">{tr(row.errorKey, row.errorParams)}</span>
                     ) : (

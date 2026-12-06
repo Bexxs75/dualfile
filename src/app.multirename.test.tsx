@@ -447,3 +447,28 @@ describe("Fokusfalle und Beschriftung", () => {
     expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
   });
 });
+
+test("named metadata warns visibly and cannot rename an empty base", async () => {
+  const app = await setupApp({ left: DOCS });
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  await screen.findByRole("dialog");
+  setField("Maske für den Namen", "[N]-{tag:artist}");
+  await waitFor(() => expect(previewRows()[0]).toHaveTextContent("Metadaten fehlen"));
+  expect(newNames()).toEqual(["notizen-.txt"]);
+  setField("Maske für den Namen", "{tag:artist}");
+  await waitFor(() => expect(renameButton()).toBeDisabled());
+  expect(previewRows()[0]).toHaveAttribute("data-status", "error");
+});
+
+test("loaded named metadata reaches the dialog preview", async () => {
+  const app = await setupApp({ left: DOCS });
+  vi.spyOn(app.api, "mediaTags").mockResolvedValue([{ taken: "", originalTaken: "2024:02:29 12:34:56", camera: "", artist: "Künstler", album: "Album", title: "Titel", track: 7 }]);
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  await screen.findByRole("dialog");
+  setField("Maske für den Namen", "{exif:Datum}-{tag:Künstler}-{tag:Titel}");
+  await waitFor(() => expect(newNames()).toEqual(["2024-02-29-Künstler-Titel.txt"]));
+  expect(renameButton()).toBeEnabled();
+  expect(previewRows()[0]).not.toHaveTextContent("Metadaten fehlen");
+});

@@ -22,6 +22,8 @@ const MAX_FIELD_CHARS: usize = 240;
 pub struct MediaTags {
     /// EXIF DateTimeOriginal as `"YYYY:MM:DD HH:MM:SS"`, empty when absent.
     pub taken: String,
+    /// Strict capture date for the named placeholder, without the legacy fallback.
+    pub original_taken: String,
     /// Camera make and model, empty when absent.
     pub camera: String,
     pub artist: String,
@@ -80,6 +82,7 @@ fn read_exif(path: &Path, tags: &mut MediaTags) {
             })
             .filter(|s| !s.is_empty())
     };
+    tags.original_taken = ascii(exif::Tag::DateTimeOriginal).unwrap_or_default();
     if let Some(taken) = ascii(exif::Tag::DateTimeOriginal).or_else(|| ascii(exif::Tag::DateTime)) {
         tags.taken = taken;
     }
@@ -161,6 +164,25 @@ mod tests {
 
         let tags = read_tags(&path);
         assert_eq!(tags.taken, "2021:07:15 14:32:08");
+        assert!(tags.original_taken.is_empty());
+    }
+
+    #[test]
+    fn original_capture_date_is_distinct_from_legacy_datetime() {
+        // IFD0 points to an EXIF IFD containing DateTimeOriginal (0x9003).
+        let mut tiff = vec![
+            0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0,
+            0, 0, 1, 0, 3, 0x90, 2, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        tiff.extend_from_slice(b"2024:02:29 12:34:56\0");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.tiff");
+        std::fs::write(&path, &tiff).unwrap();
+        let tags = read_tags(&path);
+        assert_eq!(tags.original_taken, "2024:02:29 12:34:56");
+        assert_eq!(tags.taken, tags.original_taken);
+        std::fs::write(&path, &tiff[..15]).unwrap();
+        assert_eq!(read_tags(&path), MediaTags::default());
     }
 
     #[test]

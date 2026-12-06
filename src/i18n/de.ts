@@ -1167,6 +1167,8 @@ const de = {
   "multirename.error.unopened": "Eine Klammer „]“ hat keine Gegenstelle („]]“ ergibt eine wörtliche Klammer).",
   "multirename.error.noDate": "Der Eintrag hat keine Änderungszeit für den Platzhalter [{token}].",
   "multirename.error.noExifDate": "Kein EXIF-Aufnahmedatum für den Platzhalter [{token}].",
+  "multirename.missingMetadata": "Metadaten fehlen (leerer Platzhalter).",
+  "multirename.ph.exifDate": "Aufnahmedatum (JJJJ-MM-TT, DateTimeOriginal)",
   "multirename.error.tagsLoading": "Die EXIF-/ID3-Daten werden noch geladen …",
   "multirename.error.counterRange": "Der Zähler liegt außerhalb des erlaubten Bereichs.",
   "multirename.error.counterInvalid": "Zähler: ganze Zahlen eingeben (Start 0 oder größer, Stellen 1 bis 9).",

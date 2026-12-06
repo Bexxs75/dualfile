@@ -59,6 +59,8 @@ export interface FileInfo {
 export interface MediaTags {
   /** EXIF-Aufnahmezeitpunkt als "YYYY:MM:DD HH:MM:SS", leer wenn nicht vorhanden. */
   taken: string;
+  /** Strict EXIF DateTimeOriginal, without the legacy DateTime fallback. */
+  originalTaken?: string;
   camera: string;
   artist: string;
   title: string;
