@@ -163,6 +163,7 @@ fn entry_from(listed: &PluginEntry, problem: Option<&'static str>) -> Entry {
         hidden: listed.name.starts_with('.'),
         link_target: None,
         broken_link: false,
+        target_kind: None,
         error: problem.map(str::to_owned),
     }
 }

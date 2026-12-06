@@ -255,6 +255,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     {
         return Err(bad_settings("Miniaturen"));
     }
+    if !(500..=3000).contains(&s.spring_load_delay_ms) {
+        return Err(bad_settings("Spring-Loading"));
+    }
     if !["auto", "bash", "login"].contains(&s.terminal_shell.as_str()) {
         return Err(bad_settings("Terminal-Shell"));
     }
@@ -650,6 +653,8 @@ mod tests {
             accent: "#4f8cff".into(),
             accent_automatic: false,
             show_parent_entry: true,
+            spring_load: true,
+            spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
             thumb_remember_view: true,
             thumb_max_file_mb: 256,

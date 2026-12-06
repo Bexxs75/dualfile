@@ -502,6 +502,7 @@ fn entry_from(name: String, is_collection: bool, size: u64) -> Entry {
         hidden: false,
         link_target: None,
         broken_link: false,
+        target_kind: None,
         error: None,
     }
 }

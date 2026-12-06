@@ -487,6 +487,8 @@ export interface Settings {
   accent: string;
   accentAutomatic?: boolean;
   showParentEntry?: boolean;
+  springLoad?: boolean;
+  springLoadDelayMs?: number;
   /** Höhe (px) des eingebetteten Terminals; fehlt der Wert, gilt 260. */
   terminalHeight?: number;
   /** Shell des eingebetteten Terminals: "auto" (fish mit Vorschlägen, sonst bash/sh), "bash" (immer schlichte bash/sh) oder "login" (eigene $SHELL mit Konfiguration). Fehlt der Wert, gilt "login". */
@@ -791,7 +793,7 @@ export interface SystemPlace {
 }
 
 export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */

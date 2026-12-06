@@ -1008,6 +1008,14 @@ const de = {
   "tip.settings": "Einstellungen",
 
   // Ergänzungen B1 (Oberfläche)
+  "settings.springLoad": "Ordner beim Ziehen automatisch öffnen",
+  "settings.springLoad.help": "Bleibt der Zeiger beim Ziehen über einem Ordner, Pfadabschnitt oder Ort stehen, wechselt das andere Fenster dorthin.",
+  "settings.springLoadDelayMs": "Wartezeit bis zum Öffnen beim Ziehen",
+  "ui.drag.unavailable": "Hier nicht ablegbar",
+  "ui.drag.readOnly": "Ziel ist schreibgeschützt",
+  "ui.drag.countOne": "{count} Element",
+  "ui.drag.count": "{count} Elemente",
+  "ui.drag.more": "+{count} weitere",
   "ui.drag.copy": "Kopieren nach {target}",
   "ui.drag.move": "Verschieben nach {target}",
   "ui.drag.shiftHint": "Umschalt gedrückt halten zum Verschieben",

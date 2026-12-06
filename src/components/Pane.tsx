@@ -1,3 +1,4 @@
+import { dragLeaveKind, handleDragHover } from "./dragInteraction";
 import { FilterControls } from "./FilterChips";
 import { hasChips } from "../state/filter";
 import { useEffect, useState, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -128,6 +129,9 @@ function PathBar({ w }: { w: WinIdx }) {
   const places = useAppState(state => state.places);
   const drives = places?.drives ?? [];
   const crumbs = crumbsOf(path, connections);
+  // Pfadabschnitte sind Ablageziele (#79): hervorgehoben wie Ordnerzeilen, pulsierend während der Spring-Loading-Wartezeit.
+  const dropCrumb = useAppState(state => (state.drag?.hover?.key.startsWith(`crumb:${w}:`) && state.drag.folder ? state.drag.folder.path : null));
+  const springCrumb = useAppState(state => { const prefix = `crumb:${w}:`; return state.drag?.spring?.startsWith(prefix) ? state.drag.spring.slice(prefix.length) : null; });
   const remote = parseRemotePath(path);
   const connection = remote ? connections[remote.id] : undefined;
   const archive = isArchivePath(path);
@@ -206,6 +210,19 @@ function PathBar({ w }: { w: WinIdx }) {
                 aria-current={index === crumbs.length - 1 ? "location" : undefined}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void controller.navigateTo(w, crumb.path)}
+                className={[dropCrumb === crumb.path ? "drop-into" : "", springCrumb === crumb.path ? "spring-loading" : ""].filter(Boolean).join(" ") || undefined}
+                onDragEnter={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
+                onDragOver={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
+                onDragLeave={(event) => {
+                  const left = dragLeaveKind(event);
+                  if (left !== "no") controller.dragLeave(`crumb:${w}:${crumb.path}`, left === "deferred");
+                }}
+                onDrop={(event) => {
+                  // Übernimmt der Abschnitt das Ablegen nicht (eigener Quellordner, Drag von außen), bleibt es beim Fenster.
+                  if (!controller.dropOnPath(w, crumb.path, event.shiftKey)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
               >
                 {crumb.label}
               </button>

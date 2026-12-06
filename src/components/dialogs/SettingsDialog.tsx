@@ -195,7 +195,7 @@ function SettingControl({ entry, query }: { entry: SettingEntry; query: string }
   </>;
   if (entry.kind === "range") {
     const disabled = id === "paneTintStrength" && !settings.paneColorLeft && !settings.paneColorRight;
-    const unit = id === "paneTintStrength" ? "%" : id === "thumbCacheLimitMb" ? " MB" : " px";
+    const unit = id === "springLoadDelayMs" ? " ms" : id === "paneTintStrength" ? "%" : id === "thumbCacheLimitMb" ? " MB" : " px";
     return <><div className="range"><input id={`setting-${id}`} type="range" min={entry.min} max={entry.max} step={entry.step} value={Number(value)} disabled={disabled} aria-valuetext={`${value}${unit}`} onChange={e => change(Number(e.target.value))} /><output htmlFor={`setting-${id}`}>{String(value)}{unit}</output></div>{disabled && <p className="field-help">{tr("settings.choosePaneColor")}</p>}</>;
   }
   if (id === "settingsWindowSizeMode") {

@@ -1,3 +1,4 @@
+import { dropFolderName, springFolderName } from "./dragInteraction";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
@@ -71,13 +72,14 @@ interface RowProps {
   order: ColumnKey[];
   local: boolean;
   dropInto: boolean;
+  springLoading: boolean;
   /** Only for the focus row while it lies outside the rendered window. */
   style?: CSSProperties;
 }
 
-const Row = memo(function Row({ w, index, entry, selected, current, language, extCol, order, local, dropInto, style }: RowProps) {
+const Row = memo(function Row({ w, index, entry, selected, current, language, extCol, order, local, dropInto, springLoading, style }: RowProps) {
   const isDir = entry.kind === "dir";
-  const classes = ["row", entry.name === ".." ? "parent-entry" : "", isDir ? "d" : "", entry.kind === "symlink" ? "l" : "", entry.brokenLink ? "broken" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", extCol ? "ext-split" : "", dropInto ? "drop-into" : ""]
+  const classes = ["row", entry.name === ".." ? "parent-entry" : "", isDir ? "d" : "", entry.kind === "symlink" ? "l" : "", entry.brokenLink ? "broken" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", extCol ? "ext-split" : "", dropInto ? "drop-into" : "", springLoading ? "spring-loading" : ""]
     .filter(Boolean)
     .join(" ");
   const ext = extCol && !isDir && entry.name !== ".." ? fileType(entry.name) : "";
@@ -142,7 +144,8 @@ export function FileList({ w }: { w: WinIdx }) {
     [settings.showPermissionsColumn, settings.showUidColumn, settings.showGidColumn]);
   const hasOwners = owners.some(Boolean);
   const extCol = useAppState((state) => state.settings.extensionColumn === true);
-  const dropFolder = useAppState((state) => (state.drag?.folder?.w === w ? state.drag.folder.name : null));
+  const dropFolder = useAppState((state) => dropFolderName(state, w));
+  const springFolder = useAppState((state) => springFolderName(state, w));
   const mode = extCol ? "ext" : "normal";
   const savedWidths = allWidthsFor(settings, mode);
   const defaults = [...COLUMN_DEFAULTS[mode], ...OWNER_DEFAULTS];
@@ -373,7 +376,7 @@ export function FileList({ w }: { w: WinIdx }) {
         extCol={extCol}
         order={visibleOrder}
         local={local}
-        dropInto={dropFolder === entry.name}
+        dropInto={dropFolder === entry.name} springLoading={springFolder === entry.name}
         style={style}
       />
     );
