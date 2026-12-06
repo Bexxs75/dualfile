@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "dualfile-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -629,14 +629,14 @@ dependencies = [
 
 [[package]]
 name = "dualfile-platform"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "dualfile-plugin"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64ct",
  "dualfile-core",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "dualfile-remote"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "dualfile-core",
  "nfs3_client",

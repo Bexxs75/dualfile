@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.5.3": {
+    date: "2026-12-06",
+    de: {
+      new: ["Ziehen: Hält man eine Auswahl etwa 1,25 s über einem Ordner, Pfadabschnitt oder Ort der Seitenleiste, wechselt das andere Fenster dorthin (in den Einstellungen abschaltbar, Wartezeit 0,5 bis 3 s). Pfadabschnitte nehmen Ablagen an, und eine Anzeige zeigt, was wohin gezogen wird.", "Filter-Chips (Typ, Größe, Änderung, Endung) über der Dateiliste und gespeicherte Filter in Seitenleiste und Befehlspalette.", "Mehrfach-Umbenennen: neue Platzhalter für das EXIF-Aufnahmedatum ({exif:date}) und die ID3-Tags Künstler, Album, Titel und Nummer ({tag:artist} usw.); Dateien ohne diese Angaben werden markiert."],
+      improved: ["Duplikate suchen: Ein schneller Stichproben-Hash grenzt die Kandidaten vor dem vollständigen Vergleich ein; nur vollständig bestätigte Gruppen lassen sich auswählen und in den Papierkorb legen."],
+      fixed: ["Mehrfach-Umbenennen: Die EXIF-/ID3-Platzhalter (auch das alte [XY]) blieben im installierten Programm leer.", "RAW-Vorschau: Canon-CR2-Dateien zeigen jetzt ihr eingebettetes Vorschaubild.", "Filter-Chips: Ein Link auf einen Ordner wird nach seinem Ziel eingeordnet, nicht nach seinem Namen."],
+    },
+    en: {
+      new: ["Dragging: holding a selection for about 1.25 s over a folder, path segment or sidebar place switches the other pane there (can be turned off in Settings, delay 0.5 to 3 s). Path segments accept drops, and an overlay shows what is dragged and where.", "Filter chips (type, size, modified, extension) above the file list and saved filters in the sidebar and command palette.", "Multi-rename: new placeholders for the EXIF capture date ({exif:date}) and the ID3 tags artist, album, title and track ({tag:artist} and so on); files without that metadata are flagged."],
+      improved: ["Find duplicates: a quick sample hash narrows the candidates before the full comparison; only fully confirmed groups can be selected and trashed."],
+      fixed: ["Multi-rename: the EXIF/ID3 placeholders (including the old [XY]) stayed empty in the installed app.", "RAW preview: Canon CR2 files now show their embedded preview image.", "Filter chips: a link to a folder is classified by its target, not by its name."],
+    },
+  },
   "0.5.2": {
     date: "2026-12-06",
     de: {
