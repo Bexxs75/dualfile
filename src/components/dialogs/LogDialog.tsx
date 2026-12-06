@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { logSaveDir } from "../../app/settingsWindow";
 import { useAppState, useController, useRuntime, useT } from "../../app/context";
 import { Modal } from "../Modal";
+import { selectText } from "./selectText";
 
 /** Platzhalter der Anonymisierung (`<server-1>` …) und das gekürzte Home (`~/`) werden grün markiert. */
 const REPLACED = /(<(?:benutzer|rechner|email|server-\d+)>|~(?=\/))/g;
@@ -57,7 +58,7 @@ export function LogDialog({ saveDir }: { saveDir?: string } = {}) {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
 
-  return <Modal title={tr("log.title")} wide onClose={close} footer={<>
+  return <Modal title={tr("log.title")} wide onClose={close} onKeyDown={event => selectText(event, viewer.current)} footer={<>
     {note && <span className="log-note" role="status">{note}</span>}
     <button className="tb" onClick={() => void save()}>{tr("log.save")}</button>
     <button className="tb primary" data-autofocus disabled={!text} onClick={() => void copy()}>{tr("log.copy")}</button>

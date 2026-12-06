@@ -1365,6 +1365,8 @@ const de = {
   "view.cmd.size.m": "Miniaturgröße: Mittel",
   "view.cmd.size.l": "Miniaturgröße: Groß",
   "view.cleared": "Miniatur-Cache geleert.",
+  "thumb.video": "Video-Vorschau",
+  "thumb.ffmpegMissing": "ffmpeg nicht gefunden. Installiere ffmpeg über die Paketverwaltung deines Systems oder von ffmpeg.org und füge es dem PATH hinzu. Starte Dualfile danach neu.",
   "thumb.ffmpeg": "Video-Vorschau braucht ffmpeg (nur lokale Dateien).",
   "thumb.listLabel": "Miniaturen",
   "thumb.remoteOff": "Miniaturen sind an Fernzielen aus.",

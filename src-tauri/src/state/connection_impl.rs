@@ -79,7 +79,7 @@ impl Drop for ConnectingGuard<'_> {
 impl AppState {
     /// The settings as stored; a file of a newer version is never touched.
     pub(super) fn load_for_update(&self) -> Result<Settings, UiError> {
-        let (loaded, outcome) = settings::load(&self.config_dir);
+        let (loaded, outcome) = self.load_core_settings();
         if let LoadOutcome::NewerVersion(_) = outcome {
             return Err(UiError::new(
                 "unsupported",
@@ -90,7 +90,7 @@ impl AppState {
     }
 
     fn profile(&self, id: &str) -> Result<ConnectionProfile, UiError> {
-        let (loaded, _) = settings::load(&self.config_dir);
+        let (loaded, _) = self.load_core_settings();
         loaded
             .connections
             .into_iter()
@@ -168,7 +168,7 @@ impl AppState {
 
     pub fn connections_list(&self) -> Vec<ConnectionEntryDto> {
         self.prune_active();
-        let (loaded, _) = settings::load(&self.config_dir);
+        let (loaded, _) = self.load_core_settings();
         loaded
             .connections
             .iter()
@@ -178,7 +178,7 @@ impl AppState {
 
     /// Hosts of the saved profiles (nothing else), for hiding them in a shared log.
     pub fn connection_hosts(&self) -> Vec<String> {
-        let (loaded, _) = settings::load(&self.config_dir);
+        let (loaded, _) = self.load_core_settings();
         loaded
             .connections
             .into_iter()

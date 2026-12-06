@@ -59,6 +59,6 @@ impl AppState {
     }
 
     fn thumb_limits(&self) -> BatchLimits {
-        BatchLimits::from_settings(&settings::load(&self.config_dir).0)
+        BatchLimits::from_settings(&self.load_core_settings().0)
     }
 }

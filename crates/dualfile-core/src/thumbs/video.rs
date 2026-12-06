@@ -28,7 +28,7 @@ fn find_program(search: &std::ffi::OsStr) -> Option<PathBuf> {
     )
 }
 
-pub(super) fn available() -> bool {
+pub fn available() -> bool {
     find_program(&std::env::var_os("PATH").unwrap_or_default()).is_some()
 }
 
@@ -302,6 +302,18 @@ mod tests {
             Some(dir.path()),
             timeout,
         )
+    }
+
+    #[test]
+    fn availability_search_requires_an_executable_in_an_absolute_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(find_program(dir.path().as_os_str()).is_none());
+        let program = dir.path().join("ffmpeg");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(find_program(dir.path().as_os_str()).is_none());
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(find_program(dir.path().as_os_str()), Some(program));
     }
 
     #[test]

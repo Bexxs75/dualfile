@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.5.1": {
+    date: "2026-12-06",
+    de: {
+      new: ["Video-Vorschau: In den Einstellungen zeigt Dualfile jetzt, ob ffmpeg gefunden wurde, und erklärt, wie man es installiert."],
+      improved: ["Miniaturansichten von Fernzielen und Netzwerk-Laufwerken werden standardmäßig nicht automatisch geladen: Die Einstellung „An Fernzielen“ steht auf „Je Verbindung fragen“, und geladen werden nur Dateien bis 5 MB, höchstens 200 pro Durchgang. Sie lässt sich auf „Nie“ oder „Immer“ umstellen.", "Werden beschädigte Einstellungen repariert, nennt die Meldung jetzt den Grund, er steht auch im Log, und die ursprüngliche Datei bleibt als settings.json.bak-JJJJMMTT erhalten."],
+      fixed: ["Logdatei- und Eigenschaften-Dialog: Strg+A markiert jetzt nur den Text des Dialogs statt des ganzen Fensters."],
+    },
+    en: {
+      new: ["Video thumbnails: Settings now show whether ffmpeg was found and how to install it if it is missing."],
+      improved: ["Thumbnails on remote locations and network mounts are not loaded automatically by default: the setting \"On remote locations\" is set to \"Ask for each connection\", and only files up to 5 MB, at most 200 per batch, are loaded. You can change it to \"Never\" or \"Always\".", "When damaged settings are repaired, the message now names the cause, it is also written to the log, and the original file is kept as settings.json.bak-YYYYMMDD."],
+      fixed: ["Log and file properties dialogs: Ctrl+A now selects only the dialog's text instead of the whole window."],
+    },
+  },
   "0.5.0": {
     date: "2026-12-05",
     de: {

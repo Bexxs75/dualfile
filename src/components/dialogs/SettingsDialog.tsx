@@ -136,6 +136,12 @@ function ThumbCacheSettings({ query }: { query: string }) {
   const tr = useT(), language = useLanguage();
   const { api } = useRuntime();
   const [info, setInfo] = useState<{ bytes: number; files: number } | null>(null);
+  const [videoAvailable, setVideoAvailable] = useState<boolean | null>(null);
+  useEffect(() => {
+    let current = true;
+    void api.thumbnailVideoAvailable().then(value => { if (current) setVideoAvailable(value); }, () => {});
+    return () => { current = false; };
+  }, [api]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -158,7 +164,9 @@ function ThumbCacheSettings({ query }: { query: string }) {
           </div>
         </div>
         : <button type="button" className="tb" onClick={() => setConfirming(true)}><Highlight text={tr("view.clearCache")} query={query} /></button>}
-      <p className="field-help">{tr("thumb.ffmpeg")}</p>
+      <p className={videoAvailable === false ? "field-error" : "field-help"} role="status">
+        <strong>{tr("thumb.video")}: </strong>{tr(videoAvailable === false ? "thumb.ffmpegMissing" : "thumb.ffmpeg")}
+      </p>
       {info && <p className="field-help" role="status">{tr("settings.thumbCache.use", { size: formatBytes(info.bytes, language) })}</p>}
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>

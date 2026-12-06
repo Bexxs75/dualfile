@@ -974,6 +974,7 @@ mod tests {
                 "allow-settings-window-zoomed",
                 "allow-settings-window-hold",
                 "allow-open-url",
+                "allow-thumbnail-video-available",
                 "allow-thumbnail-cache-info",
                 "allow-thumbnail-cache-clear",
                 "allow-log-info",

@@ -399,3 +399,23 @@ test("Flatpak hides host folder integration", async () => {
   await app.user.click(app.dlg.getByRole("tab", { name: "Allgemein" }));
   expect(app.dlg.queryByRole("checkbox", { name: "Ordner aus anderen Programmen in Dualfile öffnen" })).not.toBeInTheDocument();
 });
+
+test.each(["de", "en"] as const)("missing ffmpeg has localized installation help (%s)", async language => {
+  const app = await setupApp({ language, wrap: api => ({ ...api, thumbnailVideoAvailable: async () => false }) });
+  act(() => app.runtime.controller.openDialog({ kind: "settings", tab: "dateiliste" }));
+  const hint = await screen.findByText(language === "de" ? /ffmpeg nicht gefunden/ : /ffmpeg not found/);
+  expect(hint).toHaveAttribute("role", "status");
+  expect(hint).toHaveClass("field-error");
+  expect(hint).toHaveTextContent("ffmpeg.org");
+  expect(hint).toHaveTextContent("PATH");
+});
+
+test.each([true, null])("available or unknown ffmpeg does not claim it is missing (%s)", async available => {
+  const app = await setupApp({ language: "en", wrap: api => ({ ...api, thumbnailVideoAvailable: async () => {
+    if (available === null) throw new Error("IPC unavailable");
+    return available;
+  } }) });
+  act(() => app.runtime.controller.openDialog({ kind: "settings", tab: "dateiliste" }));
+  expect(await screen.findByText(/Video previews need ffmpeg/)).toBeInTheDocument();
+  expect(screen.queryByText(/ffmpeg not found/)).toBeNull();
+});

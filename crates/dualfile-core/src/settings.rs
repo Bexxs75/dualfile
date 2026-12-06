@@ -420,6 +420,14 @@ fn load_plugins(
 }
 
 pub fn load(dir: impl AsRef<Path>) -> (Settings, LoadOutcome) {
+    load_with_diagnostics(dir, |_| {})
+}
+
+/// The application supplies its existing logger; core has no logging dependency.
+pub fn load_with_diagnostics(
+    dir: impl AsRef<Path>,
+    mut report: impl FnMut(&str),
+) -> (Settings, LoadOutcome) {
     let path = dir.as_ref().join("settings.json");
     let data = match fs::read(&path) {
         Ok(v) => v,
@@ -699,25 +707,55 @@ pub fn load(dir: impl AsRef<Path>) -> (Settings, LoadOutcome) {
         }
     }
     if s.session.windows.is_empty() {
+        fixes.push("session: no windows (windows=0)".into());
         s.session = Session::default();
-        bad(false, "session", &mut fixes);
-    }
-    for w in &mut s.session.windows {
-        if w.tabs.is_empty() {
-            w.tabs.push(Tab::default());
-            bad(false, "session", &mut fixes);
-        }
-        if w.active_tab >= w.tabs.len() {
-            w.active_tab = 0;
-            bad(false, "session", &mut fixes);
-        }
-    }
-    if s.session.active_window >= s.session.windows.len() {
+    } else if s.session.active_window >= s.session.windows.len() {
+        fixes.push(format!(
+            "session: active_window={} outside windows (windows={})",
+            s.session.active_window,
+            s.session.windows.len()
+        ));
         s.session.active_window = 0;
-        bad(false, "session", &mut fixes);
+    }
+    for (index, w) in s.session.windows.iter_mut().enumerate() {
+        let count = w.tabs.len();
+        if count == 0 {
+            fixes.push(format!("session: window {index} has no tabs (tabs=0)"));
+            w.tabs.push(Tab::default());
+            w.active_tab = 0;
+        } else if w.active_tab >= count {
+            fixes.push(format!(
+                "session: window {index} active_tab={} outside tabs (tabs={count})",
+                w.active_tab
+            ));
+            w.active_tab = 0;
+        }
     }
 
     if !fixes.is_empty() {
+        // Repeated reads (including thumbnail batches) must not repeat diagnostics or IO.
+        // Include the path so independent config directories do not suppress each other.
+        static REPORTED: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::BTreeSet<(PathBuf, String)>>,
+        > = std::sync::OnceLock::new();
+        let new_reasons: Vec<_> = {
+            let mut reported = REPORTED
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            fixes
+                .iter()
+                .filter(|reason| reported.insert((path.clone(), (*reason).clone())))
+                .collect()
+        };
+        if !new_reasons.is_empty() {
+            for reason in new_reasons {
+                report(&format!("Settings repaired: {reason}"));
+            }
+            if let Err(error) = backup_repaired(&path, &data) {
+                report(&format!("Settings repair backup failed: {error}"));
+            }
+        }
         (s, LoadOutcome::Repaired(fixes))
     } else if migrated {
         (
@@ -747,6 +785,51 @@ fn valid_theme(s: &str) -> bool {
 /// Genau `#rrggbb` (sechs Hexziffern, keine Kurzform, kein Alpha).
 fn valid_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// UTC calendar date; civil-from-days conversion avoids a new date dependency.
+fn backup_date(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64 + 719_468;
+    let era = days / 146_097;
+    let day = days % 146_097;
+    let year_of_era = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day_of_month = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = month_part + if month_part < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!("{year:04}{month:02}{day_of_month:02}")
+}
+
+fn backup_repaired(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let stamp = backup_date(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    );
+    let target = path.with_file_name(format!("settings.json.bak-{stamp}"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && target.is_file() => {
+            return Ok(())
+        }
+        Err(error) => return Err(error),
+    };
+    let result = file.write_all(data).and_then(|()| file.sync_all());
+    if result.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    result
 }
 
 /// Kopie der unlesbaren Datei; vorhandene Sicherungen werden nie überschrieben.
@@ -1312,7 +1395,8 @@ mod tests {
         let LoadOutcome::Repaired(fixes) = o else {
             panic!("expected Repaired");
         };
-        for k in ["font_size", "language", "density", "font_weight", "session"] {
+        assert!(fixes.iter().any(|f| f.starts_with("session:")));
+        for k in ["font_size", "language", "density", "font_weight"] {
             assert!(fixes.iter().any(|f| f == k), "{k} missing in {fixes:?}");
         }
     }
@@ -1971,5 +2055,171 @@ mod sidebar_tests {
         assert!(!size(0, 500).is_valid());
         assert!(!size(600, 0).is_valid());
         assert!(!size(16385, 600).is_valid());
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    #[test]
+    fn session_repairs_explain_original_counts_in_messages_and_log() {
+        for (session, expected) in [
+            (
+                serde_json::json!({"windows": [], "active_window": 0}),
+                "no windows (windows=0)",
+            ),
+            (
+                serde_json::json!({"windows": [{"tabs": [], "active_tab": 0}]}),
+                "window 0 has no tabs (tabs=0)",
+            ),
+            (
+                serde_json::json!({"windows": [{"tabs": [{}], "active_tab": 9}]}),
+                "window 0 active_tab=9 outside tabs (tabs=1)",
+            ),
+            (
+                serde_json::json!({"windows": [{"tabs": [{}]}], "active_window": 7}),
+                "active_window=7 outside windows (windows=1)",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = serde_json::to_vec(
+                &serde_json::json!({"version": SETTINGS_VERSION, "session": session}),
+            )
+            .unwrap();
+            fs::write(dir.path().join("settings.json"), &data).unwrap();
+            let mut logged = Vec::new();
+            let (settings, outcome) =
+                load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+            let LoadOutcome::Repaired(messages) = outcome else {
+                panic!("expected repair")
+            };
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m.starts_with("session:"))
+                    .count(),
+                1,
+                "{messages:?}"
+            );
+            assert!(
+                messages.iter().any(|m| m.contains(expected)),
+                "{messages:?}"
+            );
+            assert!(logged.iter().any(|m| m.contains(expected)), "{logged:?}");
+            assert!(!settings.session.windows.is_empty());
+            assert_eq!(settings.session.active_window, 0);
+            for window in settings.session.windows {
+                assert!(window.active_tab < window.tabs.len());
+            }
+        }
+    }
+
+    #[test]
+    fn repair_backup_preserves_original_once_per_utc_day() {
+        assert_eq!(backup_date(0), "19700101");
+        assert_eq!(backup_date(1_709_164_800), "20240229");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let original = br#"{"version":7,"session":{"windows":[]}}"#;
+        fs::write(&path, original).unwrap();
+        let (settings, _) = load(dir.path());
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("settings.json.bak-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            backups[0].file_name().unwrap().to_string_lossy().len(),
+            "settings.json.bak-YYYYMMDD".len()
+        );
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+        save(dir.path(), &settings, false).unwrap();
+        fs::write(&path, br#"{"version":7,"font_size":999}"#).unwrap();
+        load(dir.path());
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+    }
+
+    #[test]
+    fn repeated_repairs_report_and_attempt_backup_once_but_keep_the_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let stamp = backup_date(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+        let backup = dir.path().join(format!("settings.json.bak-{stamp}"));
+        fs::create_dir(&backup).unwrap();
+        fs::write(&path, br#"{"version":7,"session":{"windows":[]}}"#).unwrap();
+        let mut logged = Vec::new();
+        let (_, first) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        fs::remove_dir(&backup).unwrap();
+        for _ in 0..3 {
+            let (_, repeated) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+            assert_eq!(repeated, first);
+        }
+        assert_eq!(
+            logged
+                .iter()
+                .filter(|m| m.starts_with("Settings repaired:"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged
+                .iter()
+                .filter(|m| m.starts_with("Settings repair backup failed:"))
+                .count(),
+            1
+        );
+        assert!(!backup.exists(), "same defect must not retry the backup");
+        fs::write(
+            &path,
+            br#"{"version":7,"session":{"windows":[{"tabs":[{}],"active_tab":9}]}}"#,
+        )
+        .unwrap();
+        let (_, changed) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        assert!(matches!(changed, LoadOutcome::Repaired(_)));
+        assert_eq!(
+            logged
+                .iter()
+                .filter(|m| m.starts_with("Settings repaired:"))
+                .count(),
+            2
+        );
+        assert!(logged.last().unwrap().contains("active_tab=9"));
+        assert!(backup.is_file(), "new defect gets its own backup attempt");
+    }
+
+    #[test]
+    fn backup_failure_is_logged_and_does_not_prevent_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = backup_date(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+        fs::create_dir(dir.path().join(format!("settings.json.bak-{stamp}"))).unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"version":7,"session":{"windows":[]}}"#,
+        )
+        .unwrap();
+        let mut logged = Vec::new();
+        let (settings, outcome) = load_with_diagnostics(dir.path(), |m| logged.push(m.to_owned()));
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        assert!(!settings.session.windows.is_empty());
+        assert!(logged
+            .iter()
+            .any(|m| m.starts_with("Settings repair backup failed:")));
     }
 }

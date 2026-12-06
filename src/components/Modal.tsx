@@ -8,6 +8,7 @@ interface ModalProps {
   title: string;
   onClose: () => void;
   closeDisabled?: boolean;
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   children: ReactNode;
   footer?: ReactNode;
   /** `alertdialog` für Rückfragen, bei denen etwas verloren gehen kann. */
@@ -31,7 +32,7 @@ export function isModalOpen(): boolean {
  * Dialog mit Fokusfalle: Tab und Umschalt+Tab bleiben im Dialog, Esc schließt, der Fokus startet auf
  * dem Element mit `data-autofocus` (sonst dem ersten) und geht beim Schließen zurück.
  */
-export function Modal({ title, onClose, closeDisabled = false, children, footer, role = "dialog", wide = false, full = false, className }: ModalProps) {
+export function Modal({ title, onClose, closeDisabled = false, onKeyDown: onDialogKeyDown, children, footer, role = "dialog", wide = false, full = false, className }: ModalProps) {
   const tr = useT();
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -60,7 +61,7 @@ export function Modal({ title, onClose, closeDisabled = false, children, footer,
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const root = ref.current;
-    const first = root?.querySelector<HTMLElement>("[data-autofocus]") ?? root?.querySelector<HTMLElement>(FOCUSABLE);
+    const first = root?.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ?? root?.querySelector<HTMLElement>(FOCUSABLE);
     (first ?? root)?.focus();
     return () => {
       if (previous && document.contains(previous)) previous.focus();
@@ -68,6 +69,8 @@ export function Modal({ title, onClose, closeDisabled = false, children, footer,
   }, []);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    onDialogKeyDown?.(event);
+    if (event.defaultPrevented) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
