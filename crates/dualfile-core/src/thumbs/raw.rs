@@ -241,7 +241,8 @@ impl<R: Read + Seek> Parser<'_, R> {
             self.preview(base + jpeg_at, jpeg_len, end, orientation)?;
         }
         if matches!(compression, 6 | 7)
-            && matches!(photometric, 2 | 6)
+            // Canon CR2 omits PhotometricInterpretation in its JPEG preview IFD.
+            && matches!(photometric, 0 | 2 | 6)
             && strip_at != 0
             && strip_len != 0
         {
