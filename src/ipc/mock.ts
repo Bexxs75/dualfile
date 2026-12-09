@@ -1,3 +1,5 @@
+import { checkExclusionPattern, compileExclusions, defaultExclusions, validPlace, builtinRules } from "../settings/exclusions";
+import { ignoreHit, includePaths, readIgnore, type IgnoreFile } from "./exclusionMock";
 import { createTerminalMock } from "./terminalMock";
 import { mockSystemPlaces, systemPlaceProfile, systemPlaceExists } from "./systemPlaces";
 import { createSimilarMock } from "./similarMock";
@@ -147,6 +149,7 @@ interface Node {
   archive?: Node;
   /** Inhaltsstand einer Datei (Standard 0): gleiche Größe, aber anderer Stand = anderer Inhalt. */
   version?: number;
+  ignoreText?: string;
 }
 
 /**
@@ -645,7 +648,7 @@ function demoArchiveTree(now: number): Node {
  * Demo für Vergleichen/Abgleichen: `links` und `rechts` mit jedem Zustand (siehe Namen), einem nicht
  * lesbaren Teilbaum (`gesperrt`, links) und `text/` für den Textvergleich.
  */
-function compareDemoTree(now: number): Node {
+function compareDemoTree(now: number, exclusions: boolean): Node {
   const t0 = now - 86_400_000 * 10;
   const hour = 3_600_000;
   const dir = (name: string, children: Node[] = [], extra: Partial<Entry> = {}): Node => ({
@@ -660,6 +663,10 @@ function compareDemoTree(now: number): Node {
     entry: makeEntry(name, "symlink", target.length, t0, { linkTarget: target, mode: 0o777 }),
   });
   const left = dir("links", [
+    ...(exclusions ? [
+      dir("node_modules", [file("module.js", 80)]),
+      dir("projekt-demo", [dir(".git"), file("README.md", 80)]),
+    ] : []),
     file("gleich.txt", 1_200),
     file("nur-links.txt", 300),
     file("neuer-links.txt", 500, t0 + hour),
@@ -738,11 +745,18 @@ function sampleTree(home: string, now: number, samples = false, compareDemo = fa
     dir("Projekte", [
       dir("dualfile", [dir("src", [file("main.ts", 12_000)]), file("README.md", 2_500)]),
       dir("3mf-katalog", [file("Cargo.toml", 3_000)]),
+      ...(samples ? [
+        dir("node_modules", [file("module.js", 80)]),
+        dir("projekt-demo", [dir(".git"), file("README.md", 80)]),
+        { ...file(".gitignore", 16), ignoreText: "*.tmp\n!keep.tmp\n" },
+        file("scratch.tmp", 80),
+        file("keep.tmp", 80),
+      ] : []),
       // Nicht lesbarer Ordner: Kopieren meldet einen Fehler nur für diesen Eintrag.
       dir("gesperrt", [file("geheim.txt", 10)], { error: "Zugriff verweigert", mode: 0o000 }),
     ]),
     dir("Musik"),
-    ...(compareDemo ? [compareDemoTree(now)] : []),
+    ...(compareDemo ? [compareDemoTree(now, samples)] : []),
     ...(samples
       ? [
           dir("Ansicht", [
@@ -925,6 +939,7 @@ class CancelledSignal extends Error {}
 
 /** Ergebnis eines Ordnervergleichs (Spiegel von `CompareResult` im Kern). */
 interface MockCompare {
+  exclusions: import("./types").ExclusionSummary;
   id: number;
   left: string;
   right: string;
@@ -994,6 +1009,7 @@ function cloneNode(node: Node, name: string): Node {
   }
   if (node.archive) copy.archive = cloneNode(node.archive, "");
   if (node.version) copy.version = node.version;
+  if (node.ignoreText !== undefined) copy.ignoreText = node.ignoreText;
   return copy;
 }
 
@@ -2018,7 +2034,25 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   };
 
   /** Wie `compare_dirs` im Kern: Paarung nach Namen, Fehler = unbekannt, nie „leer“. Ein Schritt je Ordner. */
+  const ignoreText = (path: string) => {
+    const node = find(join(path, ".gitignore"));
+    return node?.entry.kind === "file" ? node.ignoreText : undefined;
+  };
+  const exclusionPath = (path: string) => {
+    if (!isRemotePath(path)) return path;
+    const remote = splitRemote(path);
+    const profileId = live.get(remote.id)?.profileId;
+    return profileId ? `conn:${profileId}!${remote.inner}` : path;
+  };
+
   const walkCompare = async (job: Job, id: number, left: string, right: string, options: CompareOptions): Promise<MockCompare> => {
+    const ruleSettings = settings?.exclusions ?? defaultExclusions;
+    const ignoreBudget = { used: 0 };
+    const exclusions = compileExclusions(ruleSettings, [left, right].map(exclusionPath));
+    const excluded = new Set<string>();
+    const protect = (rel: string) => {
+      for (let dir = rel; dir && !excluded.has(dir); dir = dir.slice(0, Math.max(0, dir.lastIndexOf("/")))) excluded.add(dir);
+    };
     const entries: CompareEntry[] = [];
     const issues: string[] = [];
     let incomplete = false;
@@ -2031,18 +2065,55 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       left: Node | null;
       right: Node | null;
       entry: CompareEntry | null;
+      ignores: [IgnoreFile[], IgnoreFile[]];
     }
-    const stack: Pending[] = [{ rel: "", left: needDir(left), right: needDir(right), entry: null }];
+    const stack: Pending[] = [{ rel: "", left: needDir(left), right: needDir(right), entry: null, ignores: [[], []] }];
     while (stack.length > 0) {
       const dir = stack.pop()!;
       await pause(job);
-      if (dir.entry) dir.entry.listed = true;
+      if (dir.entry) {
+        const included = options.includeProjects?.some(path => dir.rel === path || dir.rel.startsWith(path + "/"));
+        if (!included) {
+          const hit = [dir.left, dir.right].flatMap((node, side) => {
+            if (!node) return [];
+            const path = joinRel(side === 0 ? left : right, dir.rel);
+            const marker = exclusions.marker(exclusionPath(path), [...(node.children?.keys() ?? [])]);
+            return marker && "marker" in marker.kind ? [{ marker, path, strength: marker.kind.marker.strength }] : [];
+          })[0];
+          if (hit) {
+            exclusions.record(hit.marker.id, hit.path, hit.strength, dir.rel);
+            protect(dir.rel.slice(0, Math.max(0, dir.rel.lastIndexOf("/"))));
+            continue;
+          }
+        }
+        dir.entry.listed = true;
+        entries.push(dir.entry);
+      }
+      const ignores: [IgnoreFile[], IgnoreFile[]] = [...dir.ignores];
+      for (const [side, root] of [left, right].entries()) {
+        const node = side === 0 ? dir.left : dir.right;
+        if (!node || !root.startsWith("/") || !ruleSettings.useGitignore) continue;
+        const path = dir.rel ? joinRel(root, dir.rel) : root;
+        const ignore = readIgnore(path, ignoreText(path), exclusions.tally, ignoreBudget);
+        if (ignore) ignores[side] = [...ignores[side]!, ignore];
+      }
       const names = [...new Set([...(dir.left?.children?.keys() ?? []), ...(dir.right?.children?.keys() ?? [])])].sort();
       const children: Pending[] = [];
       for (const name of names) {
         const l = dir.left?.children?.get(name);
         const r = dir.right?.children?.get(name);
         const rel = dir.rel === "" ? name : `${dir.rel}/${name}`;
+        const hit = [l, r].map((node, side) => {
+          if (!node) return undefined;
+          const path = joinRel(side === 0 ? left : right, rel), dir = node.entry.kind === "dir";
+          return exclusions.entry(exclusionPath(path), rel, dir)?.id
+            ?? (ignoreHit(ignores[side]!, path, dir) ? "gitignore" : undefined);
+        }).find(Boolean);
+        if (hit) {
+          exclusions.record(hit, rel);
+          protect(dir.rel);
+          continue;
+        }
         const broken = l?.entry.error ?? r?.entry.error ?? null;
         let state: CompareState;
         let note: string | null = null;
@@ -2054,13 +2125,15 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         else if (!l && r) state = "onlyRight";
         else ({ state, note } = comparePair(l!, r!, options.mode));
         const entry: CompareEntry = { rel, state, left: sideOf(l), right: sideOf(r), note, listed: false };
-        entries.push(entry);
         const lDir = l?.entry.kind === "dir";
         const rDir = r?.entry.kind === "dir";
         const descend = (lDir && rDir) || (lDir && !r) || (rDir && !l);
         if (descend && state !== "unknown" && options.recursive) {
-          children.push({ rel, left: l ?? null, right: r ?? null, entry });
-        }
+          if (rel.split("/").length > 128) {
+            issue(`${rel}: Tiefengrenze erreicht`);
+            entries.push(entry);
+          } else children.push({ rel, left: l ?? null, right: r ?? null, entry, ignores });
+        } else entries.push(entry);
       }
       stack.push(...children.reverse());
     }
@@ -2072,7 +2145,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return pa.length - pb.length;
     };
     entries.sort(byParts);
-    return { id, left, right, mode: options.mode, recursive: options.recursive, entries, incomplete, cancelled: false, issues };
+    for (const entry of entries) entry.hasExcluded = excluded.has(entry.rel);
+    return { id, left, right, mode: options.mode, recursive: options.recursive, entries, incomplete, cancelled: false, issues,
+      exclusions: exclusions.summary() };
   };
 
   const countsOf = (entries: CompareEntry[]): CompareCounts => {
@@ -2143,7 +2218,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const actions: PlannedAction[] = [];
     const notes: SyncPlanNote[] = [];
     const note = (rel: string, reason: string): void => void notes.push({ rel, reason });
-    const removals: { rel: string; info: CompareSide; listed: boolean }[] = [];
+    const removals: { rel: string; info: CompareSide; listed: boolean; hasExcluded?: boolean }[] = [];
     for (const entry of result.entries) {
       const rel = entry.rel;
       if (rel === "" || blocked(rel)) continue;
@@ -2164,7 +2239,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
                 ? { kind: "makeDir", rel, entryKind: "dir", size: 0, from: null, to, expected: null }
                 : { kind: "copy", rel, entryKind: srcSide.kind, size: srcSide.size, from: joinRel(source, rel), to, expected: null },
             );
-          } else if (!srcSide && dstSide && mode === "mirror") removals.push({ rel, info: dstSide, listed: entry.listed });
+          } else if (!srcSide && dstSide && mode === "mirror") removals.push({ rel, info: dstSide, listed: entry.listed, hasExcluded: entry.hasExcluded });
           break;
         default: {
           if (!srcSide || !dstSide) break;
@@ -2195,7 +2270,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (mode === "mirror") note("", "Der Vergleich ist unvollständig; es wird nichts gelöscht");
     } else {
       // Eintrag für Eintrag, von unten nach oben (im sortierten Ergebnis folgen Kinder ihrem Ordner).
-      for (const { rel, info, listed } of removals.reverse()) {
+      for (const { rel, info, listed, hasExcluded } of removals.reverse()) {
+        if (info.kind === "dir" && hasExcluded) {
+          notes.push({ rel, reason: "Der Ordner enthält ausgeschlossene Elemente; nicht gelöscht", code: "excludedFolderKept" });
+          continue;
+        }
         if (info.kind === "dir" && !listed) {
           note(rel, "Der Ordnerinhalt wurde nicht erfasst; nicht gelöscht");
           continue;
@@ -2399,6 +2478,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     restart: async () => {},
     releaseOpen: async () => {},
     ...createSpaceMock({
+      exclusions: () => settings?.exclusions, ignoreText,
       resolve: resolvePath, entry: (path) => need(path).entry,
       list: (path) => [...(needDir(path).children?.values() ?? [])].map(n => n.entry),
       version: (path) => need(path).version ?? 0,
@@ -2421,6 +2501,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       delayMs: options.thumbLatency ? path => 30 + (path.length * 37) % 170 : undefined,
     }),
     ...createSimilarMock({
+      exclusions: () => settings?.exclusions, ignoreText,
       cancelled: id => jobs.get(id)?.cancelled ?? true,
       resolve: resolvePath, entry: (path) => need(path).entry,
       list: (path) => [...(needDir(path).children?.values() ?? [])].map(n => n.entry),
@@ -2630,6 +2711,19 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     takeLaunchTargets: async () => ({ targets: [], skipped: 0 }),
     onLaunchTargets() { return () => {}; },
     onUndoChanged(handler) { undoHandlers.add(handler); return () => { undoHandlers.delete(handler); }; },
+    async checkExclusionPattern(pattern, kind) { return checkExclusionPattern(pattern, kind); },
+    async exclusionStatus(roots) {
+      if (roots.length > 64) throw new CoreError("Ungültige Scan-Auswahl", "invalidInput");
+      const paths = roots.map(raw => {
+        if (raw.startsWith("conn:") && validPlace(raw)) {
+          try { return exclusionPath(resolvePath(raw)); } catch { return ""; }
+        }
+        try { return exclusionPath(resolvePath(raw)); }
+        catch { throw new CoreError("Ungültige Scan-Auswahl", "invalidInput"); }
+      });
+      const { rulesActive, rulesInvalid } = compileExclusions(settings?.exclusions ?? defaultExclusions, paths).tally;
+      return { rulesActive, rulesInvalid };
+    },
     async checkNames(parent, names) {
       if (names.length > 100_000) throw new CoreError("Zu viele Einträge", "invalidInput");
       if (!parent || new TextEncoder().encode(parent).length > 4096 || parent.includes("\0") || parent.split("/").includes("..")) throw new CoreError("Ungültiger Pfad", "invalidPath");
@@ -3087,7 +3181,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
-          version: 7,
+          version: 8,
+          exclusions: defaultExclusions,
           verifyPolicy: "auto",
           theme: "schiefer",
           accent: "#e0a45c",
@@ -3102,10 +3197,23 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         };
         return { settings: fresh, outcome: { kind: "fresh" as const } };
       }
-      return { settings: structuredClone(settings), outcome: { kind: "loaded" as const } };
+      return { settings: structuredClone({ ...settings, exclusions: settings.exclusions ?? defaultExclusions }), outcome: { kind: "loaded" as const } };
     },
 
     async saveSettings(next): Promise<void> {
+      const exclusions = next.exclusions ?? defaultExclusions;
+      const ids = [...exclusions.rules, ...exclusions.builtin].map(rule => rule.id);
+      if (exclusions.rules.length > 150 || exclusions.builtin.length > 40 || new Set(ids).size !== ids.length
+        || [...exclusions.rules, ...exclusions.builtin].some(rule => rule.scope !== "everywhere" && !validPlace(rule.scope.place))
+        || exclusions.builtin.some(rule => !builtinRules.some(preset => preset.id === rule.id))
+        || exclusions.rules.some(rule => {
+          if (!rule.id.trim() || rule.id.startsWith("builtin.") || rule.id === "gitignore" || rule.id.includes("\0")
+            || byteLength(rule.id) > 128 || [...rule.note].length > 120 || rule.note.includes("\0")) return true;
+          if ("glob" in rule.kind) return byteLength(rule.kind.glob.pattern) > 256 || rule.kind.glob.pattern.includes("\0");
+          const marker = rule.kind.marker;
+          return marker.names.length > 8 || marker.names.some(name => byteLength(name) > 128 || name.includes("\0"))
+            || [...marker.label].length > 60 || marker.label.includes("\0");
+        })) throw new CoreError("Ungültige Einstellungen: exclusions", "invalidSettings");
       if (!["never", "auto", "always"].includes(next.verifyPolicy)) throw new CoreError("Ungültige Einstellungen: Prüfsumme", "invalidSettings");
       // Serverorte gehören nicht in die Einstellungen (dort steht `conn:<profil-id>!<pfad>`).
       const paths = [
@@ -3205,6 +3313,12 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     async compareDirs(left, right, options): Promise<number> {
       const leftPath = resolvePath(left);
       const rightPath = resolvePath(right);
+      const includeProjects = includePaths(options.includeProjects, rel => {
+        if (!rel || byteLength(rel) > 4096 || rel.includes("\0") || rel.startsWith("/") ||
+          rel.split("/").some(part => part === "." || part === "..")) throw new Error();
+        return rel.split("/").filter(Boolean).join("/");
+      });
+      const effectiveOptions = { ...options, includeProjects };
       needDir(leftPath);
       needDir(rightPath);
       if (options.mode !== "sizeTime" && options.mode !== "content") {
@@ -3220,7 +3334,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const job = newJob(`Vergleichen: ${basename(leftPath)} ↔ ${basename(rightPath)}`, 0);
       void (async (): Promise<void> => {
         try {
-          const result = await walkCompare(job, job.id, leftPath, rightPath, options);
+          const result = await walkCompare(job, job.id, leftPath, rightPath, effectiveOptions);
           compares.set(job.id, result);
           publish(job.id, { state: "done", filesDone: result.entries.length });
         } catch (error) {
@@ -3256,6 +3370,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return {
         id,
         offset,
+        exclusions: offset === 0 ? structuredClone(result.exclusions) : null,
         total: matching.length,
         entries: matching.slice(offset, offset + Math.min(Math.max(limit, 1), MAX_COMPARE_PAGE)).map((entry) => structuredClone(entry)),
         summary: {

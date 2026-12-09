@@ -597,3 +597,12 @@ describe("Barrierefreiheit", () => {
     expect(await screen.findByRole("alertdialog", { name: "Synchronize" })).toBeInTheDocument();
   });
 });
+
+test("comparison and sync show the same exclusion summary", async () => {
+  const app = await open({ samples: true });
+  expect(await within(cmp()).findByText(/Ausschlussregeln: 21 aktiv/)).toBeVisible();
+  await startCompare(app);
+  expect(within(cmp()).getByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
+  await app.user.click(within(cmp()).getByRole("button", { name: "Synchronisieren …" }));
+  expect(within(syncDlg()).getByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
+});

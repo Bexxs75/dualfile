@@ -1,3 +1,4 @@
+import { ExclusionLine } from "./ExclusionLine";
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useRuntime, useT } from "../../app/context";
 import { formatBytes, formatDate, type TranslationKey } from "../../i18n";
@@ -97,11 +98,15 @@ export function SimilarDialog({
     reason: string;
   }[]>([]);
   useDialogFocus(anchor, `${scan.running}:${busy}`);
-  const start = () => {
+  const included = useRef<string[]>([]);
+  const start = (paths: string[] = []) => {
+    included.current = [...new Set([...included.current, ...paths])].slice(0, 200);
+    const includeProjects = included.current;
     setPage(null);
     setSelected(new Set());
     setPaused(false);
     return scan.start(() => api.similarStart(roots, {
+      ...(includeProjects.length ? { includeProjects } : {}),
       minSize,
       maxDistance: distance
     }));
@@ -204,7 +209,8 @@ export function SimilarDialog({
             })} value={r} onChange={e => setRoots(rs => rs.map((v, j) => i === j ? e.target.value : v))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => j !== i))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button>
     <label className="fld">{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label>
     <label className="fld">{tr("similar.sensitivity")}<select value={distance} onChange={e => setDistance(Number(e.target.value))}>{([2, 6, 10] as const).map(n => <option key={n} value={n}>{tr(`similar.level.${n}`)}</option>)}</select></label>
-    <button className="tb" data-autofocus onClick={start}>{tr("dupes.start")}</button></fieldset>
+    <button className="tb" data-autofocus onClick={() => void start()}>{tr("dupes.start")}</button></fieldset>
+    <ExclusionLine roots={roots} summary={page?.ready ? page.exclusions : undefined} include={busy || scan.running ? undefined : paths => void start(paths)} />
     {scan.running && <div className="cmp-run"><progress aria-label={tr("space.progress")} max={page?.progress.total ?? undefined} value={page?.progress.total ? page.progress.entries : undefined} /><span>{tr((`space.stage.${page?.progress.stage || "scan"}` as TranslationKey))} · {page?.progress.entries ?? 0} / {page?.progress.total ?? "…"}</span><button className="tb" onClick={() => void action(async () => {
             if (scan.id !== null) await (paused ? api.jobResume(scan.id) : api.jobPause(scan.id));
           })}>{tr(paused ? "similar.resume" : "similar.pause")}</button><button className="tb" onClick={() => void scan.cancel()}>{tr("space.cancel")}</button></div>}

@@ -89,7 +89,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const language = (): Language => resolveLanguage(get().settings.language, navLanguage);
   const tr = (key: TranslationKey, params?: TranslationParams): string => createTranslator(language())(key, params);
 
-  const compareFeature = createCompareFeature({ api, get, dispatch, tr, toast, describeError });
+  const compareFeature = createCompareFeature({ api, get, dispatch, tr, toast, describeError, flushExclusions });
 
   const reqSeq: [number, number] = [0, 0];
   const pageSize: [number, number] = [10, 10];
@@ -1788,7 +1788,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const size = settingsWindowSizeMode !== "never" && settingsWindowSize && settingsWindowSize.width > 0 && settingsWindowSize.height > 0 ? settingsWindowSize : null;
     try {
       const result = await api.settingsWindowOpen(tab ?? null, tr("settings.title"), { theme, accent, accentAutomatic: accentAutomatic ?? false, density, fontSize, fontWeight, lang: language() }, size);
-      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" ? { tab } : {}) } });
+      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" || tab === "ausschluss" ? { tab } : {}) } });
     } catch (error) { fail(error); }
   }
 
@@ -1850,6 +1850,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const toSession = (win: tabs.WindowState) => tabs.toSession(win);
   const currentSnapshot = (): string => JSON.stringify(settingsToPersist(get(), toSession));
 
+  let persistedExclusions: Settings["exclusions"] | undefined;
+  async function flushExclusions(): Promise<void> {
+    while (persistedExclusions !== get().settings.exclusions) {
+      await saveNow(true);
+    }
+  }
+
   let saving: Promise<void> = Promise.resolve();
   function saveNow(strict = false): Promise<void> {
     if (saveTimer !== null) timers.clear(saveTimer);
@@ -1863,10 +1870,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       }
       const settings = settingsToPersist(state, toSession);
       const text = JSON.stringify(settings);
-      if (text === lastSaved) return;
+      if (text === lastSaved) { persistedExclusions = state.settings.exclusions; return; }
       try {
         await api.saveSettings(settings);
         lastSaved = text;
+        persistedExclusions = state.settings.exclusions;
         dispatch({ type: "saveError", error: "" });
         // A change made while this write ran was compared against the old lastSaved and may have
         // been skipped (e.g. switching back to it): catch up instead of keeping the stale file.
@@ -1985,6 +1993,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       later(pollPlaces, 60000);
       await Promise.all([refreshPlaces(), refreshDiscovery()]);
       lastSaved = currentSnapshot();
+      persistedExclusions = get().settings.exclusions;
       lastSettingsRef = get().settings;
       lastWindows = get().windows;
       lastActive = get().active;
@@ -2033,6 +2042,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     setSidebarFocus: (key: string | null) => dispatch({ type: "sidebarFocus", key }),
     openConnectionEditor,
     openSettings,
+    flushExclusions,
     disconnectConnection: async (profileId: string): Promise<void> => {
       try {
         const entry = get().connections.find(e => e.profile.id === profileId);

@@ -1,3 +1,4 @@
+import { ExclusionLine } from "./ExclusionLine";
 import { useRef } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
 import { formatBytes, type TranslationKey } from "../../i18n";
@@ -103,7 +104,7 @@ function Preview({ session, sync }: { session: CompareSession; sync: SyncSession
           <ul>
             {notes.map((note, index) => (
               <li key={`${note.rel}-${index}`}>
-                <code>{note.rel === "" ? tr("sync.notes.root") : note.rel}</code> – {note.reason}
+                <code>{note.rel === "" ? tr("sync.notes.root") : note.rel}</code> – {note.code === "excludedFolderKept" ? tr("exclude.mirror") : note.reason}
               </li>
             ))}
             {(sync.base?.notesTotal ?? 0) > notes.length ? <li>{tr("sync.notes.more", { count: (sync.base?.notesTotal ?? 0) - notes.length })}</li> : null}
@@ -252,6 +253,7 @@ export function SyncDialog({ session, sync }: { session: CompareSession; sync: S
       }
     >
       <div ref={anchor} className="sync-body">
+        <ExclusionLine roots={[session.left, session.right]} summary={session.page?.exclusions} include={busy ? undefined : paths => void controller.startCompare(paths)} />
         {sync.phase !== "finished" ? (
           <>
             <fieldset className="sync-mode" disabled={busy}>

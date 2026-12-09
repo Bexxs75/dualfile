@@ -65,7 +65,7 @@ export async function setupApp(setup: SetupOptions = {}) {
   const initialSettings: Settings = {
     lastSeenVersion: currentVersion,
     autostartPrompted: true,
-    version: 1, verifyPolicy: "auto",
+    exclusions: { rules: [], builtin: [], useGitignore: false }, version: 1, verifyPolicy: "auto",
     theme: "schiefer",
     accent: "#e0a45c",
     density: "normal",

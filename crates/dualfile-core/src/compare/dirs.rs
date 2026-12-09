@@ -1,8 +1,11 @@
 use crate::error::{Error, Result};
+use crate::exclude::{ExclusionSet, ExclusionTally, IgnoreFile, ScanRoot};
 use crate::ops::{JobHandle, ProgressEvent};
-use crate::vfs::{Entry, EntryKind, VPath, Vfs};
-use std::collections::BTreeMap;
+use crate::vfs::{format_ipc_path, Entry, EntryKind, Scheme, VPath, Vfs};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 /// Two modification times closer than this count as equal (FAT and ZIP store 2 s).
@@ -34,6 +37,9 @@ pub enum CompareMode {
 
 #[derive(Clone, Debug)]
 pub struct CompareOptions {
+    pub exclusions: Option<Arc<ExclusionSet>>,
+    pub exclusion_roots: Option<[ScanRoot; 2]>,
+    pub include_projects: Vec<PathBuf>,
     pub mode: CompareMode,
     pub recursive: bool,
     /// Most entries in the result; more makes the result incomplete.
@@ -47,6 +53,9 @@ pub struct CompareOptions {
 impl Default for CompareOptions {
     fn default() -> Self {
         Self {
+            exclusions: None,
+            exclusion_roots: None,
+            include_projects: Vec::new(),
             mode: CompareMode::SizeTime,
             recursive: true,
             max_entries: 1_000_000,
@@ -78,10 +87,13 @@ pub struct CompareEntry {
     pub note: Option<String>,
     /// For folders: the content was listed and its entries are part of the result.
     pub listed: bool,
+    /// A descendant was intentionally omitted by an exclusion rule.
+    pub has_excluded: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct CompareResult {
+    pub exclusions: ExclusionTally,
     pub left: VPath,
     pub right: VPath,
     pub mode: CompareMode,
@@ -105,11 +117,13 @@ struct Pending {
     left: Option<VPath>,
     right: Option<VPath>,
     depth: usize,
-    /// Index of the entry describing this folder (`None` for the roots).
-    entry: Option<usize>,
+    /// Candidate folder entry. Marker checks run before it consumes a result slot.
+    entry: Option<CompareEntry>,
 }
 
 struct Walker<'a> {
+    exclusions: ExclusionTally,
+    excluded_dirs: HashSet<String>,
     lv: &'a dyn Vfs,
     rv: &'a dyn Vfs,
     opts: &'a CompareOptions,
@@ -202,6 +216,7 @@ impl Walker<'_> {
                     right: None,
                     note: Some(note),
                     listed: false,
+                    has_excluded: false,
                 });
             }
         }
@@ -309,7 +324,36 @@ impl Walker<'_> {
         }
     }
 
+    fn protect_ancestors(&mut self, rel: &str) {
+        let mut current = rel;
+        while !current.is_empty() && self.excluded_dirs.insert(current.to_owned()) {
+            current = current.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+    }
+
     fn run(&mut self, left: &VPath, right: &VPath) {
+        let roots = self.opts.exclusion_roots.clone().unwrap_or_else(|| {
+            [left, right].map(|root| {
+                if root.scheme() == Scheme::Local {
+                    ScanRoot::local(root.path())
+                } else {
+                    ScanRoot::Other
+                }
+            })
+        });
+        let mut ignores: [Vec<(usize, IgnoreFile)>; 2] = Default::default();
+        let ignore_roots = [(left, self.lv), (right, self.rv)].map(|(root, vfs)| {
+            (root.scheme() == Scheme::Local
+                && vfs.is_local()
+                && self
+                    .opts
+                    .exclusions
+                    .as_deref()
+                    .is_some_and(|s| s.gitignore_requested))
+            .then(|| crate::scan_fs::root(root.path()).ok())
+            .flatten()
+        });
+
         let mut stack = vec![Pending {
             rel: String::new(),
             left: Some(left.clone()),
@@ -317,7 +361,7 @@ impl Walker<'_> {
             depth: 0,
             entry: None,
         }];
-        while let Some(dir) = stack.pop() {
+        while let Some(mut dir) = stack.pop() {
             if self.budget_hit {
                 break;
             }
@@ -332,13 +376,70 @@ impl Walker<'_> {
                 (Ok(l), Ok(r)) => (l, r),
                 (Err(e), _) | (_, Err(e)) => {
                     // Never treated as an empty folder: the whole subtree is unknown.
-                    self.mark_unknown(dir.entry, &dir.rel, format!("Ordner nicht lesbar: {e}"));
+                    let index = dir.entry.take().and_then(|entry| self.push(entry));
+                    self.mark_unknown(index, &dir.rel, format!("Ordner nicht lesbar: {e}"));
                     continue;
                 }
             };
-            if let Some(i) = dir.entry {
-                self.entries[i].listed = true;
+            if let Some(set) = self.opts.exclusions.as_deref() {
+                let relative = Path::new(&dir.rel);
+                let included = self
+                    .opts
+                    .include_projects
+                    .iter()
+                    .any(|path| !path.as_os_str().is_empty() && relative.starts_with(path));
+                if dir.entry.is_some() && !included {
+                    let hit = [
+                        (&roots[0], &left_entries, &dir.left),
+                        (&roots[1], &right_entries, &dir.right),
+                    ]
+                    .into_iter()
+                    .find_map(|(root, entries, path)| {
+                        let path = path.as_ref()?;
+                        let hit = set.marker(
+                            &root.join(relative),
+                            entries.iter().map(|e| e.name.as_str()),
+                        )?;
+                        Some((hit, path))
+                    });
+                    if let Some((hit, path)) = hit {
+                        self.exclusions.record_at(
+                            hit,
+                            format_ipc_path(path).into(),
+                            Some(dir.rel.clone()),
+                        );
+                        self.protect_ancestors(
+                            dir.rel.rsplit_once('/').map_or("", |(parent, _)| parent),
+                        );
+                        continue;
+                    }
+                }
+                for (side, (files, path)) in
+                    ignores.iter_mut().zip([&dir.left, &dir.right]).enumerate()
+                {
+                    while files.last().is_some_and(|(depth, _)| *depth >= dir.depth) {
+                        files.pop();
+                    }
+                    if let (Some(root), Some(path)) = (&ignore_roots[side], path) {
+                        if let Some(file) = IgnoreFile::read_as(
+                            &root.join(relative),
+                            path.path(),
+                            &mut self.exclusions,
+                        ) {
+                            files.push((dir.depth, file));
+                        }
+                    }
+                }
             }
+            let index = if let Some(mut entry) = dir.entry {
+                entry.listed = true;
+                let Some(index) = self.push(entry) else {
+                    break;
+                };
+                Some(index)
+            } else {
+                None
+            };
             if let Some(path) = dir.left.as_ref().or(dir.right.as_ref()) {
                 self.job.emit(ProgressEvent::ItemDone(path.clone()));
             }
@@ -361,7 +462,7 @@ impl Walker<'_> {
             if let Some(error) = nameless_error {
                 // An entry without a name could not be read at all: unknown content.
                 self.mark_unknown(
-                    dir.entry,
+                    index,
                     &dir.rel,
                     format!("Ein Eintrag war nicht lesbar: {error}"),
                 );
@@ -389,6 +490,28 @@ impl Walker<'_> {
                     self.mark_unknown(None, &rel, "Ungültiger Name".into());
                     continue;
                 }
+                if let Some(set) = self.opts.exclusions.as_deref() {
+                    let relative = Path::new(&rel);
+                    let hit = [(&l, &lp), (&r, &rp)].into_iter().enumerate().find_map(
+                        |(side, (entry, path))| {
+                            let entry = entry.as_ref()?;
+                            let is_dir = entry.kind == EntryKind::Dir;
+                            set.entry(&roots[side], relative, is_dir).or_else(|| {
+                                let path = path.as_ref()?;
+                                IgnoreFile::matching(
+                                    ignores[side].iter().map(|(_, file)| file),
+                                    path.path(),
+                                    is_dir,
+                                )
+                            })
+                        },
+                    );
+                    if let Some(hit) = hit {
+                        self.exclusions.record(hit, rel);
+                        self.protect_ancestors(&dir.rel);
+                        continue;
+                    }
+                }
                 let broken = l
                     .as_ref()
                     .and_then(|e| e.error.clone())
@@ -413,28 +536,30 @@ impl Walker<'_> {
                     (Some(a), Some(b)) if a.kind == EntryKind::Dir && b.kind == EntryKind::Dir
                 ) || matches!((&l, &r), (Some(a), None) | (None, Some(a)) if a.kind == EntryKind::Dir);
                 let descend = descend && state != CompareState::Unknown;
-                let Some(index) = self.push(CompareEntry {
+                let entry = CompareEntry {
                     rel: rel.clone(),
                     state,
                     left: l.as_ref().map(side),
                     right: r.as_ref().map(side),
                     note,
                     listed: false,
-                }) else {
-                    break;
+                    has_excluded: false,
                 };
                 if descend && self.opts.recursive {
                     if dir.depth + 1 > self.opts.max_depth {
                         self.issue(format!("{rel}: Tiefengrenze erreicht"));
+                        self.push(entry);
                     } else {
                         children.push(Pending {
                             rel,
                             left: lp,
                             right: rp,
                             depth: dir.depth + 1,
-                            entry: Some(index),
+                            entry: Some(entry),
                         });
                     }
+                } else {
+                    self.push(entry);
                 }
             }
             stack.extend(children.into_iter().rev());
@@ -457,6 +582,11 @@ pub fn compare_dirs(
     job: &JobHandle,
 ) -> CompareResult {
     let mut walker = Walker {
+        exclusions: opts
+            .exclusions
+            .as_deref()
+            .map_or_else(ExclusionTally::default, ExclusionSet::tally),
+        excluded_dirs: HashSet::new(),
         lv: left_vfs,
         rv: right_vfs,
         opts,
@@ -470,8 +600,12 @@ pub fn compare_dirs(
     };
     walker.run(left, right);
     let mut entries = walker.entries;
+    for entry in &mut entries {
+        entry.has_excluded = walker.excluded_dirs.contains(&entry.rel);
+    }
     entries.sort_by(|a, b| a.rel.split('/').cmp(b.rel.split('/')));
     CompareResult {
+        exclusions: walker.exclusions.finish(),
         left: left.clone(),
         right: right.clone(),
         mode: opts.mode,

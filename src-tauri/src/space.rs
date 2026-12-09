@@ -93,11 +93,15 @@ impl<T> ScanStore<T> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageOptionsDto {
+    #[serde(default)]
+    pub include_projects: Vec<String>,
     pub one_file_system: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupesOptionsDto {
+    #[serde(default)]
+    pub include_projects: Vec<String>,
     pub min_size: u64,
 }
 #[derive(Clone, Serialize)]
@@ -127,6 +131,7 @@ pub struct UsageEntryDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePageDto {
+    pub exclusions: crate::exclusions::ExclusionSummaryDto,
     pub ready: bool,
     pub progress: ScanProgress,
     pub seconds: f64,
@@ -150,6 +155,7 @@ pub fn usage_page(slot: &Slot<UsageResult>, path: Option<&Path>) -> Result<Usage
         return Err(e.clone());
     }
     let mut page = UsagePageDto {
+        exclusions: Default::default(),
         ready: false,
         progress: slot.progress.clone(),
         seconds: slot.seconds,
@@ -166,6 +172,7 @@ pub fn usage_page(slot: &Slot<UsageResult>, path: Option<&Path>) -> Result<Usage
             Some(p) => find_node(&r.root, p).ok_or_else(invalid)?,
             None => &r.root,
         };
+        page.exclusions = (&r.exclusions).into();
         page.ready = true;
         page.path = n.path.to_string_lossy().into_owned();
         page.totals = Some(n.totals.into());
@@ -227,6 +234,7 @@ pub struct DupeGroupDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupesPageDto {
+    pub exclusions: crate::exclusions::ExclusionSummaryDto,
     pub ready: bool,
     pub progress: ScanProgress,
     pub total: usize,
@@ -245,6 +253,7 @@ pub fn dupes_page(
         return Err(e.clone());
     }
     let mut page = DupesPageDto {
+        exclusions: Default::default(),
         ready: false,
         progress: slot.progress.clone(),
         total: 0,
@@ -255,6 +264,7 @@ pub fn dupes_page(
         issues: vec![],
     };
     if let Some(r) = &slot.result {
+        page.exclusions = (&r.exclusions).into();
         page.ready = true;
         page.total = r.groups.len();
         page.reclaimable_bytes = r.groups.iter().map(|g| g.reclaimable_bytes).sum();
@@ -602,6 +612,7 @@ mod tests {
             .is_empty());
         let usage = Slot {
             result: Some(UsageResult {
+                exclusions: Default::default(),
                 root: UsageNode {
                     path: "/chosen".into(),
                     totals: UsageTotals::default(),

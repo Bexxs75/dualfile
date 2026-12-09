@@ -1,3 +1,4 @@
+import { localExclusionCases, makeExclusionFixture } from "./exclusionFixture.test-utils";
 import { describe, expect, test } from "vitest";
 import { createMockApi } from "./mock";
 import { mockKeep } from "./spaceMock";
@@ -165,4 +166,13 @@ describe("mock keep rules match native core tie rules", () => {
     expect(mockKeep([e("/é", 0), e("/ab", 0)], "shortestPath", "/")?.path).toBe("/ab");
     expect(mockKeep([e("/a-file", 0), e("/a/z", 0)], "inFolder", "/a")?.path).toBe("/a/z");
   });
+});
+
+test.each(localExclusionCases)("shared fixture counts for dupes and usage: $pattern, $path", async c => {
+  const { api, root, scheduler, counters } = await makeExclusionFixture(c);
+  const usage = await api.usageStart(root, { oneFileSystem: true });
+  const dupes = await api.dupesStart([root], { minSize: 0 });
+  await scheduler.runAll();
+  expect((await api.usageNode(usage)).exclusions).toMatchObject(counters);
+  expect((await api.dupesPage(dupes, 0, 100)).exclusions).toMatchObject(counters);
 });

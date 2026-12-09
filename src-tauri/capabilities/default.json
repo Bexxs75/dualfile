@@ -44,6 +44,8 @@
     "allow-home-dir",
     "allow-copy",
     "allow-check-names",
+    "allow-check-exclusion-pattern",
+    "allow-exclusion-status",
     "allow-duplicate",
     "allow-move-items",
     "allow-pack-archive",

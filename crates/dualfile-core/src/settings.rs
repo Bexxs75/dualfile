@@ -20,9 +20,10 @@ static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
 /// Version 2 added `connections` (server profiles), version 3 `plugins` (confirmed plugins),
 /// version 4 the SSH transport (old profiles default to Builtin), version 5 checksum policy, version 6 system mount profiles (optional system_url).
 /// Version 7 added the thumbnail settings (`thumb_*`).
+/// Version 8 added the exclusion rules.
 /// Older files load unchanged with empty lists and are rewritten as the current version on
 /// the next save.
-pub const SETTINGS_VERSION: u32 = 7;
+pub const SETTINGS_VERSION: u32 = 8;
 /// Choices for `thumb_size` (small, medium, large).
 pub const THUMB_SIZES: [&str; 3] = ["s", "m", "l"];
 /// Allowed values of `thumb_max_file_mb`: the largest image file read for a thumbnail.
@@ -179,6 +180,7 @@ pub struct Settings {
     /// Text weight of the interface: "normal" (default) or "bold".
     pub font_weight: String,
     pub language: String,
+    pub exclusions: crate::exclude::ExclusionSettings,
     pub saved_filters: Vec<SavedFilter>,
     pub bookmarks: Vec<Bookmark>,
     pub session: Session,
@@ -256,6 +258,7 @@ impl Default for Settings {
             font_size: 14,
             font_weight: "normal".into(),
             language: "auto".into(),
+            exclusions: Default::default(),
             saved_filters: vec![],
             bookmarks: vec![],
             session: Session::default(),
@@ -649,6 +652,15 @@ pub fn load_with_diagnostics(
         font_size: field(&mut obj, "font_size", d.font_size, &mut fixes),
         font_weight: field(&mut obj, "font_weight", d.font_weight.clone(), &mut fixes),
         language: field(&mut obj, "language", d.language.clone(), &mut fixes),
+        exclusions: obj
+            .remove("exclusions")
+            .map_or_else(Default::default, |value| {
+                let (settings, repaired) = crate::exclude::ExclusionSettings::repair(value);
+                if repaired {
+                    fixes.push("exclusions".into());
+                }
+                settings
+            }),
         saved_filters: load_saved_filters(&mut obj, &mut fixes),
         bookmarks: field(&mut obj, "bookmarks", d.bookmarks.clone(), &mut fixes),
         session: field(&mut obj, "session", d.session.clone(), &mut fixes),
@@ -1074,7 +1086,7 @@ mod tests {
     fn saved_filters_default_roundtrip_and_repairs() {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":7}"#);
+        write(dir.path(), r#"{"version":8}"#);
         let (settings, outcome) = load(dir.path());
         assert!(settings.saved_filters.is_empty());
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -1087,7 +1099,7 @@ mod tests {
         whitespace["name"] = json!("  Pictures  ");
         write(
             dir.path(),
-            &json!({"version":7,"saved_filters":[good.clone(), good.clone(), bad, whitespace, 7]})
+            &json!({"version":SETTINGS_VERSION,"saved_filters":[good.clone(), good.clone(), bad, whitespace, 7]})
                 .to_string(),
         );
         let (settings, outcome) = load(dir.path());
@@ -1112,7 +1124,8 @@ mod tests {
             invalid["chips"] = chips;
             write(
                 dir.path(),
-                &json!({"version":7,"saved_filters":[invalid,good.clone()]}).to_string(),
+                &json!({"version":SETTINGS_VERSION,"saved_filters":[invalid,good.clone()]})
+                    .to_string(),
             );
             let (settings, outcome) = load(dir.path());
             assert_eq!(settings.saved_filters.len(), 1);
@@ -1123,7 +1136,7 @@ mod tests {
             invalid["name"] = json!(name);
             write(
                 dir.path(),
-                &json!({"version":7,"saved_filters":[invalid]}).to_string(),
+                &json!({"version":SETTINGS_VERSION,"saved_filters":[invalid]}).to_string(),
             );
             assert!(load(dir.path()).0.saved_filters.is_empty());
         }
@@ -1136,7 +1149,7 @@ mod tests {
             .collect();
         write(
             dir.path(),
-            &json!({"version":7,"saved_filters":filters}).to_string(),
+            &json!({"version":SETTINGS_VERSION,"saved_filters":filters}).to_string(),
         );
         let (settings, outcome) = load(dir.path());
         assert_eq!(settings.saved_filters.len(), 50);
@@ -1144,7 +1157,7 @@ mod tests {
         for invalid in [json!(null), json!({}), json!(false)] {
             write(
                 dir.path(),
-                &json!({"version":7,"saved_filters":invalid}).to_string(),
+                &json!({"version":SETTINGS_VERSION,"saved_filters":invalid}).to_string(),
             );
             let (settings, outcome) = load(dir.path());
             assert!(settings.saved_filters.is_empty());
@@ -1175,7 +1188,7 @@ mod tests {
         let legacy: Settings = serde_json::from_str("{}").unwrap();
         assert!(legacy.spring_load);
         assert_eq!(legacy.spring_load_delay_ms, 1250);
-        write(dir.path(), r#"{"version":7}"#);
+        write(dir.path(), r#"{"version":8}"#);
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(settings.spring_load);
@@ -1220,7 +1233,7 @@ mod tests {
     #[test]
     fn parent_entry_defaults_and_roundtrips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":7}"#);
+        write(dir.path(), r#"{"version":8}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(settings.show_parent_entry);
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -1314,6 +1327,62 @@ mod tests {
         );
         save(dir.path(), &s, false).unwrap();
         assert_eq!(load(dir.path()).0, s);
+    }
+
+    #[test]
+    fn exclusion_settings_default_migrate_roundtrip_and_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":7,"theme":"papier"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 7, to: 8 });
+        assert_eq!(settings.theme, "papier");
+        assert_eq!(settings.exclusions, Default::default());
+        let good = serde_json::json!({
+            "id": "test", "scope": "everywhere", "enabled": true, "note": "",
+            "kind": {"glob": {"pattern": "[bad", "target": "both", "ignore_case": false}}
+        });
+        settings.exclusions.rules = vec![serde_json::from_value(good.clone()).unwrap()];
+        settings.exclusions.use_gitignore = true;
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()), (settings.clone(), LoadOutcome::Loaded));
+
+        let mut rules = vec![good.clone(), good.clone(), serde_json::json!(42)];
+        let mut overlong = good.clone();
+        overlong["id"] = serde_json::json!("too-long");
+        overlong["kind"]["glob"]["pattern"] = serde_json::json!("x".repeat(257));
+        rules.push(overlong);
+        let mut relative = good.clone();
+        relative["id"] = serde_json::json!("relative");
+        relative["scope"] = serde_json::json!({"place": "relative"});
+        rules.push(relative);
+        for i in 1..151 {
+            let mut rule = good.clone();
+            rule["id"] = serde_json::json!(format!("test-{i}"));
+            rules.push(rule);
+        }
+        let builtin = serde_json::json!([
+            {"id":"unknown","enabled":false,"scope":"everywhere"},
+            {"id":"builtin.git","enabled":false,"scope":{"place":"conn:p1!/data"}}
+        ]);
+        write(
+            dir.path(),
+            &serde_json::json!({
+                "version":SETTINGS_VERSION,
+                "exclusions": {"rules":rules,"builtin":builtin,"use_gitignore":true}
+            })
+            .to_string(),
+        );
+        let (loaded, outcome) = load(dir.path());
+        assert!(matches!(outcome, LoadOutcome::Repaired(fixes) if fixes == ["exclusions"]));
+        assert_eq!(loaded.exclusions.rules.len(), 150);
+        assert!(loaded
+            .exclusions
+            .rules
+            .iter()
+            .all(|rule| matches!(&rule.kind,
+            crate::exclude::RuleKind::Glob { pattern, .. } if pattern == "[bad")));
+        assert_eq!(loaded.exclusions.builtin.len(), 1);
+        assert!(loaded.exclusions.valid());
     }
 
     #[test]
@@ -1568,7 +1637,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r##"{"version":7,"theme":"papier","future_flag":{"a":1},
+            r##"{"version":8,"theme":"papier","future_flag":{"a":1},
                 "bookmarks":[{"name":"x","path":"/x","color":"#112233","order":0,"icon":"star"}],
                 "session":{"windows":[{"tabs":[{"path":"/a","pinned":true}],"zoom":2}],"extra":1}}"##,
         );
@@ -1584,7 +1653,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r#"{"version":7,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
+            r#"{"version":8,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
         );
         let (s, o) = load(dir.path());
         assert_eq!(o, LoadOutcome::Loaded);
@@ -1614,7 +1683,7 @@ mod tests {
         }
         // Gültige Großschreibung bleibt unverändert.
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r##"{"version":7,"accent":"#AbCdEf"}"##);
+        write(dir.path(), r##"{"version":8,"accent":"#AbCdEf"}"##);
         let (s, o) = load(dir.path());
         assert_eq!((s.accent.as_str(), o), ("#AbCdEf", LoadOutcome::Loaded));
     }
@@ -2198,7 +2267,7 @@ mod sidebar_tests {
     fn discovery_is_opt_in_and_round_trips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!Settings::default().sidebar_discovery);
-        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(!settings.sidebar_discovery);
@@ -2220,7 +2289,7 @@ mod sidebar_tests {
     #[test]
     fn old_files_default_silently_and_bad_fields_repair() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.sidebar_mode, "full");
@@ -2254,7 +2323,7 @@ mod sidebar_tests {
     fn settings_window_size_defaults_and_repairs() {
         let dir = tempfile::tempdir().unwrap();
         // An older file without the fields loads silently with the defaults.
-        fs::write(dir.path().join("settings.json"), r#"{"version":7}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.settings_window_size_mode, "ask");
@@ -2262,7 +2331,7 @@ mod sidebar_tests {
         // A valid remembered size and mode round-trip.
         fs::write(
             dir.path().join("settings.json"),
-            r#"{"version":7,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
+            r#"{"version":8,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
         )
         .unwrap();
         let (s, outcome) = load(dir.path());

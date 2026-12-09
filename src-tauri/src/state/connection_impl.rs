@@ -116,6 +116,12 @@ impl AppState {
         })
     }
 
+    pub(super) fn exclusion_profile(&self, runtime_id: &str) -> Option<String> {
+        lock(&self.connections.active)
+            .iter()
+            .find_map(|(profile, active)| (active.info.id == runtime_id).then(|| profile.clone()))
+    }
+
     /// Forgets connections the manager no longer has.
     fn prune_active(&self) {
         let backend = &self.connections.backend;

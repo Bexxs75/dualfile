@@ -194,6 +194,7 @@ export const COMPARE_STATES: readonly CompareState[] = [
 export type CompareMode = "sizeTime" | "content";
 
 export interface CompareOptions {
+  includeProjects?: string[];
   mode: CompareMode;
   recursive: boolean;
 }
@@ -216,6 +217,7 @@ export interface CompareEntry {
   note: string | null;
   /** Ordner: der Inhalt wurde gelesen und steht im Ergebnis. */
   listed: boolean;
+  hasExcluded?: boolean;
 }
 
 export type CompareCounts = Record<CompareState, number>;
@@ -242,6 +244,7 @@ export interface CompareFilter {
 }
 
 export interface ComparePage {
+  exclusions?: ExclusionSummary | null;
   id: number;
   offset: number;
   /** Treffer des Filters. */
@@ -353,6 +356,7 @@ export interface SyncAction {
 }
 
 export interface SyncPlanNote {
+  code?: "excludedFolderKept";
   rel: string;
   reason: string;
 }
@@ -464,7 +468,38 @@ export type VerifyPolicy = "never" | "auto" | "always";
 export type SettingsWindowSizeMode = "ask" | "always" | "never";
 export interface WindowSize { width: number; height: number }
 
+export type ExclusionScope = "everywhere" | { place: string };
+export type ExclusionStrength = "strong" | "weak";
+export type ExclusionKind =
+  | { glob: { pattern: string; target: "files" | "folders" | "both"; ignoreCase: boolean } }
+  | { marker: { names: string[]; strength: ExclusionStrength; label: string } };
+export interface ExclusionRule {
+  id: string;
+  enabled: boolean;
+  scope: ExclusionScope;
+  kind: ExclusionKind;
+  note: string;
+}
+export type BuiltinOverride = Pick<ExclusionRule, "id" | "enabled" | "scope">;
+export interface ExclusionSettings {
+  rules: ExclusionRule[];
+  builtin: BuiltinOverride[];
+  useGitignore: boolean;
+}
+export type GlobIssue = "empty" | "tooLong" | "nul" | "badClass" | "badEscape" | "tooComplex" | "slash" | "tooMany";
+export interface ExclusionStatus { rulesActive: number; rulesInvalid: number }
+export interface ExclusionSummary extends ExclusionStatus {
+  skipped: number;
+  gitignore: boolean;
+  gitignoreTruncated: boolean;
+  gitignoreLocalOnly: boolean;
+  byRule: { id: string; count: number }[];
+  projects: { path: string; ruleId: string; strength: ExclusionStrength; relative?: string }[];
+  projectsMore: number;
+}
+
 export interface Settings {
+  exclusions: ExclusionSettings;
   savedFilters?: SavedFilter[];
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
@@ -739,12 +774,12 @@ export interface SshResolvedHost {
 export interface ScanProgress { stage: "scan" | "hash" | "group" | "size" | "partialHash" | "fullHash" | ""; entries: number; bytes: number; total: number | null }
 export interface UsageTotals { size: number; allocated: number; files: number; directories: number }
 export interface UsageEntry { path: string; totals: UsageTotals }
-export interface UsagePage { ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
+export interface UsagePage { exclusions?: ExclusionSummary; ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "inFolder";
 export interface KeepChoice { groupIndex: number; keepPath: string }
 export interface DupeEntry { path: string; modified: number | null; protected: boolean }
 export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
-export interface DupesPage { cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
+export interface DupesPage { exclusions?: ExclusionSummary; cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
 export interface DupesTrashResult { jobId: number; skipped: { path: string; reason: string }[] }
 
 export interface KeepSuggestion extends KeepChoice { confirmed: boolean; redundantCount: number; redundantBytes: number }
@@ -802,8 +837,8 @@ export interface SystemPlace {
   mountedAt: string | null;
 }
 
-export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */
@@ -823,6 +858,7 @@ export interface SettingsWindowSnapshot {
   base?: SettingsWindowBaseDelta | null;
   system: Pick<import("../app/system").SystemState, "status" | "check" | "error" | "installing" | "trayUnavailable">;
   logDir: string;
+  activePlace?: string;
   persistence: { outcome: LoadOutcome; error: string };
 }
 export type SettingsWindowDelivery = { kind: "session"; session: string } |

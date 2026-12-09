@@ -187,6 +187,8 @@ export function createTauriApi(): DualfileApi {
     },
     list: (path) => call("list", { path }),
     homeDir: () => call("home_dir"),
+    checkExclusionPattern: (pattern, kind) => call("check_exclusion_pattern", { pattern, kind }),
+    exclusionStatus: roots => call("exclusion_status", { roots }),
     checkNames: (parent, names) => call("check_names", { parent, names }),
     copy: (sources, destination, newFolder) => call("copy", { sources, destination, ...(newFolder === undefined ? {} : { newFolder }) }),
     duplicate: (sources) => call("duplicate", { sources }),

@@ -81,6 +81,22 @@ pub async fn home_dir(state: Shared<'_>) -> Result<String, UiError> {
 }
 
 #[tauri::command]
+pub fn check_exclusion_pattern(
+    pattern: String,
+    kind: crate::exclusions::PatternKind,
+) -> Option<dualfile_core::exclude::GlobIssue> {
+    crate::exclusions::check(&pattern, kind)
+}
+
+#[tauri::command]
+pub async fn exclusion_status(
+    state: Shared<'_>,
+    roots: Vec<String>,
+) -> Result<crate::exclusions::ExclusionStatusDto, UiError> {
+    run(state, move |s| s.exclusion_status(&roots)).await
+}
+
+#[tauri::command]
 pub async fn check_names(
     state: Shared<'_>,
     parent: String,

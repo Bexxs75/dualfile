@@ -126,6 +126,12 @@ describe("Befehle: Name und Argumentform", () => {
     ["loadSettings", (a) => a.loadSettings(), "load_settings", undefined],
     ["watch", (a) => a.watch(["/a", "/b"]), "watch", { paths: ["/a", "/b"] }],
     ["fileInfo", (a) => a.fileInfo("/a/x.txt"), "file_info", { path: "/a/x.txt" }],
+    ["checkExclusionPattern", a => a.checkExclusionPattern("*.tmp", "glob"), "check_exclusion_pattern", { pattern: "*.tmp", kind: "glob" }],
+    ["exclusionStatus", a => a.exclusionStatus(["/a"]), "exclusion_status", { roots: ["/a"] }],
+    ["usageStart with project override", a => a.usageStart("/a", { oneFileSystem: true, includeProjects: ["/a/proj"] }), "usage_start", { path: "/a", options: { oneFileSystem: true, includeProjects: ["/a/proj"] } }],
+    ["dupesStart with project override", a => a.dupesStart(["/a"], { minSize: 1, includeProjects: ["/a/proj"] }), "dupes_start", { roots: ["/a"], options: { minSize: 1, includeProjects: ["/a/proj"] } }],
+    ["similarStart with project override", a => a.similarStart(["/a"], { minSize: 1, maxDistance: 6, includeProjects: ["/a/proj"] }), "similar_start", { roots: ["/a"], options: { minSize: 1, maxDistance: 6, includeProjects: ["/a/proj"] } }],
+    ["compareDirs with project override", a => a.compareDirs("/a", "/b", { mode: "sizeTime", recursive: true, includeProjects: ["proj"] }), "compare_dirs", { left: "/a", right: "/b", options: { mode: "sizeTime", recursive: true, includeProjects: ["proj"] } }],
     ["cancelSearch", (a) => a.cancelSearch(), "cancel_search", undefined],
     [
       "compareDirs",

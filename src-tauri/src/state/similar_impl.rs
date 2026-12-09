@@ -15,23 +15,18 @@ impl AppState {
         if roots.is_empty() || roots.len() > 64 {
             return Err(invalid());
         }
-        let roots = roots
+        let (logical_roots, roots): (Vec<_>, Vec<_>) = roots
             .iter()
-            .map(|r| {
-                let path = crate::validate::scan_path(r, &self.home)?;
-                if path
-                    .ancestors()
-                    .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
-                {
-                    return Err(invalid());
-                }
-                self.scan_root(r)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|r| self.scan_root(r, true))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .unzip();
+        let (exclusions, include_projects) =
+            self.local_exclusions(&logical_roots, &options.include_projects)?;
         self.similar.start(|slot| {
             self.submit_job_titled(
                 "Ähnliche Bilder".into(),
-                JobTitleDto::new("similar", "", 0),
+                JobTitleDto::new("similar", roots[0].to_string_lossy(), roots.len() - 1),
                 JobPaths::read(
                     roots
                         .iter()
@@ -44,7 +39,10 @@ impl AppState {
                             &roots,
                             &similar::SimilarOptions {
                                 min_size: options.min_size,
+                                logical_roots,
                                 max_distance: options.max_distance as u32,
+                                exclusions: Some(exclusions),
+                                include_projects,
                                 ..Default::default()
                             },
                             job,
@@ -267,4 +265,36 @@ mod tests {
         assert!(root.join("a").exists());
         assert!(root.join("b").exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn similar_start_refuses_a_symlink_root_or_ancestor() {
+    struct Sink;
+    impl EventSink for Sink {
+        fn emit(&self, _: CoreEventDto) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir_all(target.join("child")).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let state = AppState::new(Arc::new(Sink), dir.path().into(), dir.path().join("config"));
+    for root in [&alias, &alias.join("child")] {
+        assert_eq!(
+            state
+                .similar_start(
+                    &[root.display().to_string()],
+                    SimilarOptionsDto {
+                        min_size: 0,
+                        max_distance: 6.0,
+                        include_projects: vec![],
+                    }
+                )
+                .unwrap_err()
+                .kind,
+            "invalidInput"
+        );
+    }
+    assert!(state.jobs().is_empty());
 }

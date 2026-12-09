@@ -664,7 +664,7 @@ describe("Ereignisse", () => {
 
 describe("Einstellungen", () => {
   const settings: Settings = {
-    version: 1, verifyPolicy: "auto",
+    exclusions: { rules: [], builtin: [], useGitignore: false }, version: 1, verifyPolicy: "auto",
     theme: "papier",
     accent: "#2f6f6a",
     density: "compact",

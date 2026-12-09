@@ -27,6 +27,7 @@ import { isFinished } from "../state/operations";
 
 export interface CompareDeps {
   api: DualfileApi;
+  flushExclusions?: () => Promise<void>;
   get: () => AppState;
   dispatch: (action: Action) => void;
   tr: (key: TranslationKey, params?: TranslationParams) => string;
@@ -77,15 +78,15 @@ export function createCompareFeature(deps: CompareDeps) {
     if (session.jobId !== null && (session.page !== null || session.status?.state === "done")) await api.compareClose(session.jobId).catch(noop);
   }
 
-  async function startCompare(): Promise<void> {
+  async function startCompare(include?: string[]): Promise<void> {
     const session = get().compare;
     if (!session || session.phase === "running") return;
+    const options = include ? { ...session.options, includeProjects: [...new Set([...(session.options.includeProjects ?? []), ...include])].slice(0, 200) } : session.options;
     ++pageSeq;
     snapshot = null;
-    await release(session);
-    if (get().compare === null) return;
     patch((s) => ({
       ...s,
+      options,
       phase: "running",
       jobId: null,
       status: null,
@@ -96,7 +97,11 @@ export function createCompareFeature(deps: CompareDeps) {
       sync: null,
     }));
     try {
-      const id = await api.compareDirs(session.left, session.right, session.options);
+      await release(session);
+      if (get().compare === null) return;
+      await deps.flushExclusions?.();
+      if (get().compare === null) return;
+      const id = await api.compareDirs(session.left, session.right, options);
       markKind(id, "compare");
       if (get().compare === null) {
         // Der Dialog wurde während des Startens geschlossen.

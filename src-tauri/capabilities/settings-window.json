@@ -15,6 +15,7 @@
     "allow-thumbnail-cache-info",
     "allow-thumbnail-cache-clear",
     "allow-log-info",
+    "allow-check-exclusion-pattern",
     "allow-log-read",
     "allow-log-save",
     "allow-log-open-folder",

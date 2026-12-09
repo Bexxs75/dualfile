@@ -9,8 +9,11 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 - Rename, create, pack, and extract dialogs check names as you type. FAT, exFAT, NTFS, SMB, and WebDAV destinations use stricter rules. Transfers to these destinations stop before writing if a name is rejected and list the affected names (#85).
 
+- Shared exclusion rules in Settings let you skip files, folders and project roots in duplicates, disk usage, similar images and folder comparisons. Results show what was skipped and let you include project folders for the current dialog. The native settings window has separate size budgets for current and baseline exclusion rules (#76, #84).
+
 ### Changed
 
+- Folder comparison omits excluded items on both sides. Mirror sync skips removal of destination folders containing excluded descendants (#76, #84).
 - Undo checks each item and lists which items were restored or skipped and why. It compares size without relying on timestamps on local network mounts. Extracted files are included in the history. Undo removes local folders created by the operation if they still match and are empty (#83).
 
 ## [0.5.3] - 2026-12-06

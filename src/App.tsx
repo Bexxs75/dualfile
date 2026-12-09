@@ -74,7 +74,6 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "history" ? <UndoHistory /> : null}
       {dialog?.kind === "connections" ? <ConnectionsDialog entry={dialog.entry} api={api} onClose={() => controller.closeDialog()} /> : null}
       {dialog?.kind === "whatsNew" ? <WhatsNewDialog versions={dialog.versions} /> : null}
-      {dialog?.kind === "settings" ? <SettingsDialog /> : null}
       {dialog?.kind === "log" ? <LogDialog /> : null}
       {dialog?.kind === "search" ? <SearchDialog w={dialog.w} /> : null}
       {dialog?.kind === "bookmark" ? <BookmarkDialog path={dialog.path} /> : null}
@@ -82,6 +81,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {compare ? <CompareDialog session={compare} /> : null}
       {compare?.sync ? <SyncDialog session={compare} sync={compare.sync} /> : null}
       {diff ? <DiffDialog session={diff} /> : null}
+      {dialog?.kind === "settings" ? <SettingsDialog /> : null}
       <JobDialogs />
       {conflict ? <ConflictDialog key={`${conflict.jobId}:${conflict.destinationPath}`} conflict={conflict} /> : null}
     </>

@@ -225,3 +225,18 @@ test("hidden sidebar entries from the session are not counted as modified in the
   b.snapshot({ settings: { ...testSnapshot().settings, sidebarHidden: hidden }, base: { changed: {}, autostart: "off" } });
   expect(screen.getByRole("button", { name: "Modified (0)" })).toBeInTheDocument();
 });
+
+test("native exclusion tab uses the projected active place and sends the rule patch", async () => {
+  const b = setup("ausschluss");
+  b.snapshot({ activePlace: "conn:server!/work" });
+  expect(screen.getByRole("tab", { name: "Exclusion rules" })).toHaveAttribute("aria-selected", "true");
+  await b.user.click(screen.getByRole("radio", { name: "Only this location" }));
+  await b.user.click(screen.getByRole("button", { name: "Folder in the active pane" }));
+  await b.user.click(screen.getByRole("button", { name: "Add rule" }));
+  await waitFor(() => expect(b.send).toHaveBeenCalledWith({
+    session: "s1", seq: 1, kind: "patch", patch: { exclusions: {
+      builtin: [], useGitignore: false,
+      rules: [expect.objectContaining({ scope: { place: "conn:server!/work" } })],
+    } },
+  }));
+});

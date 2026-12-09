@@ -52,6 +52,8 @@ impl CompareModeDto {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompareOptionsDto {
+    #[serde(default)]
+    pub include_projects: Vec<String>,
     pub mode: CompareModeDto,
     pub recursive: bool,
 }
@@ -59,6 +61,7 @@ pub struct CompareOptionsDto {
 impl Default for CompareOptionsDto {
     fn default() -> Self {
         Self {
+            include_projects: Vec::new(),
             mode: CompareModeDto::SizeTime,
             recursive: true,
         }
@@ -169,6 +172,7 @@ pub struct CompareEntryDto {
     pub right: Option<SideDto>,
     pub note: Option<String>,
     pub listed: bool,
+    pub has_excluded: bool,
 }
 
 fn entry_dto(entry: &CompareEntry) -> CompareEntryDto {
@@ -179,6 +183,7 @@ fn entry_dto(entry: &CompareEntry) -> CompareEntryDto {
         right: entry.right.as_ref().map(side_dto),
         note: entry.note.clone(),
         listed: entry.listed,
+        has_excluded: entry.has_excluded,
     }
 }
 
@@ -232,6 +237,7 @@ pub struct CompareSummaryDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparePageDto {
+    pub exclusions: Option<crate::exclusions::ExclusionSummaryDto>,
     pub id: u64,
     pub offset: u64,
     /// Entries matching the filter.
@@ -301,6 +307,7 @@ impl StoredCompare {
             total,
             entries,
             summary: self.summary(),
+            exclusions: (offset == 0).then(|| (&self.result.exclusions).into()),
         }
     }
 }
@@ -415,6 +422,8 @@ pub struct SyncActionDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanNoteDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
     pub rel: String,
     pub reason: String,
 }
@@ -497,6 +506,9 @@ fn note_dto(note: &PlanNote) -> PlanNoteDto {
     PlanNoteDto {
         rel: note.rel.clone(),
         reason: note.reason.clone(),
+        code: note.code.map(|code| match code {
+            dualfile_core::compare::PlanNoteCode::ExcludedFolderKept => "excludedFolderKept",
+        }),
     }
 }
 

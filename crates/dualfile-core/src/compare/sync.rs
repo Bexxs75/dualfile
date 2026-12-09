@@ -102,6 +102,12 @@ impl SyncAction {
 pub struct PlanNote {
     pub rel: String,
     pub reason: String,
+    pub code: Option<PlanNoteCode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanNoteCode {
+    ExcludedFolderKept,
 }
 
 #[derive(Clone, Debug)]
@@ -430,7 +436,7 @@ pub fn plan_sync_with_job(
         incomplete,
     };
     let mut hash_budget = options.max_hash_bytes;
-    let mut removals: Vec<(&str, &SideInfo, bool)> = Vec::new();
+    let mut removals: Vec<(&str, &SideInfo, bool, bool)> = Vec::new();
 
     for entry in &result.entries {
         if job.is_cancelled() {
@@ -467,7 +473,7 @@ pub fn plan_sync_with_job(
                         },
                     });
                 }
-                (None, Some(info)) if mode == SyncMode::Mirror => removals.push((rel, info, entry.listed)),
+                (None, Some(info)) if mode == SyncMode::Mirror => removals.push((rel, info, entry.listed, entry.has_excluded)),
                 _ => {}
             },
             CompareState::LeftNewer | CompareState::RightNewer | CompareState::Different => {
@@ -496,6 +502,7 @@ fn note(plan: &mut SyncPlan, rel: &str, reason: &str) {
     plan.notes.push(PlanNote {
         rel: rel.to_string(),
         reason: reason.to_string(),
+        code: None,
     });
 }
 
@@ -559,7 +566,7 @@ fn plan_replacement(
 /// sorted result, so the reversed order removes children first).
 fn plan_removals(
     plan: &mut SyncPlan,
-    removals: Vec<(&str, &SideInfo, bool)>,
+    removals: Vec<(&str, &SideInfo, bool, bool)>,
     children: &HashMap<&str, BTreeSet<&str>>,
     target: &VPath,
     mode: SyncMode,
@@ -575,9 +582,17 @@ fn plan_removals(
             );
         }
     } else {
-        for (rel, info, listed) in removals.into_iter().rev() {
+        for (rel, info, listed, has_excluded) in removals.into_iter().rev() {
             if job.is_cancelled() {
                 return Err(Error::Cancelled);
+            }
+            if info.kind == EntryKind::Dir && has_excluded {
+                plan.notes.push(PlanNote {
+                    rel: rel.to_owned(),
+                    reason: "Der Ordner enthält ausgeschlossene Elemente; nicht gelöscht".into(),
+                    code: Some(PlanNoteCode::ExcludedFolderKept),
+                });
+                continue;
             }
             if info.kind == EntryKind::Dir && !listed {
                 note(

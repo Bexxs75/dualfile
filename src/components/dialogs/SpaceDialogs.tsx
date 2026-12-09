@@ -1,3 +1,4 @@
+import { ExclusionLine } from "./ExclusionLine";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../../app/context";
 import { formatBytes, formatDate, type TranslationKey } from "../../i18n";
@@ -29,6 +30,7 @@ export function useScan(kind: "usage" | "dupes" | "similar") {
   const {
     api
   } = useRuntime();
+  const controller = useController();
   const [id, setId] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
@@ -56,6 +58,8 @@ export function useScan(kind: "usage" | "dupes" | "similar") {
       setId(null);
       await close();
       const gen = generation.current;
+      await controller.flushExclusions();
+      if (!live.current || gen !== generation.current) return;
       const next = await submit();
       if (!live.current || gen !== generation.current) {
         await (kind === "usage" ? api.usageClose(next) : kind === "similar" ? api.similarClose(next) : api.dupesClose(next));
@@ -173,11 +177,15 @@ export function UsageDialog({
     [busy, setBusy] = useState(false);
   const nodePath = trail.at(-1);
   useDialogFocus(anchor, `${scan.running}:${busy}`);
-  const start = () => {
+  const included = useRef<string[]>([]);
+  const start = (paths: string[] = []) => {
+    included.current = [...new Set([...included.current, ...paths])].slice(0, 200);
+    const includeProjects = included.current;
     setPage(null);
     setSelected(null);
     setTrail([]);
     return scan.start(() => api.usageStart(root, {
+      ...(includeProjects.length ? { includeProjects } : {}),
       oneFileSystem
     }));
   };
@@ -229,7 +237,8 @@ export function UsageDialog({
         }
       }}>{tr("space.open")}</button><button className="tb danger" disabled={!selected || busy || scan.running} onClick={() => setConfirm(true)}>{tr("action.trash")}</button></>}>
     <div ref={anchor}><p className="space-path">{root}</p><label className="check"><input type="checkbox" checked={oneFileSystem} disabled={scan.running || busy} onChange={e => setOne(e.target.checked)} />{tr("space.oneFileSystem")}</label>
-    <button className="tb" data-autofocus disabled={scan.running || busy} onClick={start}>{tr(page ? "space.again" : "space.start")}</button>
+    <button className="tb" data-autofocus disabled={scan.running || busy} onClick={() => void start()}>{tr(page ? "space.again" : "space.start")}</button>
+    <ExclusionLine roots={[root]} summary={page?.ready ? page.exclusions : undefined} usage include={busy || scan.running ? undefined : paths => void start(paths)} />
     {scan.running && <Progress progress={page?.progress} cancel={() => void scan.cancel()} />}{scan.error && <p role="alert" className="field-error">{scan.error}</p>}
     {page?.ready && <><p title={tr("space.sizes", {
             allocated: formatBytes(page.totals?.allocated ?? 0, language),
@@ -312,10 +321,14 @@ export function DupesDialog({
       reason: string;
     }[]>([]);
   useDialogFocus(anchor, `${scan.running}:${busy}`);
-  const start = () => {
+  const included = useRef<string[]>([]);
+  const start = (paths: string[] = []) => {
+    included.current = [...new Set([...included.current, ...paths])].slice(0, 200);
+    const includeProjects = included.current;
     setPage(null);
     setChoices([]);
     return scan.start(() => api.dupesStart(roots, {
+      ...(includeProjects.length ? { includeProjects } : {}),
       minSize
     }));
   };
@@ -411,7 +424,8 @@ export function DupesDialog({
         })}</span><button className="tb danger" disabled={!page?.ready || !excessCount || !confirmedChoices.length || busy || scan.running} onClick={() => setConfirm(true)}>{tr("dupes.trash")}</button></>}><div ref={anchor}>
     <p>{tr("dupes.local")}</p><fieldset disabled={scan.running || busy}><legend>{tr("dupes.roots")}</legend>{roots.map((r, i) => <div className="space-root" key={i}><input aria-label={tr("dupes.root", {
               count: i + 1
-            })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label><button className="tb" data-autofocus onClick={start}>{tr("dupes.start")}</button></fieldset>
+            })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label><button className="tb" data-autofocus onClick={() => void start()}>{tr("dupes.start")}</button></fieldset>
+    <ExclusionLine roots={roots} summary={page?.ready ? page.exclusions : undefined} include={busy || scan.running ? undefined : paths => void start(paths)} />
     {scan.running && <Progress progress={page?.progress} cancel={() => void scan.cancel()} />}{scan.error && <p role="alert" className="field-error">{scan.error}</p>}
     {page?.ready && <><p>{tr("dupes.summary", {
               count: page.total,

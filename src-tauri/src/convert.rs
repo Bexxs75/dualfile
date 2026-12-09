@@ -759,6 +759,8 @@ pub struct SettingsDto {
     pub font_weight: String,
     pub language: String,
     #[serde(default)]
+    pub exclusions: crate::exclusions::ExclusionSettingsDto,
+    #[serde(default)]
     pub saved_filters: Vec<settings::SavedFilter>,
     pub bookmarks: Vec<BookmarkDto>,
     #[serde(default)]
@@ -881,6 +883,7 @@ impl From<&settings::Settings> for SettingsDto {
             last_update_check: s.last_update_check.clone(),
             last_seen_version: s.last_seen_version.clone(),
 
+            exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
@@ -968,6 +971,7 @@ impl From<&SettingsDto> for settings::Settings {
             last_update_check: s.last_update_check.clone(),
             last_seen_version: s.last_seen_version.clone(),
 
+            exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,

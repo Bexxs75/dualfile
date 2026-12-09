@@ -50,7 +50,7 @@ export type Dialog =
   | { kind: "archiveError"; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
-  | { kind: "settings"; tab?: "info" | "dateiliste" }
+  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
   | { kind: "thumbCacheClear"; busy?: boolean }
   | { kind: "log"; fromSettings?: boolean }
@@ -162,7 +162,8 @@ export interface AppState {
 export const defaultSettings: Settings = {
   sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
-  version: 7,
+  version: 8,
+  exclusions: { rules: [], builtin: [], useGitignore: false },
   verifyPolicy: "auto",
   thumbSize: "m",
   thumbRememberView: true,

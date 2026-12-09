@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { HOME, setupApp } from "./test-utils";
 import { CoreError } from "./ipc/api";
@@ -398,4 +398,103 @@ test.each([true, false])("dupes confirmation status gates selection and trash (%
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(trash).not.toHaveBeenCalled();
   }
+});
+
+test("project exclusion summary restarts duplicates with a session-only override", async () => {
+  const start = vi.fn();
+  const app = await setupApp({ left: ROOT, samples: true, wrap: api => ({
+    ...api, dupesStart: (roots, opts) => { start(roots, opts); return api.dupesStart(roots, opts); },
+  }) });
+  const second = await app.base.makeDir(ROOT, "projekt-zwei");
+  await app.base.makeDir(second, ".git");
+  act(() => app.runtime.controller.openTool("dupes", ROOT));
+  expect(await within(dupes()).findByText(/Ausschlussregeln: 21 aktiv/)).toBeVisible();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 3 Elemente übersprungen/)).toBeVisible();
+  expect(within(dupes()).getByText(/projekt-demo – übersprungen, weil Git-Repo/)).toBeVisible();
+  await app.user.click(within(within(dupes()).getByText(/projekt-demo – übersprungen/).closest("li")!).getByRole("button", { name: "Trotzdem einbeziehen" }));
+  await app.runJobs();
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, includeProjects: [`${ROOT}/projekt-demo`] });
+  expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
+  expect(within(dupes()).queryByText(/projekt-demo – übersprungen/)).toBeNull();
+  expect(within(dupes()).getByText(/projekt-zwei – übersprungen, weil Git-Repo/)).toBeVisible();
+  await app.user.click(within(dupes()).getByRole("button", { name: "Regeln ansehen" }));
+  expect(within(screen.getByRole("dialog", { name: "Einstellungen" })).getByRole("tab", { name: "Ausschlussregeln" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("starting usage immediately after enabling a rule waits for persistence", async () => {
+  let allowSave = () => {};
+  const sequence: string[] = [];
+  const app = await setupApp({
+    left: ROOT, compareDemo: true,
+    settings: { exclusions: { builtin: [], rules: [
+      { id: "txt", note: "", enabled: false, scope: "everywhere", kind: { glob: { pattern: "*.txt", target: "files", ignoreCase: false } } },
+    ], useGitignore: false } },
+    wrap: api => ({ ...api,
+      saveSettings: async settings => {
+        if (settings.exclusions.rules[0]?.enabled) {
+          sequence.push("saving");
+          await new Promise<void>(resolve => { allowSave = resolve; });
+          sequence.push("saved");
+        }
+        await api.saveSettings(settings);
+      },
+      usageStart: (path, opts) => { sequence.push("start"); return api.usageStart(path, opts); },
+    }),
+  });
+  act(() => app.runtime.controller.openTool("usage", ROOT));
+  expect(await within(usage()).findByText(/Ausschlussregeln: 21 aktiv/)).toBeVisible();
+  await app.user.click(within(usage()).getByRole("button", { name: "Regeln ansehen" }));
+  await app.user.click(screen.getByRole("checkbox", { name: "Regel aktivieren: *.txt" }));
+  await app.user.click(screen.getByRole("button", { name: "Fertig" }));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  await waitFor(() => expect(sequence).toEqual(["saving"]));
+  allowSave();
+  await app.runJobs();
+  await waitFor(() => expect(sequence).toEqual(["saving", "saved", "start"]));
+  expect(await within(usage()).findByText(/Ausgeschlossen: 22 Regeln.*Größen ohne ausgeschlossene Elemente/)).toBeVisible();
+});
+
+test("include all restarts duplicates with every displayed project path", async () => {
+  const start = vi.fn();
+  const app = await setupApp({ left: ROOT, samples: true, wrap: api => ({
+    ...api, dupesStart: (roots, opts) => { start(roots, opts); return api.dupesStart(roots, opts); },
+  }) });
+  const second = await app.base.makeDir(ROOT, "projekt-zwei");
+  await app.base.makeDir(second, ".git");
+  act(() => app.runtime.controller.openTool("dupes", ROOT));
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  await app.user.click(await within(dupes()).findByRole("button", { name: "Alle trotzdem einbeziehen" }));
+  await app.runJobs();
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, includeProjects: [`${ROOT}/projekt-demo`, second] });
+  expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 1 Element übersprungen/)).toBeVisible();
+  expect(within(dupes()).queryByText(/übersprungen, weil Git-Repo/)).toBeNull();
+});
+
+test("a failed exclusion save prevents the usage scan and is visible", async () => {
+  const start = vi.fn();
+  const app = await setupApp({
+    left: ROOT, compareDemo: true,
+    settings: { exclusions: { builtin: [], rules: [
+      { id: "txt", note: "", enabled: false, scope: "everywhere", kind: { glob: { pattern: "*.txt", target: "files", ignoreCase: false } } },
+    ], useGitignore: false } },
+    wrap: api => ({ ...api,
+      saveSettings: async settings => {
+        if (settings.exclusions.rules[0]?.enabled) throw new Error("test write denied");
+        await api.saveSettings(settings);
+      },
+      usageStart: (path, opts) => { start(); return api.usageStart(path, opts); },
+    }),
+  });
+  act(() => app.runtime.controller.openTool("usage", ROOT));
+  await app.user.click(within(usage()).getByRole("button", { name: "Regeln ansehen" }));
+  await app.user.click(screen.getByRole("checkbox", { name: "Regel aktivieren: *.txt" }));
+  await app.user.click(screen.getByRole("button", { name: "Fertig" }));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  expect(await within(usage()).findByRole("alert")).toHaveTextContent("test write denied");
+  expect(start).not.toHaveBeenCalled();
+  expect((await app.base.loadSettings()).settings.exclusions.rules[0]?.enabled).toBe(false);
 });

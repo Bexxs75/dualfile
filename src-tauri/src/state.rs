@@ -1040,6 +1040,58 @@ impl AppState {
         })
     }
 
+    fn exclusion_root(&self, path: &VPath) -> dualfile_core::exclude::ScanRoot {
+        use dualfile_core::{exclude::ScanRoot, vfs::Scheme};
+        if path.scheme() == Scheme::Local {
+            return ScanRoot::local(path.path());
+        }
+        let Some(id) = path.conn_id() else {
+            return ScanRoot::Other;
+        };
+        self.exclusion_profile(id)
+            .map_or(ScanRoot::Other, |profile| ScanRoot::Server {
+                profile,
+                path: path.path().into(),
+            })
+    }
+
+    pub fn exclusion_status(
+        &self,
+        roots: &[String],
+    ) -> Result<crate::exclusions::ExclusionStatusDto, UiError> {
+        use dualfile_core::{
+            connections::parse_profile_path,
+            exclude::{ExclusionSet, ScanRoot},
+        };
+        if roots.len() > 64 {
+            return Err(crate::space::invalid());
+        }
+        let roots = roots
+            .iter()
+            .map(|raw| {
+                if raw.starts_with(PROFILE_PATH_PREFIX) {
+                    let (profile, path) =
+                        parse_profile_path(raw).map_err(|_| crate::space::invalid())?;
+                    return Ok(if self.resolve_profile_path(raw).is_ok() {
+                        ScanRoot::Server {
+                            profile,
+                            path: path.into(),
+                        }
+                    } else {
+                        ScanRoot::Other
+                    });
+                }
+                let path = self.path(raw).map_err(|_| crate::space::invalid())?;
+                Ok(self.exclusion_root(&path))
+            })
+            .collect::<Result<Vec<_>, UiError>>()?;
+        let (_, report) = ExclusionSet::compile(&self.load_core_settings().0.exclusions, &roots);
+        Ok(crate::exclusions::ExclusionStatusDto {
+            rules_active: report.active,
+            rules_invalid: report.invalid.len() as u32,
+        })
+    }
+
     fn mount_table(&self) -> Option<Arc<str>> {
         #[cfg(test)]
         if let Some(table) = self.mount_override.as_ref() {

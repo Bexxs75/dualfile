@@ -19,6 +19,7 @@ mod desktop_entry;
 mod devices;
 mod diagnostics;
 mod discovery;
+mod exclusions;
 #[cfg(target_os = "linux")]
 mod filemanager1;
 mod folder_integration;
@@ -362,6 +363,8 @@ pub fn run() {
             commands::home_dir,
             commands::copy,
             commands::check_names,
+            commands::check_exclusion_pattern,
+            commands::exclusion_status,
             commands::duplicate,
             commands::move_items,
             commands::pack_archive,

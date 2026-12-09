@@ -1,0 +1,314 @@
+[
+  {
+    "pattern": "*.tmp",
+    "path": "a/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "a/*.tmp",
+    "path": "a/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "a/*.tmp",
+    "path": "a/c/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "/a/*.tmp",
+    "path": "x/a/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "/a/*.tmp",
+    "path": "a/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "/tmp",
+    "path": "a/tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "a/**/b.tmp",
+    "path": "a/c/d/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "a/**/b.tmp",
+    "path": "a/b.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "a/**",
+    "path": "a/c/d",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "**/*.rs",
+    "path": "file.rs",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "**/*.rs",
+    "path": "src/nested/file.rs",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "a/**suffix",
+    "path": "a/dir/suffix",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "a?.txt",
+    "path": "ab.txt",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "a?.txt",
+    "path": "a.txt",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "[abc].txt",
+    "path": "b.txt",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "[!a-z].txt",
+    "path": "Z.txt",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "[!a-z].txt",
+    "path": "z.txt",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "name\\?.txt",
+    "path": "name?.txt",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "*.TMP",
+    "path": "x.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": true,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "*.TMP",
+    "path": "x.tmp",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "cache",
+    "path": "cache",
+    "target": "folders",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "cache",
+    "path": "cache",
+    "target": "folders",
+    "isDir": true,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "cache",
+    "path": "cache",
+    "target": "files",
+    "isDir": true,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null
+  },
+  {
+    "pattern": "cache",
+    "path": "cache",
+    "target": "files",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null
+  },
+  {
+    "pattern": "",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "empty"
+  },
+  {
+    "pattern": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "tooLong"
+  },
+  {
+    "pattern": "a\u0000b",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "nul"
+  },
+  {
+    "pattern": "[abc",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "badClass"
+  },
+  {
+    "pattern": "a\\",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "badEscape"
+  },
+  {
+    "pattern": "**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/x",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "tooComplex"
+  },
+  {
+    "pattern": "[z-a]",
+    "path": "x",
+    "target": "both",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": "badClass"
+  },
+  {
+    "pattern": "src/*.tmp",
+    "path": "src\\a.tmp",
+    "target": "files",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": true,
+    "issue": null,
+    "root": "C:\\work\\repo",
+    "place": "c:/work"
+  },
+  {
+    "pattern": "src/*.tmp",
+    "path": "src\\a.tmp",
+    "target": "files",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null,
+    "root": "C:/work2",
+    "place": "C:\\work"
+  },
+  {
+    "pattern": "src/*.tmp",
+    "path": "src\\a.tmp",
+    "target": "files",
+    "isDir": false,
+    "ignoreCase": false,
+    "expected": false,
+    "issue": null,
+    "root": "D:/work",
+    "place": "C:\\work"
+  }
+]

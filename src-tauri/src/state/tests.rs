@@ -1941,3 +1941,70 @@ fn compatible_move_within_one_mount_keeps_the_rename_path() {
     assert_eq!(fs::metadata(f.p("fat/to/tree/child")).unwrap().ino(), inode);
     assert!(!Path::new(&source).exists());
 }
+
+#[test]
+fn exclusion_status_resolves_active_profiles_without_contacting_backend() {
+    use dualfile_core::exclude::{
+        ExclusionRule, ExclusionScope, ExclusionSettings, RuleKind, Target,
+    };
+    use dualfile_remote::{manager::ConnectionInfo, trust::Protocol};
+
+    let f = fixture();
+    let mut settings = f.state.load_settings().settings;
+    let base = f.p("volume");
+    let rule = |id: &str, scope, pattern: &str| ExclusionRule {
+        id: id.into(),
+        enabled: true,
+        scope,
+        note: String::new(),
+        kind: RuleKind::Glob {
+            pattern: pattern.into(),
+            target: Target::Both,
+            ignore_case: false,
+        },
+    };
+    settings.exclusions = ExclusionSettings {
+        rules: vec![
+            rule("volume", ExclusionScope::Place(base.clone()), "*.tmp"),
+            rule(
+                "server",
+                ExclusionScope::Place("conn:p1!/data".into()),
+                "*.tmp",
+            ),
+            rule("invalid", ExclusionScope::Everywhere, "[bad"),
+        ],
+        ..Default::default()
+    }
+    .into();
+    f.state.save_settings(&settings).unwrap();
+    let preview = |roots: &[&str]| {
+        let roots: Vec<_> = roots.iter().map(|root| (*root).to_owned()).collect();
+        serde_json::to_value(f.state.exclusion_status(&roots).unwrap()).unwrap()
+    };
+    assert_eq!(
+        preview(&[]),
+        serde_json::json!({"rulesActive":21,"rulesInvalid":1})
+    );
+    assert_eq!(preview(&[&base])["rulesActive"], 22);
+    assert_eq!(preview(&["archive:/test.zip!/data"])["rulesActive"], 21);
+    assert_eq!(preview(&["conn:p1!/data"])["rulesActive"], 21);
+    let active = crate::connections::ActiveConnection {
+        info: ConnectionInfo {
+            id: "runtime".into(),
+            name: "test".into(),
+            host: "invalid".into(),
+            port: 22,
+            user: "test".into(),
+            protocol: Protocol::Sftp,
+            tls: None,
+            root: VPath::sftp("runtime", "/").unwrap(),
+        },
+    };
+    lock(&f.state.connections.active).insert("p1".into(), active);
+    assert_eq!(
+        preview(&["conn:p1!/data"]),
+        serde_json::json!({"rulesActive":22,"rulesInvalid":1})
+    );
+    assert_eq!(preview(&["sftp:runtime!/data/sub"])["rulesActive"], 22);
+    assert_eq!(preview(&["sftp:runtime!/data2"])["rulesActive"], 21);
+}

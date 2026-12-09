@@ -610,3 +610,31 @@ fn thumbnails_refuse_symlink_leaf_and_parent_and_cancel() {
         Err(Error::Cancelled)
     ));
 }
+
+#[test]
+fn shared_exclusions_skip_images_below_root() {
+    use crate::exclude::{ExclusionSet, ScanRoot};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("node_modules");
+    fs::create_dir_all(root.join("node_modules")).unwrap();
+    pattern(128).save(root.join("a.png")).unwrap();
+    pattern(128).save(root.join("node_modules/b.png")).unwrap();
+    assert_eq!(run(&root).groups.len(), 1);
+    let result = find_similar_images(
+        std::slice::from_ref(&root),
+        &SimilarOptions {
+            exclusions: Some(
+                ExclusionSet::compile(&Default::default(), &[ScanRoot::local(&root)])
+                    .0
+                    .into(),
+            ),
+            ..opts()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.exclusions.skipped, 1);
+    assert!(!result.incomplete);
+    assert!(result.groups.is_empty());
+}

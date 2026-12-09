@@ -211,6 +211,9 @@ fn settings_path(text: &str) -> bool {
 
 /// Checks settings coming from the UI before they are written (the core only repairs on load).
 pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
+    if !dualfile_core::exclude::ExclusionSettings::from(s.exclusions.clone()).valid() {
+        return Err(bad_settings("exclusions"));
+    }
     if !dualfile_core::settings::valid_saved_filters(&s.saved_filters) {
         return Err(bad_settings("saved_filters"));
     }
@@ -620,6 +623,41 @@ mod tests {
     }
 
     #[test]
+    fn exclusion_limits_allow_syntax_errors_and_reject_bad_places() {
+        let mut settings = SettingsDto::from(&dualfile_core::settings::Settings::default());
+        let rule = |scope: serde_json::Value, pattern: String| {
+            serde_json::from_value(serde_json::json!({
+                "id":"pattern", "scope":scope, "enabled":true, "note":"",
+                "kind":{"glob":{"pattern":pattern,"target":"both","ignoreCase":false}}
+            }))
+            .unwrap()
+        };
+        for place in ["/media/demo", "conn:p1!/data", "conn:unknown!/data"] {
+            settings.exclusions.rules =
+                vec![rule(serde_json::json!({"place":place}), "[unclosed".into())];
+            assert!(validate_settings(&settings).is_ok(), "{place}");
+        }
+        for place in [
+            "relative",
+            "archive:/a.zip!/x",
+            "sftp:id!/data",
+            &format!("/{}", "x".repeat(512)),
+        ] {
+            settings.exclusions.rules = vec![rule(serde_json::json!({"place":place}), "*".into())];
+            assert_eq!(
+                validate_settings(&settings).unwrap_err().kind,
+                "invalidSettings",
+                "{place}"
+            );
+        }
+        settings.exclusions.rules = vec![rule(serde_json::json!("everywhere"), "x".repeat(257))];
+        assert_eq!(
+            validate_settings(&settings).unwrap_err().kind,
+            "invalidSettings"
+        );
+    }
+
+    #[test]
     fn saved_filters_validate_at_the_ipc_boundary() {
         let mut s = settings();
         let filter = dualfile_core::settings::SavedFilter {
@@ -639,6 +677,7 @@ mod tests {
 
     fn settings() -> SettingsDto {
         SettingsDto {
+            exclusions: Default::default(),
             saved_filters: vec![],
             sidebar_mode: "full".into(),
             sidebar_width: 210,

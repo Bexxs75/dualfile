@@ -506,3 +506,185 @@ fn matching_samples_still_read_entire_files_before_returning_groups() {
     );
     assert_eq!(result.bytes_read, 2 * ((3 * 64 << 10) + data.len() as u64));
 }
+
+fn with_exclusions(
+    root: &Path,
+    settings: crate::exclude::ExclusionSettings,
+    mut options: DupeOptions,
+) -> DupeResult {
+    use crate::exclude::{ExclusionSet, ScanRoot};
+    options.exclusions = Some(
+        ExclusionSet::compile(&settings, &[ScanRoot::local(root)])
+            .0
+            .into(),
+    );
+    find_duplicates(
+        &[root.to_path_buf()],
+        &options,
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap()
+}
+
+#[test]
+fn excluded_folder_hides_copy_without_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("node_modules")).unwrap();
+    put(&root.join("a"), b"same");
+    put(&root.join("node_modules/b"), b"same");
+    let result = with_exclusions(
+        root,
+        Default::default(),
+        DupeOptions {
+            max_entries: 2,
+            ..Default::default()
+        },
+    );
+    assert!(result.groups.is_empty());
+    assert!(!result.incomplete);
+    assert_eq!(result.exclusions.skipped, 1);
+    assert_eq!(
+        result.exclusions.by_rule.get("builtin.node-modules"),
+        Some(&1)
+    );
+    assert_eq!(run(root).groups.len(), 1);
+}
+
+#[test]
+fn root_is_never_excluded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("node_modules");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    put(&root.join("a"), b"same");
+    put(&root.join(".git/b"), b"same");
+    let result = with_exclusions(&root, Default::default(), Default::default());
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.exclusions.skipped, 0);
+}
+
+#[test]
+fn include_projects_overrides_markers_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    for dir in ["one", "two"] {
+        fs::create_dir_all(root.join(dir).join(".git")).unwrap();
+        fs::create_dir_all(root.join(dir).join("node_modules")).unwrap();
+        put(&root.join(dir).join("visible"), b"same");
+        put(&root.join(dir).join("node_modules/hidden"), b"same");
+    }
+    put(&root.join("a"), b"same");
+    let result = with_exclusions(
+        &root,
+        Default::default(),
+        DupeOptions {
+            include_projects: vec![root.join("one"), root.parent().unwrap().to_path_buf()],
+            ..Default::default()
+        },
+    );
+    let group = &result.groups[0];
+    assert_eq!(group.entries.len(), 2);
+    assert!(group
+        .entries
+        .iter()
+        .any(|entry| entry.path.ends_with("one/visible")));
+    assert_eq!(result.exclusions.projects.len(), 1);
+    assert!(result.exclusions.projects[0].path.ends_with("/two"));
+    assert_eq!(result.exclusions.by_rule["builtin.node-modules"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_root_uses_lexical_place() {
+    use crate::exclude::*;
+    let dir = tempfile::tempdir().unwrap();
+    let actual = dir.path().join("real");
+    fs::create_dir(&actual).unwrap();
+    put(&actual.join("skip.tmp"), b"skip");
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&actual, &alias).unwrap();
+    let settings = ExclusionSettings {
+        rules: vec![ExclusionRule {
+            id: "alias".into(),
+            enabled: true,
+            scope: ExclusionScope::Place(alias.display().to_string()),
+            kind: RuleKind::Glob {
+                pattern: "*.tmp".into(),
+                target: Target::Files,
+                ignore_case: false,
+            },
+            note: String::new(),
+        }],
+        ..Default::default()
+    };
+    let (_, preview) = ExclusionSet::compile(&settings, &[ScanRoot::local(&alias)]);
+    let result = with_exclusions(&alias, settings, Default::default());
+    assert_eq!(result.exclusions.rules_active, preview.active);
+    assert_eq!(result.exclusions.by_rule["alias"], 1);
+}
+
+#[test]
+fn overlapping_scan_roots_count_each_logical_exclusion_once() {
+    use crate::exclude::{ExclusionSet, ScanRoot};
+    let dir = tempfile::tempdir().unwrap();
+    let outer = dir.path();
+    let inner = outer.join("inner");
+    fs::create_dir_all(inner.join("project/.git")).unwrap();
+    fs::create_dir_all(inner.join("node_modules")).unwrap();
+    let roots = vec![outer.to_path_buf(), inner];
+    let (exclusions, _) = ExclusionSet::compile(
+        &Default::default(),
+        &roots
+            .iter()
+            .map(|root| ScanRoot::local(root))
+            .collect::<Vec<_>>(),
+    );
+    let result = find_duplicates(
+        &roots,
+        &DupeOptions {
+            exclusions: Some(exclusions.into()),
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.exclusions.skipped, 2);
+    assert_eq!(result.exclusions.by_rule["builtin.git"], 1);
+    assert_eq!(result.exclusions.by_rule["builtin.node-modules"], 1);
+    assert_eq!(result.exclusions.projects.len(), 1);
+}
+
+#[test]
+fn gitignore_negation_cannot_reinclude_a_child_of_pruned_folder() {
+    use crate::exclude::{ExclusionSet, ExclusionSettings, ScanRoot};
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pruned")).unwrap();
+    put(&dir.path().join("pruned/keep.txt"), b"same");
+    put(&dir.path().join("visible.txt"), b"same");
+    put(
+        &dir.path().join(".gitignore"),
+        b"pruned/\n!pruned/keep.txt\n",
+    );
+    let (exclusions, _) = ExclusionSet::compile(
+        &ExclusionSettings {
+            use_gitignore: true,
+            ..Default::default()
+        },
+        &[ScanRoot::local(dir.path())],
+    );
+    let result = find_duplicates(
+        &[dir.path().into()],
+        &DupeOptions {
+            exclusions: Some(exclusions.into()),
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!result.incomplete);
+    assert_eq!(result.exclusions.by_rule["gitignore"], 1);
+    assert!(result.groups.is_empty());
+}

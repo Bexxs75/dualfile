@@ -558,6 +558,7 @@ fn an_archive_is_never_a_write_target() {
     let (_d, l, _r) = pair();
     let archive = VPath::archive(vp(l.join("x.zip")), "/").unwrap();
     let result = CompareResult {
+        exclusions: Default::default(),
         left: vp(&l),
         right: archive,
         mode: CompareMode::SizeTime,
@@ -1458,4 +1459,214 @@ fn an_archive_can_be_the_source_of_a_sync() {
     assert!(r.join("own.txt").exists());
     // The other way round the archive is read-only.
     assert!(plan_sync(&result, SyncMode::RightToLeft, &Default::default()).is_err());
+}
+
+fn exclusion_options(
+    l: &Path,
+    r: &Path,
+    settings: crate::exclude::ExclusionSettings,
+) -> CompareOptions {
+    use crate::exclude::{ExclusionSet, ScanRoot};
+    let (set, _) = ExclusionSet::compile(&settings, &[ScanRoot::local(l), ScanRoot::local(r)]);
+    CompareOptions {
+        exclusions: Some(set.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn excluded_name_is_dropped_on_both_sides() {
+    use crate::exclude::*;
+    let (_d, l, r) = pair();
+    for dir in [&l, &r] {
+        put(dir.join("parent/omit.txt"), "omitted", 0);
+        put(dir.join("parent/keep.txt"), "kept", 0);
+    }
+    let opts = exclusion_options(
+        &l,
+        &r,
+        ExclusionSettings {
+            rules: vec![ExclusionRule {
+                id: "one-side".into(),
+                enabled: true,
+                scope: ExclusionScope::Place(l.display().to_string()),
+                kind: RuleKind::Glob {
+                    pattern: "omit.txt".into(),
+                    target: Target::Files,
+                    ignore_case: false,
+                },
+                note: String::new(),
+            }],
+            ..Default::default()
+        },
+    );
+    let result = compare(&l, &r, &opts);
+    assert!(!result.incomplete);
+    assert_eq!(result.exclusions.skipped, 1);
+    assert_eq!(
+        result
+            .entries
+            .iter()
+            .map(|e| e.rel.as_str())
+            .collect::<Vec<_>>(),
+        ["parent", "parent/keep.txt"]
+    );
+    assert!(result.entries[0].has_excluded);
+}
+
+#[test]
+fn project_folder_is_skipped_in_compare() {
+    let (_d, l, r) = pair();
+    put(l.join("project/.git/config"), "", 0);
+    put(r.join("project/normal"), "untouched", 0);
+    let opts = exclusion_options(&l, &r, Default::default());
+    let result = compare(&l, &r, &opts);
+    assert!(result.entries.is_empty());
+    assert!(!result.incomplete);
+    assert_eq!(result.exclusions.projects[0].rule_id, "builtin.git");
+    let included = compare(
+        &l,
+        &r,
+        &CompareOptions {
+            include_projects: vec!["project".into()],
+            ..opts
+        },
+    );
+    assert!(included
+        .entries
+        .iter()
+        .any(|e| e.rel == "project/.git/config"));
+    assert!(included.exclusions.projects.is_empty());
+}
+
+#[test]
+fn compare_markers_follow_recursion_depth_and_matching_types() {
+    let (_d, l, r) = pair();
+    put(l.join("flat/.git/config"), "", 0);
+    put(l.join("conflict/.git/config"), "", 0);
+    put(r.join("conflict"), "file", 0);
+    let opts = exclusion_options(&l, &r, Default::default());
+    let flat = compare(
+        &l,
+        &r,
+        &CompareOptions {
+            recursive: false,
+            ..opts.clone()
+        },
+    );
+    assert_eq!(state(&flat, "flat"), CompareState::OnlyLeft);
+    assert_eq!(state(&flat, "conflict"), CompareState::TypeMismatch);
+    assert_eq!(flat.exclusions.skipped, 0);
+    let limited = compare(
+        &l,
+        &r,
+        &CompareOptions {
+            max_depth: 0,
+            ..opts.clone()
+        },
+    );
+    assert!(limited.incomplete);
+    assert_eq!(state(&limited, "flat"), CompareState::OnlyLeft);
+    assert_eq!(limited.exclusions.skipped, 0);
+    let recursive = compare(&l, &r, &opts);
+    assert_eq!(recursive.exclusions.skipped, 1);
+    assert_eq!(state(&recursive, "conflict"), CompareState::TypeMismatch);
+}
+
+#[test]
+fn mirror_never_removes_folder_with_excluded_content() {
+    use crate::exclude::*;
+    let (_d, l, r) = pair();
+    let hidden = r.join("alt/unterordner/cache");
+    put(&hidden, "keep content", 33);
+    put(l.join("new.txt"), "copy content", 10);
+    let result = compare(
+        &l,
+        &r,
+        &exclusion_options(
+            &l,
+            &r,
+            ExclusionSettings {
+                rules: vec![ExclusionRule {
+                    id: "cache".into(),
+                    enabled: true,
+                    scope: ExclusionScope::Everywhere,
+                    kind: RuleKind::Glob {
+                        pattern: "cache".into(),
+                        target: Target::Both,
+                        ignore_case: false,
+                    },
+                    note: String::new(),
+                }],
+                ..Default::default()
+            },
+        ),
+    );
+    assert!(!result.incomplete);
+    assert!(result
+        .entries
+        .iter()
+        .filter(|e| e.rel.starts_with("alt"))
+        .all(|e| e.has_excluded));
+    let plan = plan_sync(&result, SyncMode::Mirror, &SyncOptions::default()).unwrap();
+    assert_eq!(plan.trashes, 0);
+    for rel in ["alt", "alt/unterordner"] {
+        assert!(plan.notes.iter().any(|n| n.rel == rel
+            && n.reason == "Der Ordner enthält ausgeschlossene Elemente; nicht gelöscht"));
+    }
+    let original = fs::metadata(&hidden).unwrap().modified().unwrap();
+    let report = run(&plan);
+    assert!(report.failed.is_empty());
+    assert_eq!(fs::read_to_string(&hidden).unwrap(), "keep content");
+    assert_eq!(fs::metadata(&hidden).unwrap().modified().unwrap(), original);
+    assert!(r.join("new.txt").exists());
+    let without = compare(&l, &r, &CompareOptions::default());
+    let without = plan_sync(&without, SyncMode::Mirror, &SyncOptions::default()).unwrap();
+    assert_eq!(without.trashes, 3);
+}
+
+#[test]
+fn gitignore_reads_only_local_comparison_sides() {
+    use crate::exclude::{ExclusionSet, ExclusionSettings, ScanRoot};
+    use std::io::Write;
+    let (_d, l, r) = pair();
+    let archive_path = l.join("source.zip");
+    let mut writer = zip::ZipWriter::new(fs::File::create(&archive_path).unwrap());
+    for (name, bytes) in [
+        (".gitignore", &b"archive.txt\n"[..]),
+        ("archive.txt", &b"keep"[..]),
+    ] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+    put(r.join(".gitignore"), "local.txt\n", 0);
+    put(r.join("local.txt"), "skip", 0);
+    let settings = ExclusionSettings {
+        use_gitignore: true,
+        ..Default::default()
+    };
+    let local = compare(&l, &r, &exclusion_options(&l, &r, settings.clone()));
+    assert!(local.exclusions.gitignore);
+    assert!(!local.entries.iter().any(|entry| entry.rel == "local.txt"));
+    let root = VPath::archive(vp(archive_path), "/").unwrap();
+    let vfs = crate::open_path(&root).unwrap();
+    let (set, _) = ExclusionSet::compile(&settings, &[ScanRoot::Other, ScanRoot::local(&r)]);
+    let mixed = compare_dirs(
+        vfs.as_ref(),
+        &root,
+        &LocalVfs,
+        &vp(&r),
+        &CompareOptions {
+            exclusions: Some(set.into()),
+            ..Default::default()
+        },
+        &quiet(),
+    );
+    assert!(!mixed.exclusions.gitignore);
+    assert!(mixed.exclusions.gitignore_local_only);
+    assert_eq!(mixed.exclusions.skipped, 1);
+    assert_eq!(state(&mixed, "archive.txt"), CompareState::OnlyLeft);
 }

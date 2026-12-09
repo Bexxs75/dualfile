@@ -26,6 +26,15 @@ import {
 const base: ThemeSettings = { theme: "schiefer", accent: "#e0a45c", density: "normal", fontSize: 13 };
 
 describe("Tokens", () => {
+  test.each(themeNames)("Exclusion notices meet 4.5:1 on both panels in %s", name => {
+    const theme = themes[name];
+    for (const text of [theme.warning, theme.muted]) {
+      for (const panel of [theme.panel, theme.panel2]) {
+        expect(contrastRatio(text, panel)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   test("Paper dialog error text meets 4.5:1 contrast", () => {
     expect(contrastRatio(themes.papier.warning, themes.papier.panel)).toBeGreaterThanOrEqual(4.5);
   });

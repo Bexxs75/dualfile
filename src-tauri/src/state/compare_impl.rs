@@ -66,7 +66,39 @@ impl AppState {
         let right = self.compare_root(right)?;
         let left_vfs = self.vfs_for_job(&left)?;
         let right_vfs = self.vfs_for_job(&right)?;
+        use dualfile_core::exclude::{ExclusionSet, MAX_PROJECTS};
+        if options.include_projects.len() > MAX_PROJECTS {
+            return Err(crate::space::invalid());
+        }
+        let include_projects = options
+            .include_projects
+            .iter()
+            .map(|rel| {
+                let path = std::path::Path::new(rel);
+                if rel.len() > crate::validate::MAX_PATH_BYTES
+                    || rel.contains('\0')
+                    || !path
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err(crate::space::invalid());
+                }
+                let synthetic = format!("/{rel}");
+                let checked = crate::validate::scan_path(&synthetic, &self.home)
+                    .map_err(|_| crate::space::invalid())?;
+                if checked.as_os_str() == "/" {
+                    return Err(crate::space::invalid());
+                }
+                Ok(path.components().collect())
+            })
+            .collect::<Result<Vec<_>, UiError>>()?;
+        let roots = [self.exclusion_root(&left), self.exclusion_root(&right)];
+        let (exclusions, _) =
+            ExclusionSet::compile(&self.load_core_settings().0.exclusions, &roots);
         let opts = CompareOptions {
+            exclusions: Some(std::sync::Arc::new(exclusions)),
+            exclusion_roots: Some(roots),
+            include_projects,
             mode: options.mode.to_core(),
             recursive: options.recursive,
             max_entries: MAX_COMPARE_ENTRIES,
@@ -362,6 +394,7 @@ mod tests {
         /// Compares `l` with `r` and waits; returns the result id.
         fn compare(&self, l: &str, r: &str, mode: CompareModeDto) -> u64 {
             let options = CompareOptionsDto {
+                include_projects: vec![],
                 mode,
                 recursive: true,
             };
@@ -818,6 +851,39 @@ mod tests {
             );
             assert!(f.exists("r/only-left.txt"));
         }
+    }
+
+    #[test]
+    fn mirror_plan_and_run_preserve_nested_excluded_content() {
+        let f = fixture();
+        f.put("l/new.txt", "a", 0);
+        f.put("r/alt/unterordner/node_modules/data", "keep", 0);
+        let id = f.compare("l", "r", CompareModeDto::SizeTime);
+        let page = f
+            .state
+            .compare_page(id, 0, 50, &CompareFilterDto::default())
+            .unwrap();
+        assert_eq!(page.exclusions.unwrap().skipped, 1);
+        let next = f
+            .state
+            .compare_page(id, 1, 50, &CompareFilterDto::default())
+            .unwrap();
+        assert!(next.exclusions.is_none());
+        let plan = f
+            .state
+            .plan_sync(id, SyncModeDto::Mirror, &SyncOptionsDto::default(), None)
+            .unwrap();
+        assert_eq!(plan.trashes, 0);
+        assert!(plan
+            .notes
+            .iter()
+            .any(|note| note.rel == "alt" && note.code == Some("excludedFolderKept")));
+        let run = f.state.run_sync(&plan.token).unwrap();
+        assert_eq!(f.finish(run).state, JobState::Done);
+        assert_eq!(
+            f.read("r/alt/unterordner/node_modules/data").as_deref(),
+            Some("keep")
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import type { ExclusionStatus, GlobIssue } from "./types";
 import type { SettingsTab, SettingsWindowMessage, SettingsWindowSnapshot, SettingsWindowDelivery, WindowSize } from "./types";
 import type { SystemApi } from "./system";
 import type { SimilarRule, SimilarPage, SimilarChoice, Thumbnail } from "./types";
@@ -78,10 +79,10 @@ export interface DualfileApi extends SystemApi {
   onTerminalOutput(handler: (event: TerminalOutput) => void): () => void;
   onTerminalExit(handler: (event: TerminalExit) => void): () => void;
   spaceFree(path: string): Promise<{ available: number; total: number } | null>;
-  usageStart(path: string, options: { oneFileSystem: boolean }): Promise<number>;
+  usageStart(path: string, options: { oneFileSystem: boolean; includeProjects?: string[] }): Promise<number>;
   usageNode(id: number, nodePath?: string): Promise<UsagePage>;
   usageClose(id: number): Promise<void>;
-  similarStart(roots: string[], options: {minSize: number; maxDistance: number}): Promise<number>;
+  similarStart(roots: string[], options: {minSize: number; maxDistance: number; includeProjects?: string[]}): Promise<number>;
   similarPage(id: number, offset: number, limit: number): Promise<SimilarPage>;
   similarClose(id: number): Promise<void>;
   similarSuggest(id: number, rule: SimilarRule): Promise<KeepChoice[]>;
@@ -94,7 +95,7 @@ export interface DualfileApi extends SystemApi {
   thumbnailVideoAvailable(): Promise<boolean>;
   thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
   thumbnailCacheClear(): Promise<void>;
-  dupesStart(roots: string[], options: { minSize: number }): Promise<number>;
+  dupesStart(roots: string[], options: { minSize: number; includeProjects?: string[] }): Promise<number>;
   dupesPage(id: number, offset: number, limit: number): Promise<DupesPage>;
   dupesClose(id: number): Promise<void>;
   dupesSuggest(id: number, rule: KeepRule, folder: string): Promise<KeepSuggestion[]>;
@@ -150,6 +151,8 @@ export interface DualfileApi extends SystemApi {
    */
   list(path: string): Promise<Listing>;
   homeDir(): Promise<string>;
+  checkExclusionPattern(pattern: string, kind: "glob" | "marker"): Promise<GlobIssue | null>;
+  exclusionStatus(roots: string[]): Promise<ExclusionStatus>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
   copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
