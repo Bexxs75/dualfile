@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "list",
     "home_dir",
     "copy",
+    "check_names",
     "duplicate",
     "move_items",
     "pack_archive",

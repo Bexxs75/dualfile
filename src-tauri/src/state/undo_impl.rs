@@ -3,12 +3,16 @@ use crate::convert::{UndoEntryDto, UndoResultDto};
 use dualfile_core::undo::{UndoError, UndoId, UndoJournal};
 
 pub(super) fn roots(pairs: &[(VPath, VPath)]) -> Vec<(VPath, VPath)> {
+    let targets: std::collections::HashSet<_> =
+        pairs.iter().map(|(_, target)| target.path()).collect();
     pairs
         .iter()
         .filter(|(_, target)| {
-            !pairs
-                .iter()
-                .any(|(_, parent)| parent != target && target.path().starts_with(parent.path()))
+            !target
+                .path()
+                .ancestors()
+                .skip(1)
+                .any(|parent| targets.contains(parent))
         })
         .cloned()
         .collect()
@@ -21,6 +25,22 @@ pub(super) struct Recorder {
     sink: Arc<dyn EventSink>,
 }
 impl Recorder {
+    pub fn record_copy(&self, report: &OpReport) {
+        let directories: std::collections::HashSet<_> =
+            report.created_dirs.iter().map(|dir| &dir.path).collect();
+        let paths = report
+            .created
+            .iter()
+            .filter(|(_, target)| !directories.contains(target))
+            .map(|(_, target)| target.clone())
+            .collect::<Vec<_>>();
+        self.record(self.journal.record_copy_with_dirs(
+            &paths,
+            report.replaced,
+            report.created_dirs.clone(),
+        ));
+    }
+
     pub fn record(&self, result: Result<Option<UndoId>, UndoError>) {
         match result {
             Ok(Some(id)) => {
@@ -53,12 +73,18 @@ impl AppState {
         let journal = self.undo.clone();
         let sink = self.shared.sink.clone();
         let dirs = lock(&self.undo_dirs).get(&id).cloned().unwrap_or_default();
+        let table = self.mount_table();
         let result = Arc::new(Mutex::new(None));
         let output = result.clone();
         let submission = self.submit_job("Rückgängig".into(), dirs, move |_| {
             Box::new(move |job| {
-                let result = UndoResultDto::from_report(journal.undo(id, &LocalVfs, job));
-                if result.done > 0 {
+                let result =
+                    UndoResultDto::from_report(journal.undo_with(id, &LocalVfs, job, &|p| {
+                        table.as_deref().is_some_and(|table| {
+                            !dualfile_core::drives::path_on_network(p.path(), table)
+                        })
+                    }));
+                if result.done > 0 || result.ok {
                     sink.emit(CoreEventDto::UndoChanged);
                 }
                 // Job errors contain only fixed codes and an empty path, never OS details.
@@ -93,6 +119,9 @@ impl AppState {
                     errors: vec!["io"],
                     cancelled: false,
                     job_id: 0,
+                    items: Vec::new(),
+                    more: 0,
+                    removed_dirs: 0,
                 }
             }
         };
@@ -111,6 +140,9 @@ impl AppState {
             },
             cancelled: status.is_some_and(|s| s.state == JobState::Cancelled),
             job_id,
+            items: Vec::new(),
+            more: 0,
+            removed_dirs: 0,
         });
         answer.job_id = job_id;
         answer

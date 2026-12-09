@@ -26,6 +26,10 @@ import {
 const base: ThemeSettings = { theme: "schiefer", accent: "#e0a45c", density: "normal", fontSize: 13 };
 
 describe("Tokens", () => {
+  test("Paper dialog error text meets 4.5:1 contrast", () => {
+    expect(contrastRatio(themes.papier.warning, themes.papier.panel)).toBeGreaterThanOrEqual(4.5);
+  });
+
   test("es gibt genau die fünf Themes Schiefer, Papier, Werkstatt, Weiß und Spaceship", () => {
     expect([...themeNames].sort()).toEqual(["papier", "schiefer", "spaceship", "weiss", "werkstatt"]);
     expect(Object.keys(themes).sort()).toEqual(["papier", "schiefer", "spaceship", "weiss", "werkstatt"]);

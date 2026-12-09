@@ -361,6 +361,7 @@ pub fn run() {
             commands::list,
             commands::home_dir,
             commands::copy,
+            commands::check_names,
             commands::duplicate,
             commands::move_items,
             commands::pack_archive,

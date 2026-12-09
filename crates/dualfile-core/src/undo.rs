@@ -5,9 +5,9 @@
 //! Fingerprints are deliberately not content hashes: directories compare only kind.
 //! VFS checks and mutations are separate calls, not an atomic filesystem transaction.
 use crate::ops::{restore_from_trash, JobHandle};
-use crate::vfs::{EntryKind, LocalVfs, ReplaceMode, Scheme, VPath, Vfs};
+use crate::vfs::{CreatedDir, EntryKind, LocalVfs, ReplaceMode, Scheme, VPath, Vfs};
 use crate::Error;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -70,23 +70,33 @@ pub struct UndoReport {
     /// All items still pending, including failures and cancellation.
     pub remaining: Vec<VPath>,
     pub cancelled: bool,
+    pub items: Vec<UndoItemOutcome>,
+    pub removed_dirs: Vec<VPath>,
 }
+#[derive(Debug)]
+pub struct UndoItemOutcome {
+    pub target: VPath,
+    pub original: Option<VPath>,
+    pub result: Result<()>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Fingerprint {
     kind: EntryKind,
-    stamp: Option<(u64, SystemTime)>,
+    size: u64,
+    modified: Option<SystemTime>,
 }
 impl Fingerprint {
     fn read(vfs: &dyn Vfs, path: &VPath) -> Result<Self> {
-        let e = vfs.stat(path)?;
-        Ok(Self {
-            kind: e.kind,
-            stamp: if e.kind == EntryKind::Dir {
-                None
-            } else {
-                Some((e.size, e.modified.ok_or(UndoError::Io)?))
-            },
-        })
+        Ok(Self::from_entry(vfs.stat(path)?))
+    }
+
+    fn from_entry(entry: crate::vfs::Entry) -> Self {
+        Self {
+            kind: entry.kind,
+            size: entry.size,
+            modified: entry.modified,
+        }
     }
 }
 struct Item {
@@ -98,6 +108,8 @@ struct Item {
 struct Record {
     entry: UndoEntry,
     items: Vec<Item>,
+    created_dirs: Vec<CreatedDir>,
+    restore_dirs: HashMap<VPath, Option<CreatedDir>>,
 }
 fn present_record(record: &Record) -> UndoEntry {
     let mut entry = record.entry.clone();
@@ -110,6 +122,12 @@ fn present_record(record: &Record) -> UndoEntry {
                 .unwrap_or(&item.target)
                 .path()
                 .file_name()
+        })
+        .or_else(|| {
+            record
+                .created_dirs
+                .first()
+                .and_then(|dir| dir.path.path().file_name())
         })
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -136,6 +154,16 @@ impl UndoJournal {
     pub fn record_move(&self, pairs: &[(VPath, VPath)], replaced: bool) -> Result<Option<UndoId>> {
         self.record_pairs(UndoKind::Move, pairs, replaced)
     }
+    pub fn record_move_with_dirs(
+        &self,
+        pairs: &[(VPath, VPath)],
+        replaced: bool,
+        dirs: Vec<CreatedDir>,
+        restore_dirs: Vec<VPath>,
+    ) -> Result<Option<UndoId>> {
+        self.record_pairs_with_dirs(UndoKind::Move, pairs, replaced, dirs, restore_dirs)
+    }
+
     pub fn record_rename(
         &self,
         original: &VPath,
@@ -161,7 +189,35 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
     ) -> Result<Option<UndoId>> {
+        self.record_pairs_with_dirs(kind, pairs, replaced, Vec::new(), Vec::new())
+    }
+
+    fn record_pairs_with_dirs(
+        &self,
+        kind: UndoKind,
+        pairs: &[(VPath, VPath)],
+        replaced: bool,
+        dirs: Vec<CreatedDir>,
+        restore_dirs: Vec<VPath>,
+    ) -> Result<Option<UndoId>> {
+        self.record_pairs_with_stat(kind, pairs, replaced, dirs, restore_dirs, |path| {
+            LocalVfs.stat(path)
+        })
+    }
+
+    fn record_pairs_with_stat(
+        &self,
+        kind: UndoKind,
+        pairs: &[(VPath, VPath)],
+        replaced: bool,
+        dirs: Vec<CreatedDir>,
+        restore_dirs: Vec<VPath>,
+        stat: impl Fn(&VPath) -> crate::error::Result<crate::vfs::Entry>,
+    ) -> Result<Option<UndoId>> {
         if replaced
+            || restore_dirs
+                .iter()
+                .any(|path| path.scheme() != Scheme::Local)
             || pairs
                 .iter()
                 .any(|(a, b)| a.scheme() != Scheme::Local || b.scheme() != Scheme::Local)
@@ -174,55 +230,76 @@ impl UndoJournal {
                 Ok(Item {
                     target: b.clone(),
                     original: Some(a.clone()),
-                    fingerprint: Fingerprint::read(&LocalVfs, b)?,
+                    fingerprint: Fingerprint::from_entry(stat(b)?),
                     done: false,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.insert(kind, items)
+        self.insert(kind, items, dirs, restore_dirs)
     }
     pub fn record_copy_created(&self, paths: &[VPath], replaced: bool) -> Result<Option<UndoId>> {
-        self.record_created(UndoKind::Copy, paths, replaced)
+        self.record_copy_with_dirs(paths, replaced, Vec::new())
     }
+    pub fn record_copy_with_dirs(
+        &self,
+        paths: &[VPath],
+        replaced: bool,
+        dirs: Vec<CreatedDir>,
+    ) -> Result<Option<UndoId>> {
+        self.record_created(UndoKind::Copy, paths, replaced, dirs)
+    }
+
     pub fn record_make_dir(&self, path: &VPath) -> Result<Option<UndoId>> {
-        self.record_created(UndoKind::MakeDir, std::slice::from_ref(path), false)
+        self.record_created(
+            UndoKind::MakeDir,
+            std::slice::from_ref(path),
+            false,
+            Vec::new(),
+        )
     }
     /// Records a freshly created empty file; refused (`Changed`) if it is not an empty file.
     pub fn record_make_file(&self, path: &VPath) -> Result<Option<UndoId>> {
-        self.record_created(UndoKind::MakeFile, std::slice::from_ref(path), false)
+        self.record_created(
+            UndoKind::MakeFile,
+            std::slice::from_ref(path),
+            false,
+            Vec::new(),
+        )
     }
     fn record_created(
         &self,
         kind: UndoKind,
         paths: &[VPath],
         replaced: bool,
+        dirs: Vec<CreatedDir>,
     ) -> Result<Option<UndoId>> {
         if replaced || paths.iter().any(|p| p.scheme() != Scheme::Local) {
             return Ok(None);
         }
-        let items = paths
-            .iter()
-            .map(|p| {
-                Ok(Item {
-                    target: p.clone(),
-                    original: None,
-                    fingerprint: Fingerprint::read(&LocalVfs, p)?,
-                    done: false,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut items = Vec::new();
+        for path in paths {
+            let fingerprint = Fingerprint::read(&LocalVfs, path)?;
+            if kind == UndoKind::Copy && fingerprint.kind == EntryKind::Dir {
+                continue;
+            }
+            items.push(Item {
+                target: path.clone(),
+                original: None,
+                fingerprint,
+                done: false,
+            });
+        }
         if kind == UndoKind::MakeDir && items.iter().any(|i| i.fingerprint.kind != EntryKind::Dir) {
             return Err(UndoError::Changed);
         }
         if kind == UndoKind::MakeFile
-            && items.iter().any(|i| {
-                i.fingerprint.kind != EntryKind::File
-                    || i.fingerprint.stamp.map(|(size, _)| size) != Some(0)
-            })
+            && items
+                .iter()
+                .any(|i| i.fingerprint.kind != EntryKind::File || i.fingerprint.size != 0)
         {
             return Err(UndoError::Changed);
         }
-        self.insert(kind, items)
+        self.insert(kind, items, dirs, Vec::new())
     }
     /// Called after trashing. Resolves each original to exactly one trash entry.
     /// Linux trash discovery necessarily reads the system trash, outside input paths.
@@ -242,20 +319,40 @@ impl UndoJournal {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.insert(UndoKind::Trash, items)
+        self.insert(UndoKind::Trash, items, Vec::new(), Vec::new())
     }
-    fn insert(&self, kind: UndoKind, items: Vec<Item>) -> Result<Option<UndoId>> {
-        if items.is_empty() {
+    fn insert(
+        &self,
+        kind: UndoKind,
+        items: Vec<Item>,
+        mut created_dirs: Vec<CreatedDir>,
+        restore_dirs: Vec<VPath>,
+    ) -> Result<Option<UndoId>> {
+        created_dirs.retain(|dir| dir.path.scheme() == Scheme::Local);
+        created_dirs.sort_by(|a, b| {
+            b.path
+                .path()
+                .components()
+                .count()
+                .cmp(&a.path.path().components().count())
+                .then_with(|| a.path.path().cmp(b.path.path()))
+        });
+        created_dirs.dedup_by(|a, b| a.path == b.path);
+        if items.is_empty() && created_dirs.is_empty() && restore_dirs.is_empty() {
             return Ok(None);
         }
-        // Overlapping roots could be moved/trashed twice. Require disjoint targets.
-        for (n, item) in items.iter().enumerate() {
-            if items[..n].iter().any(|other| {
-                item.target.path().starts_with(other.target.path())
-                    || other.target.path().starts_with(item.target.path())
-            }) {
+        let mut targets = std::collections::HashSet::with_capacity(items.len());
+        for item in &items {
+            if !targets.insert(item.target.path()) {
                 return Err(UndoError::Conflict);
             }
+        }
+        if targets.iter().any(|path| {
+            path.ancestors()
+                .skip(1)
+                .any(|parent| targets.contains(parent))
+        }) {
+            return Err(UndoError::Conflict);
         }
         let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
         state.next = state.next.checked_add(1).ok_or(UndoError::Io)?;
@@ -280,6 +377,8 @@ impl UndoJournal {
                 undone: false,
             },
             items,
+            created_dirs,
+            restore_dirs: restore_dirs.into_iter().map(|path| (path, None)).collect(),
         });
         if state.records.len() > 200 {
             state.records.pop_front();
@@ -303,6 +402,16 @@ impl UndoJournal {
     /// Serializes attempts, preserves successful items on failure, and retries only
     /// pending items. Each item is checked immediately before its VFS mutation.
     pub fn undo(&self, id: UndoId, vfs: &dyn Vfs, job: &JobHandle) -> Result<UndoReport> {
+        self.undo_with(id, vfs, job, &|_| true)
+    }
+
+    pub fn undo_with(
+        &self,
+        id: UndoId,
+        vfs: &dyn Vfs,
+        job: &JobHandle,
+        trust_mtime: &dyn Fn(&VPath) -> bool,
+    ) -> Result<UndoReport> {
         if !vfs.is_local() {
             return Err(UndoError::NotLocal);
         }
@@ -321,7 +430,19 @@ impl UndoJournal {
                 report.cancelled = true;
                 break;
             }
-            match revert(record.entry.kind, item, vfs) {
+            let result = revert(
+                record.entry.kind,
+                item,
+                vfs,
+                trust_mtime(&item.target),
+                &mut record.restore_dirs,
+            );
+            report.items.push(UndoItemOutcome {
+                target: item.target.clone(),
+                original: item.original.clone(),
+                result,
+            });
+            match result {
                 Ok(()) => {
                     item.done = true;
                     report.done.push(item.target.clone());
@@ -335,7 +456,38 @@ impl UndoJournal {
             .filter(|i| !i.done)
             .map(|i| i.target.clone())
             .collect();
-        record.entry.undone = report.remaining.is_empty();
+        if report.remaining.is_empty() && !report.cancelled {
+            let mut pending: Vec<_> = record
+                .restore_dirs
+                .iter()
+                .filter(|(_, stamp)| stamp.is_none())
+                .map(|(path, _)| path.clone())
+                .collect();
+            pending.sort_by_key(|path| path.path().components().count());
+            for path in pending {
+                if job.checkpoint() {
+                    report.cancelled = true;
+                    break;
+                }
+                if let Err(error) = restore_parent(vfs, &path, &mut record.restore_dirs) {
+                    report.remaining.push(path.clone());
+                    report.failed.push((path.clone(), error));
+                    report.items.push(UndoItemOutcome {
+                        target: path,
+                        original: None,
+                        result: Err(error),
+                    });
+                }
+            }
+        }
+        if report.remaining.is_empty() && !report.cancelled {
+            for dir in &record.created_dirs {
+                if vfs.trash_empty_created_dir(dir).is_ok() {
+                    report.removed_dirs.push(dir.path.clone());
+                }
+            }
+        }
+        record.entry.undone = report.remaining.is_empty() && !report.cancelled;
         Ok(report)
     }
 }
@@ -346,14 +498,55 @@ fn vacant(vfs: &dyn Vfs, path: &VPath) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-fn revert(kind: UndoKind, item: &Item, vfs: &dyn Vfs) -> Result<()> {
-    if Fingerprint::read(vfs, &item.target).map_err(|e| {
-        if e == UndoError::NotFound {
-            UndoError::Changed
-        } else {
-            e
+// A merged move records exactly the source directories that it removed.
+fn restore_parent(
+    vfs: &dyn Vfs,
+    parent: &VPath,
+    dirs: &mut HashMap<VPath, Option<CreatedDir>>,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    let mut path = parent.clone();
+    loop {
+        match dirs.get(&path) {
+            None => {
+                if vfs.stat(&path).map_err(|_| UndoError::Io)?.kind != EntryKind::Dir {
+                    return Err(UndoError::Io);
+                }
+                break;
+            }
+            Some(Some(created)) => {
+                if !created.matches_current() {
+                    return Err(UndoError::Conflict);
+                }
+            }
+            Some(None) => {
+                vacant(vfs, &path)?;
+                missing.push(path.clone());
+            }
         }
-    })? != item.fingerprint
+        path = path.parent().ok_or(UndoError::Io)?;
+    }
+    for path in missing.into_iter().rev() {
+        vfs.mkdir(&path)?;
+        dirs.insert(path.clone(), Some(CreatedDir::capture(path)));
+    }
+    Ok(())
+}
+
+fn revert(
+    kind: UndoKind,
+    item: &Item,
+    vfs: &dyn Vfs,
+    trust_mtime: bool,
+    dirs: &mut HashMap<VPath, Option<CreatedDir>>,
+) -> Result<()> {
+    let current = Fingerprint::read(vfs, &item.target)?;
+    let expected = item.fingerprint;
+    if current.kind != expected.kind
+        || (current.kind != EntryKind::Dir
+            && (current.size != expected.size
+                || (trust_mtime
+                    && (current.modified.is_none() || current.modified != expected.modified))))
     {
         return Err(UndoError::Changed);
     }
@@ -361,6 +554,8 @@ fn revert(kind: UndoKind, item: &Item, vfs: &dyn Vfs) -> Result<()> {
         UndoKind::Move | UndoKind::Rename => {
             let original = item.original.as_ref().ok_or(UndoError::Io)?;
             vacant(vfs, original)?;
+            let parent = original.parent().ok_or(UndoError::Io)?;
+            restore_parent(vfs, &parent, dirs)?;
             vfs.rename(&item.target, original, ReplaceMode::NoReplace)?;
         }
         UndoKind::Trash => {
@@ -430,7 +625,8 @@ mod tests {
             original: Some(p(format!("/source/{name}"))),
             fingerprint: Fingerprint {
                 kind: EntryKind::File,
-                stamp: None,
+                size: 0,
+                modified: None,
             },
             done: false,
         };
@@ -445,11 +641,230 @@ mod tests {
                 undone: false,
             },
             items: vec![item("first.txt"), item("second.txt")],
+            created_dirs: Vec::new(),
+            restore_dirs: HashMap::new(),
         };
         let shown = present_record(&record);
         assert_eq!(shown.first, "first.txt");
         assert_eq!(shown.more, 1);
         assert!(!shown.undone);
+    }
+
+    #[test]
+    fn missing_targets_and_missing_original_parents_are_distinct() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("original");
+        fs::create_dir(&original).unwrap();
+        let missing_target = (p(original.join("gone")), p(root.path().join("gone")));
+        let missing_parent = (p(original.join("parent")), p(root.path().join("parent")));
+        let good = (
+            p(root.path().join("restored")),
+            p(root.path().join("present")),
+        );
+        for (_, target) in [&missing_target, &missing_parent, &good] {
+            fs::write(target.path(), b"same").unwrap();
+        }
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_move(
+                &[missing_target.clone(), missing_parent.clone(), good.clone()],
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        fs::remove_dir(&original).unwrap();
+        fs::remove_file(missing_target.1.path()).unwrap();
+        let report = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert_eq!(
+            report.failed,
+            [
+                (missing_target.1, UndoError::NotFound),
+                (missing_parent.1, UndoError::Io)
+            ]
+        );
+        assert_eq!(report.done, [good.1]);
+        assert_eq!(fs::read(good.0.path()).unwrap(), b"same");
+    }
+
+    #[test]
+    fn size_only_undo_accepts_an_absent_recorded_timestamp_and_rejects_a_changed_size() {
+        let root = tempfile::tempdir().unwrap();
+        let (original, target) = moved(root.path(), "sample");
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_pairs_with_stat(
+                UndoKind::Move,
+                &[(original.clone(), target.clone())],
+                false,
+                Vec::new(),
+                Vec::new(),
+                |path| {
+                    let mut entry = LocalVfs.stat(path)?;
+                    entry.modified = None;
+                    Ok(entry)
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let job = JobHandle::silent();
+        assert_eq!(
+            journal.undo(id, &LocalVfs, &job).unwrap().failed[0].1,
+            UndoError::Changed
+        );
+        fs::write(target.path(), b"larger").unwrap();
+        assert_eq!(
+            journal
+                .undo_with(id, &LocalVfs, &job, &|_| false)
+                .unwrap()
+                .failed[0]
+                .1,
+            UndoError::Changed
+        );
+        fs::write(target.path(), b"abc").unwrap();
+        assert_eq!(
+            journal
+                .undo_with(id, &LocalVfs, &job, &|_| false)
+                .unwrap()
+                .done,
+            [target]
+        );
+        assert_eq!(fs::read(original.path()).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn directory_only_journal_survives_cancellation_and_does_not_trash_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let target = p(root.path().join("out"));
+        LocalVfs.mkdir(&target).unwrap();
+        let own = CreatedDir::capture(target.clone());
+        let job = JobHandle::silent();
+        job.cancel();
+        let source = p(root.path().join("source"));
+        fs::write(source.path(), b"payload").unwrap();
+        let copied = crate::ops::copy(&LocalVfs, &[source], &LocalVfs, &target, None, &job);
+        assert!(copied.cancelled);
+        assert!(copied.created.is_empty());
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_copy_with_dirs(&[], false, vec![own])
+            .unwrap()
+            .unwrap();
+        fs::rename(target.path(), root.path().join("old-out")).unwrap();
+        LocalVfs.mkdir(&target).unwrap();
+        let report = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert!(report.removed_dirs.is_empty());
+        assert!(target.path().is_dir());
+        assert!(journal.list()[0].undone);
+    }
+
+    #[test]
+    fn undo_removes_empty_copied_directories_deepest_first() {
+        let root = tempfile::tempdir().unwrap();
+        let source = p(root.path().join("tree"));
+        let dest = p(root.path().join("out"));
+        fs::create_dir_all(source.path().join("empty")).unwrap();
+        fs::create_dir(dest.path()).unwrap();
+        let job = JobHandle::silent();
+        let copied = crate::ops::copy(&LocalVfs, &[source], &LocalVfs, &dest, None, &job);
+        assert!(copied.failed.is_empty());
+        let journal = UndoJournal::new();
+        let paths: Vec<_> = copied.created.into_iter().map(|(_, dest)| dest).collect();
+        let id = journal
+            .record_copy_with_dirs(&paths, false, copied.created_dirs)
+            .unwrap()
+            .unwrap();
+        let result = journal.undo(id, &LocalVfs, &job).unwrap();
+        assert_eq!(
+            result.removed_dirs,
+            [
+                p(dest.path().join("tree/empty")),
+                p(dest.path().join("tree"))
+            ]
+        );
+        assert!(dest.path().is_dir());
+        assert!(!dest.path().join("tree").exists());
+    }
+
+    #[test]
+    fn undo_removes_empty_extracted_directory() {
+        use crate::archive::{pack, ArchiveVfs, Format};
+        let root = tempfile::tempdir().unwrap();
+        let empty = p(root.path().join("empty"));
+        let archive = p(root.path().join("sample.zip"));
+        let dest = p(root.path().join("out"));
+        fs::create_dir(empty.path()).unwrap();
+        fs::create_dir(dest.path()).unwrap();
+        let job = JobHandle::silent();
+        assert!(pack(&LocalVfs, &[empty], &archive, Format::Zip, &job)
+            .failed
+            .is_empty());
+        let source = ArchiveVfs::open_local(archive.path()).unwrap();
+        let inner = VPath::archive(archive, "/empty").unwrap();
+        let report = crate::ops::copy(&source, &[inner], &LocalVfs, &dest, None, &job);
+        assert!(report.failed.is_empty());
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_copy_with_dirs(&[], false, report.created_dirs)
+            .unwrap()
+            .unwrap();
+        let result = journal.undo(id, &LocalVfs, &job).unwrap();
+        assert_eq!(result.removed_dirs, [p(dest.path().join("empty"))]);
+        assert!(!dest.path().join("empty").exists());
+    }
+
+    #[test]
+    fn copy_journal_filters_directories_without_losing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = p(root.path().join("existing"));
+        fs::create_dir(dir.path()).unwrap();
+        let file = p(dir.path().join("ours"));
+        fs::write(file.path(), b"payload").unwrap();
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_copy_created(&[dir.clone(), file.clone()], false)
+            .unwrap()
+            .unwrap();
+        let result = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert_eq!(result.done, [file]);
+        assert!(result.removed_dirs.is_empty());
+        assert!(dir.path().is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merged_move_restores_two_files_and_empty_child_without_birth_time() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = p(root.path().join("original"));
+        let empty = p(parent.path().join("empty"));
+        let pairs =
+            ["one", "two"].map(|name| (p(parent.path().join(name)), p(root.path().join(name))));
+        for (_, target) in &pairs {
+            fs::write(target.path(), b"payload").unwrap();
+        }
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_move_with_dirs(
+                &pairs,
+                false,
+                Vec::new(),
+                vec![parent.clone(), empty.clone()],
+            )
+            .unwrap()
+            .unwrap();
+        // Simulate a filesystem without birth time on a previously recreated parent.
+        fs::create_dir(parent.path()).unwrap();
+        let mut identity = CreatedDir::capture(parent.clone());
+        identity.identity.as_mut().unwrap().2 = None;
+        journal.state.lock().unwrap().records[0]
+            .restore_dirs
+            .insert(parent, Some(identity));
+        let result = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert!(result.failed.is_empty());
+        assert_eq!(result.done.len(), 2);
+        for (original, _) in &pairs {
+            assert_eq!(fs::read(original.path()).unwrap(), b"payload");
+        }
+        assert!(empty.path().is_dir());
     }
 
     fn moved(dir: &Path, name: &str) -> (VPath, VPath) {

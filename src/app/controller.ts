@@ -859,7 +859,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
   async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = ""): Promise<void> {
-    let final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
+    const final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
     if (!final) return;
     // Ziel = Quellordner: Kopieren wird zur Kopie mit freiem Namen (#46), Verschieben bleibt ein No-op.
     if (final.sameFolder) {
@@ -870,17 +870,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (isArchivePath(final.destination) || readOnlyPlace(final.destination)) { toast(tr("error.readOnly"), "error"); return; } // nie in den eigenen Ordner
     dispatch({ type: "dialog", dialog: null });
     try {
-      // Entpacken in einen neuen Unterordner: erst anlegen (ein vorhandener Ordner wird benutzt), dann dorthin entpacken.
-      if (final.extract && newFolder !== "") {
-        try {
-          final = { ...final, destination: await api.makeDir(final.destination, newFolder) };
-        } catch (error) {
-          if (!(error instanceof CoreError && error.kind === "exists")) throw error;
-          final = { ...final, destination: joinPath(final.destination, newFolder) };
-        }
-      }
       const id = await (final.kind === "copy"
-        ? api.copy(final.sources, final.destination)
+        ? (final.extract && newFolder !== "" ? api.copy(final.sources, final.destination, newFolder) : api.copy(final.sources, final.destination))
         : api.move(final.sources, final.destination));
       dispatch({ type: "jobKind", id, kind: final.extract ? "extract" : final.kind, destination: final.destination });
     } catch (error) {
@@ -979,7 +970,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (result.done) await Promise.all([reload(0), reload(1)]);
     } catch {
       if (!disposed) {
-        dispatch({ type: "undoState", patch: { undoResults: { ...get().undoResults, [entry.id]: { jobId: 0, ok: false, done: 0, remaining: 0, cancelled: false, errors: ["io"] } } } });
+        dispatch({ type: "undoState", patch: { undoResults: { ...get().undoResults, [entry.id]: { jobId: 0, ok: false, done: 0, remaining: 0, cancelled: false, errors: ["io"], items: [], more: 0, removedDirs: 0 } } } });
         toast(tr("undoError.io"), "error");
       }
     } finally {

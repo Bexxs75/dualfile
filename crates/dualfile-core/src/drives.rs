@@ -338,7 +338,17 @@ pub fn path_on_network(path: &Path, table: &str) -> bool {
 /// The mount point of the innermost mount that contains `path`, if its file system type
 /// satisfies `wanted`.
 fn mount_where(path: &str, table: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
-    if !path.starts_with('/') {
+    matching_mount(path, table).and_then(|(point, fs)| wanted(fs).then_some(point))
+}
+
+pub fn mount_fstype(path: &str, table: &str) -> Option<String> {
+    matching_mount(path, table).map(|(_, fs)| fs.to_owned())
+}
+
+fn matching_mount<'a>(path: &str, table: &'a str) -> Option<(String, &'a str)> {
+    use std::path::Path;
+    let path = Path::new(path);
+    if !path.is_absolute() {
         return None;
     }
     table
@@ -347,15 +357,10 @@ fn mount_where(path: &str, table: &str, wanted: impl Fn(&str) -> bool) -> Option
             let (left, right) = line.split_once(" - ")?;
             let point = unescape(left.split_whitespace().nth(4)?);
             let fs = right.split_whitespace().next()?;
-            let inside = point == "/"
-                || path == point
-                || path
-                    .strip_prefix(&point)
-                    .is_some_and(|s| s.starts_with('/'));
-            inside.then(|| (point, wanted(fs)))
+            let mount = Path::new(&point);
+            (mount.is_absolute() && path.starts_with(mount)).then_some((point, fs))
         })
-        .max_by_key(|(point, _)| point.len())
-        .and_then(|(point, bounded)| bounded.then_some(point))
+        .max_by_key(|(point, _)| Path::new(point).components().count())
 }
 
 /// Keep the topmost mount ID at a mount point; autofs is admitted only by fstab merge.

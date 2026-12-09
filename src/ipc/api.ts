@@ -4,6 +4,7 @@ import type { SimilarRule, SimilarPage, SimilarChoice, Thumbnail } from "./types
 import type {
   KeepSuggestion, UsagePage, DupesPage, KeepChoice, KeepRule, DupesTrashResult,
   UndoEntry,
+  NameCheck,
   UndoResult,
   SshPrompt,
   SshResolvedHost,
@@ -149,7 +150,8 @@ export interface DualfileApi extends SystemApi {
    */
   list(path: string): Promise<Listing>;
   homeDir(): Promise<string>;
-  copy(sources: string[], destination: string): Promise<number>; // Auftragsnummer
+  checkNames(parent: string, names: string[]): Promise<NameCheck>;
+  copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
   duplicate(sources: string[]): Promise<number>;
   move(sources: string[], destination: string): Promise<number>;

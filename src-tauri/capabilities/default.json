@@ -43,6 +43,7 @@
     "allow-list",
     "allow-home-dir",
     "allow-copy",
+    "allow-check-names",
     "allow-duplicate",
     "allow-move-items",
     "allow-pack-archive",

@@ -1,3 +1,5 @@
+import { useNameCheck } from "../../state/useNameCheck";
+import type { NameIssue } from "../../ipc/types";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useAppState, useController, useT } from "../../app/context";
 import type { Dialog } from "../../app/state";
@@ -136,7 +138,16 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
   const outcome = regexKey !== null && answer?.key === regexKey ? answer.outcome : undefined;
   const pending = regexKey !== null && outcome === undefined;
 
-  const plan = useMemo(() => planRename(input, outcome), [input, outcome]);
+  const preview = useMemo(() => planRename(input, outcome), [input, outcome]);
+  const names = pending ? [] : preview.rows.filter(row => row.status !== "unchanged" &&
+    (row.status !== "error" || row.errorKey === "error.name.exists")).map(row => row.newName);
+  const check = useNameCheck(dialog.dir, names);
+  const issues = new Map<string, NameIssue>();
+  check.issues?.forEach((issue, index) => {
+    const name = names[index];
+    if (issue && name !== undefined) issues.set(name, issue);
+  });
+  const plan = planRename(input, outcome, { issues, ...(check.profile ? { profile: check.profile } : {}), pending: check.pending });
   const canRename = plan.canApply && !pending && !busy;
 
   function insertPlaceholder(text: string): void {

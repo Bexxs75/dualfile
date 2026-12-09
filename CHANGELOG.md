@@ -5,6 +5,14 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Added
+
+- Rename, create, pack, and extract dialogs check names as you type. FAT, exFAT, NTFS, SMB, and WebDAV destinations use stricter rules. Transfers to these destinations stop before writing if a name is rejected and list the affected names (#85).
+
+### Changed
+
+- Undo checks each item and lists which items were restored or skipped and why. It compares size without relying on timestamps on local network mounts. Extracted files are included in the history. Undo removes local folders created by the operation if they still match and are empty (#83).
+
 ## [0.5.3] - 2026-12-06
 
 ### Added

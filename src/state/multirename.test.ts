@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createMockApi } from "../ipc/mock";
-import type { EntryKind, MediaTags } from "../ipc/types";
+import type { EntryKind, MediaTags, NameIssue, NameProfile } from "../ipc/types";
 import {
   applyCase,
   defaultRules,
@@ -34,6 +34,15 @@ function input(sources: RenameSource[], rules: Partial<MultiRenameRules> = {}, e
   };
 }
 const names = (i: MultiRenameInput): string[] => planRename(i).rows.map((row) => row.newName);
+
+async function checkedPlan(input: MultiRenameInput, profile: NameProfile = "standard") {
+  const names = planRename(input).rows.filter(row => row.oldName !== row.newName).map(row => row.newName);
+  const api = createMockApi();
+  const result = await api.checkNames(profile === "compatible" ? "/run/media/demo/USB-Stick" : "/", names);
+  const issues = new Map<string, NameIssue>();
+  result.issues.forEach((issue, index) => { if (issue) issues.set(names[index]!, issue); });
+  return planRename(input, undefined, { profile, issues, pending: false });
+}
 
 describe("Namen zerlegen", () => {
   test("Datei: Endung ab dem letzten Punkt", () => {
@@ -69,11 +78,11 @@ describe("Platzhalter der Maske", () => {
     expect(names(input([file("z.txt"), file("a.txt")], { nameMask: "[C]" }))).toEqual(["1.txt", "2.txt"]);
   });
 
-  test("Zähler mit Schrittweite 0 ergibt doppelte Namen, negativer Wert ist ein Fehler", () => {
+  test("Zähler mit Schrittweite 0 ergibt doppelte Namen, negativer Wert ist ein Fehler", async () => {
     const sources = [file("a.txt"), file("b.txt")];
-    const same = planRename(input(sources, { nameMask: "n[C]", counterStep: 0 }));
-    expect(same.rows.map((r) => r.errorKey)).toEqual(["multirename.error.duplicate", "multirename.error.duplicate"]);
-    const negative = planRename(input(sources, { nameMask: "n[C]", counterStart: 0, counterStep: -1 }));
+    const same = await checkedPlan(input(sources, { nameMask: "n[C]", counterStep: 0 }));
+    expect(same.rows.map((r) => r.errorKey)).toEqual(["error.name.duplicate", "error.name.duplicate"]);
+    const negative = await checkedPlan(input(sources, { nameMask: "n[C]", counterStart: 0, counterStep: -1 }));
     expect(negative.rows[1]?.errorKey).toBe("multirename.error.counterRange");
   });
 
@@ -255,17 +264,17 @@ describe("Prüfung der Vorschau", () => {
     expect(plan.canApply).toBe(false); // nichts zu tun
   });
 
-  test("ungültiger Name: leer, Schrägstrich, zu lang", () => {
-    expect(planRename(input([file("a.txt")], { nameMask: "", extMask: "" })).rows[0]?.errorKey).toBe("error.name.empty");
-    expect(planRename(input([file("a.txt")], { nameMask: "x/[N]" })).rows[0]?.errorKey).toBe("error.name.slash");
-    expect(planRename(input([file("a.txt")], { nameMask: "x".repeat(260) })).rows[0]?.errorKey).toBe("error.name.tooLong");
-    expect(planRename(input([file("a.txt")], { nameMask: "..", extMask: "" })).rows[0]?.errorKey).toBe("error.name.dot");
+  test("ungültiger Name: leer, Schrägstrich, zu lang", async () => {
+    expect((await checkedPlan(input([file("a.txt")], { nameMask: "", extMask: "" }))).rows[0]?.errorKey).toBe("error.name.empty");
+    expect((await checkedPlan(input([file("a.txt")], { nameMask: "x/[N]" }))).rows[0]?.errorKey).toBe("error.name.slash");
+    expect((await checkedPlan(input([file("a.txt")], { nameMask: "x".repeat(260) }))).rows[0]?.errorKey).toBe("error.name.tooLong");
+    expect((await checkedPlan(input([file("a.txt")], { nameMask: "..", extMask: "" }))).rows[0]?.errorKey).toBe("error.name.dot");
   });
 
-  test("doppelter neuer Name in der Auswahl: alle Beteiligten sind Fehler", () => {
-    const plan = planRename(input([file("a.txt"), file("b.txt"), file("c.txt")], { nameMask: "gleich" }));
+  test("doppelter neuer Name in der Auswahl: alle Beteiligten sind Fehler", async () => {
+    const plan = await checkedPlan(input([file("a.txt"), file("b.txt"), file("c.txt")], { nameMask: "gleich" }));
     expect(plan.rows.map((r) => r.status)).toEqual(["error", "error", "error"]);
-    expect(plan.rows.every((r) => r.errorKey === "multirename.error.duplicate")).toBe(true);
+    expect(plan.rows.every((r) => r.errorKey === "error.name.duplicate")).toBe(true);
   });
 
   test("Kollision mit einem NICHT umbenannten Eintrag des Ordners ist ein Fehler", () => {
@@ -415,9 +424,9 @@ describe("named metadata placeholders", () => {
     expect(new TextEncoder().encode(result).length).toBeLessThanOrEqual(121);
     if (!result) expect(plan.canApply).toBe(false);
   });
-  test("metadata collisions use the existing duplicate target check", () => {
-    const plan = planRename(input([tagged({ title: "same" }, "a.mp3"), tagged({ title: "same" }, "b.mp3")], { nameMask: "{tag:title}" }));
-    expect(plan.rows.every((row) => row.errorKey === "multirename.error.duplicate")).toBe(true);
+  test("metadata collisions use the existing duplicate target check", async () => {
+    const plan = await checkedPlan(input([tagged({ title: "same" }, "a.mp3"), tagged({ title: "same" }, "b.mp3")], { nameMask: "{tag:title}" }));
+    expect(plan.rows.every((row) => row.errorKey === "error.name.duplicate")).toBe(true);
     expect(plan.canApply).toBe(false);
   });
 });

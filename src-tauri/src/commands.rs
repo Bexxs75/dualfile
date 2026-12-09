@@ -81,12 +81,26 @@ pub async fn home_dir(state: Shared<'_>) -> Result<String, UiError> {
 }
 
 #[tauri::command]
+pub async fn check_names(
+    state: Shared<'_>,
+    parent: String,
+    names: Vec<String>,
+) -> Result<crate::convert::NameCheckDto, UiError> {
+    run(state, move |s| s.check_names(&parent, &names)).await
+}
+
+#[tauri::command]
 pub async fn copy(
     state: Shared<'_>,
     sources: Vec<String>,
     destination: String,
+    new_folder: Option<String>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| s.copy(&sources, &destination)).await
+    run(state, move |s| match new_folder {
+        Some(folder) => s.copy_with_folder(&sources, &destination, Some(&folder)),
+        None => s.copy(&sources, &destination),
+    })
+    .await
 }
 
 /// "Duplicate here": copies each item next to itself as `name_copy`, `name_copy2`, ...

@@ -525,6 +525,28 @@ impl Vfs for ArchiveVfs {
             .collect())
     }
 
+    fn list_for_name_check(
+        &self,
+        p: &VPath,
+        limit: usize,
+        job: &crate::ops::JobHandle,
+    ) -> Result<Vec<Entry>> {
+        let node = &self.nodes[self.lookup(p)?];
+        if node.kind != EntryKind::Dir || node.children.len() > limit {
+            return Err(Error::NameScanIncomplete);
+        }
+        node.children
+            .values()
+            .map(|child| {
+                if job.checkpoint() {
+                    Err(Error::Cancelled)
+                } else {
+                    Ok(self.entry_of(*child))
+                }
+            })
+            .collect()
+    }
+
     fn stat(&self, p: &VPath) -> Result<Entry> {
         Ok(self.entry_of(self.lookup(p)?))
     }

@@ -21,6 +21,14 @@ pub enum Error {
     IncompletePlan,
     #[error("Der Name ist ungültig: {0}")]
     InvalidName(String),
+    #[error("Der Name ist für das Ziel unzulässig")]
+    NameRejected {
+        name: String,
+        issue: crate::names::NameIssue,
+    },
+    #[error("Prüfung unvollständig")]
+    NameScanIncomplete,
+
     #[error("Der Eintrag blieb unter dem Zwischennamen stehen und konnte nicht zurückbenannt werden: {0}")]
     RenameLeftover(PathBuf),
     #[error("Der Pfad ist ungültig: {0}")]

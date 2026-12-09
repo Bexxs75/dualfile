@@ -128,6 +128,10 @@ export interface JobStatus {
   etaSeconds: number | null;
   queuePosition: number | null;
   lane: string | null;
+  nameScanEntries?: number;
+  nameProblemCount?: number;
+  nameCheckIncomplete?: boolean;
+  nameCountIsLowerBound?: boolean;
   failed: { path: string; message: string; kind?: string }[];
   skipped: string[];
   warnings: { path: string; message: string }[];
@@ -709,7 +713,13 @@ export const MAX_PLUGIN_PREVIEW_TEXT_CHARS = 256 * 1024;
 export type UndoErrorKind = "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
 export type UndoKind = "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
 export interface UndoEntry { first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
-export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[] }
+export type NameProfile = "standard" | "compatible";
+export type NameIssue = "empty" | "dot" | "separator" | "nul" | "tooLong" | "backslash" |
+  "forbiddenChar" | "control" | "reservedName" | "edgeSpace" | "edgeDot" | "duplicate";
+export interface NameCheck { profile: NameProfile; issues: (NameIssue | null)[] }
+
+export interface UndoItemOutcome { name: string; status: "restored" | "skipped"; reason: UndoErrorKind | null }
+export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[]; items: UndoItemOutcome[]; more: number; removedDirs: number }
 /** Transient OpenSSH question; the answer never travels in an event. */
 export interface SshPrompt {
   id: string;

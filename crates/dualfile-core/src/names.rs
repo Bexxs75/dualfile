@@ -1,17 +1,163 @@
 use crate::error::{Error, Result};
 
-pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.trim().is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\0')
-        || name.len() > 255
-    {
-        return Err(Error::InvalidName(name.to_owned()));
+use crate::vfs::{Scheme, VPath};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NameProfile {
+    Standard,
+    Compatible,
+}
+
+impl NameProfile {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Compatible => "compatible",
+        }
     }
-    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NameIssue {
+    Empty,
+    Dot,
+    Separator,
+    Nul,
+    TooLong,
+    Backslash,
+    ForbiddenChar,
+    Control,
+    ReservedName,
+    EdgeSpace,
+    EdgeDot,
+    Duplicate,
+}
+
+impl NameIssue {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Dot => "dot",
+            Self::Separator => "separator",
+            Self::Nul => "nul",
+            Self::TooLong => "tooLong",
+            Self::Backslash => "backslash",
+            Self::ForbiddenChar => "forbiddenChar",
+            Self::Control => "control",
+            Self::ReservedName => "reservedName",
+            Self::EdgeSpace => "edgeSpace",
+            Self::EdgeDot => "edgeDot",
+            Self::Duplicate => "duplicate",
+        }
+    }
+}
+
+pub fn name_issue(name: &str, profile: NameProfile) -> Option<NameIssue> {
+    use NameIssue::*;
+    let common = [
+        (name.trim().is_empty(), Empty),
+        (matches!(name, "." | ".."), Dot),
+        (name.contains('/'), Separator),
+        (name.contains('\0'), Nul),
+        (name.len() > 255, TooLong),
+        (name.contains('\\'), Backslash),
+    ];
+    if let Some((_, issue)) = common.into_iter().find(|(matches, _)| *matches) {
+        return Some(issue);
+    }
+    if profile == NameProfile::Standard {
+        return None;
+    }
+    if name.contains([':', '*', '?', '"', '<', '>', '|']) {
+        return Some(ForbiddenChar);
+    }
+    if name.chars().any(char::is_control) {
+        return Some(Control);
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            stem.as_bytes(),
+            [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+        )
+    {
+        return Some(ReservedName);
+    }
+    if name.starts_with(' ') || name.ends_with(' ') {
+        return Some(EdgeSpace);
+    }
+    name.ends_with('.').then_some(EdgeDot)
+}
+
+pub fn validate_name(name: &str) -> Result<()> {
+    validate_name_for(name, NameProfile::Standard)
+}
+
+pub fn validate_name_for(name: &str, profile: NameProfile) -> Result<()> {
+    match name_issue(name, profile) {
+        Some(_) => Err(Error::InvalidName(name.to_owned())),
+        None => Ok(()),
+    }
+}
+
+pub fn check_batch(names: &[String], profile: NameProfile) -> Vec<Option<NameIssue>> {
+    let keys: Vec<_> = names
+        .iter()
+        .map(|name| match profile {
+            NameProfile::Standard => name.clone(),
+            NameProfile::Compatible => name.to_lowercase(),
+        })
+        .collect();
+    let mut counts = HashMap::new();
+    for key in &keys {
+        *counts.entry(key).or_insert(0usize) += 1;
+    }
+    names
+        .iter()
+        .zip(&keys)
+        .map(|(name, key)| {
+            name_issue(name, profile).or_else(|| (counts[key] > 1).then_some(NameIssue::Duplicate))
+        })
+        .collect()
+}
+
+pub fn profile_for(path: &VPath, mount_table: Option<&str>) -> NameProfile {
+    let compatible = match path.scheme() {
+        Scheme::Smb | Scheme::Webdav => true,
+        Scheme::Local => mount_table
+            .zip(path.path().to_str())
+            .and_then(|(table, path)| crate::drives::mount_fstype(path, table))
+            .is_some_and(|fs| {
+                matches!(
+                    fs.as_str(),
+                    "vfat"
+                        | "msdos"
+                        | "exfat"
+                        | "ntfs"
+                        | "ntfs3"
+                        | "fuse.ntfs-3g"
+                        | "fuse.exfat"
+                        | "fuse.exfat-fuse"
+                        | "cifs"
+                        | "smb3"
+                        | "davfs"
+                        | "davfs2"
+                        | "fuseblk"
+                )
+            }),
+        _ => false,
+    };
+    if compatible {
+        NameProfile::Compatible
+    } else {
+        NameProfile::Standard
+    }
 }
 
 pub fn keep_both_name(name: &str, mut exists: impl FnMut(&str) -> bool) -> Result<String> {
@@ -111,6 +257,85 @@ mod tests {
         assert!(validate_name(&"x".repeat(256)).is_err());
         assert!(validate_name("Notiz.").is_ok());
         assert!(validate_name("Notiz ").is_ok());
+    }
+
+    #[test]
+    fn shared_name_rules_and_precedence() {
+        let cases: Vec<(String, Option<String>, Option<String>)> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/name-check.json")).unwrap();
+        for (name, standard, compatible) in cases {
+            for (profile, expected) in [
+                (NameProfile::Standard, standard),
+                (NameProfile::Compatible, compatible),
+            ] {
+                assert_eq!(
+                    name_issue(&name, profile).map(NameIssue::code),
+                    expected.as_deref(),
+                    "{profile:?} {name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flags_all_batch_collisions_and_preserves_individual_issues() {
+        let names = ["A.txt", "a.txt", "a.txt", "CON", "con"].map(str::to_owned);
+        assert_eq!(
+            check_batch(&names, NameProfile::Standard),
+            [
+                None,
+                Some(NameIssue::Duplicate),
+                Some(NameIssue::Duplicate),
+                None,
+                None,
+            ]
+        );
+        assert_eq!(
+            check_batch(&names, NameProfile::Compatible),
+            [
+                Some(NameIssue::Duplicate),
+                Some(NameIssue::Duplicate),
+                Some(NameIssue::Duplicate),
+                Some(NameIssue::ReservedName),
+                Some(NameIssue::ReservedName),
+            ]
+        );
+    }
+
+    #[test]
+    fn destination_profiles_follow_nested_lexical_mounts_and_schemes() {
+        use NameProfile::{Compatible, Standard};
+        let table = "1 0 0:1 / / rw - ext4 root rw\n2 1 0:2 / /media/usb rw - vfat usb rw\n3 2 0:3 / /media/usb/inside rw - ext4 nested rw";
+        for (path, expected) in [
+            ("/tmp", Standard),
+            ("/media/./usb//out", Compatible),
+            ("/media//usb/./inside/out", Standard),
+            ("/media/usb-other/out", Standard),
+        ] {
+            let path = VPath::local(path).unwrap();
+            assert_eq!(profile_for(&path, Some(table)), expected);
+            assert_eq!(profile_for(&path, None), Standard);
+            assert_eq!(profile_for(&path, Some("")), Standard);
+        }
+        for fstype in ["vfat", "exfat", "ntfs3", "cifs", "fuseblk"] {
+            let table = format!("1 0 0:1 / /mnt rw - {fstype} test rw");
+            assert_eq!(
+                profile_for(&VPath::local("/mnt/x").unwrap(), Some(&table)),
+                Compatible
+            );
+        }
+        for (path, expected) in [
+            ("smb:id!/x", Compatible),
+            ("webdav:id!/x", Compatible),
+            ("sftp:id!/x", Standard),
+            ("ftp:id!/x", Standard),
+            ("nfs:id!/x", Standard),
+            ("plugin:id!/x", Standard),
+            ("archive:/tmp/a.zip!/x", Standard),
+        ] {
+            let path = crate::parse_ipc_path(path).unwrap();
+            assert_eq!(profile_for(&path, Some(table)), expected);
+        }
     }
 
     #[test]

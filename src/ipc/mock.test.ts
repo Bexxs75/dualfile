@@ -1,3 +1,4 @@
+import nameCases from "../../tests/fixtures/name-check.json";
 import { describe, expect, test } from "vitest";
 import { fileGroup } from "../state/fileGroup";
 import { CoreError, type DualfileApi } from "./api";
@@ -1211,7 +1212,7 @@ describe("undo history", () => {
     await api.trash([`${DOCS}/renamed.txt`]);
     pending = api.undoRun(id);
     await scheduler.runAll();
-    expect((await pending).errors).toEqual(["changed"]);
+    expect(await pending).toMatchObject({ errors: ["notFound"], items: [{ name: "notizen.txt", status: "skipped", reason: "notFound" }] });
     const dir = await api.makeDir(HOME, "nonempty");
     const mkdirId = (await api.undoList())[0]!.id;
     await api.makeDir(dir, "child");
@@ -1261,13 +1262,13 @@ describe("undo history", () => {
   });
 });
 
-test("undo ignores archive copies and detects a modified copied file", async () => {
+test("undo journals archive copies and detects a modified copied file", async () => {
   const { api, scheduler } = setup();
   const folder = await api.makeDir(HOME, "archive-output");
   const before = (await api.undoList()).length;
   await api.copy([`archive:${DOWNLOADS}/rezept-paket.tar.gz!/README.md`], folder);
   await scheduler.runAll();
-  expect(await api.undoList()).toHaveLength(before);
+  expect(await api.undoList()).toHaveLength(before + 1);
   await api.copy([`${DOCS}/notizen.txt`], folder);
   await scheduler.runAll();
   const id = (await api.undoList())[0]!.id;
@@ -1362,4 +1363,62 @@ describe("copyName (#46)", () => {
     expect(copyName("foto_copy.jpg", false, (c) => c === "foto_copy.jpg")).toBe("foto_copy2.jpg");
     expect(copyName("a_copy1.txt", false, none)).toBe("a_copy1_copy.txt");
   });
+});
+
+test("mock name profiles use the shared rule cases and mark every collision", async () => {
+  const { api } = setup();
+  const fat = "/run/media/demo/USB-Stick";
+  for (const [parent, profile, column] of [[DOCS, "standard", 1], [fat, "compatible", 2]] as const) {
+    for (const row of nameCases) {
+      expect(await api.checkNames(parent, [row[0] as string])).toEqual({ profile, issues: [row[column]] });
+    }
+  }
+  expect((await api.checkNames(fat, ["A", "a", "CON", "con"])).issues)
+    .toEqual(["duplicate", "duplicate", "reservedName", "reservedName"]);
+});
+
+test("compatible archive preflight reports only the rejected filename and creates nothing", async () => {
+  const { api, scheduler } = setup();
+  const fat = "/run/media/demo/USB-Stick";
+  const source = await api.makeFile(DOCS, "bad:name");
+  await api.packArchive([source], DOWNLOADS, "private.zip", "zip");
+  await scheduler.runAll();
+  const id = await api.copy([`archive:${DOWNLOADS}/private.zip!/bad:name`], fat, "unpack");
+  await scheduler.runAll();
+  const job = (await api.jobs()).find(entry => entry.id === id);
+  expect(job).toMatchObject({ state: "failed", filesDone: 0, nameProblemCount: 1,
+    failed: [{ path: "bad:name", kind: "nameForbiddenChar" }] });
+  expect(JSON.stringify(job?.failed)).not.toContain("private.zip");
+  expect(await names(api, fat)).not.toContain("unpack");
+});
+
+test("undoing a merged move restores the source tree and removes only owned empty directories", async () => {
+  const { api, scheduler } = setup();
+  const src = await api.makeDir(DOCS, "tree");
+  const child = await api.makeDir(src, "child");
+  await api.makeDir(src, "empty");
+  await api.makeFile(child, "one");
+  await api.makeFile(child, "two");
+  const target = await api.makeDir(DOWNLOADS, "tree");
+  await api.makeFile(target, "foreign");
+  await api.move([src], DOWNLOADS);
+  await scheduler.runAll();
+  const entry = (await api.undoList())[0]!;
+  expect(entry.kind).toBe("move");
+  const undo = api.undoRun(entry.id);
+  await scheduler.runAll();
+  expect(await undo).toMatchObject({ ok: true, done: 2, removedDirs: 2 });
+  expect(await names(api, target)).toEqual(["foreign"]);
+  expect(await names(api, src)).toEqual(["child", "empty"]);
+  expect(await names(api, child)).toEqual(["one", "two"]);
+});
+
+test("compatible rename rejects case-only collisions with an unselected entry", async () => {
+  const { api } = setup();
+  const fat = "/run/media/demo/USB-Stick";
+  await api.makeFile(fat, "source");
+  await api.makeFile(fat, "Keep.txt");
+  const id = await api.renameMany(fat, [{ oldName: "source", newName: "keep.txt" }]);
+  expect(await jobOf(api, id)).toMatchObject({ state: "failed", failed: [{ kind: "invalidName" }] });
+  expect(await names(api, fat)).toEqual(["source", "Keep.txt"]);
 });

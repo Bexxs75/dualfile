@@ -4,7 +4,8 @@
 // beschafft und als `RegexOutcome` übergeben.
 import type { TranslationKey, TranslationParams } from "../i18n";
 import type { EntryKind, MediaTags, RegexResult, RenameItem } from "../ipc/types";
-import { nameError } from "./names";
+import { nameIssueKey } from "./names";
+import type { NameIssue, NameProfile } from "../ipc/types";
 
 export type CaseMode = "keep" | "upper" | "lower" | "words" | "first";
 export type SearchMode = "text" | "regex";
@@ -404,7 +405,11 @@ export function regexTargets(input: MultiRenameInput): string[] {
  * Berechnet die Vorschau. `regex` wird gebraucht, wenn `needsRegex(rules)`; fehlt es (noch keine
  * Antwort), bleibt die Ersetzung unberücksichtigt, und der Aufrufer darf nicht umbenennen lassen.
  */
-export function planRename(input: MultiRenameInput, regex?: RegexOutcome): RenamePlan {
+export function planRename(input: MultiRenameInput, regex?: RegexOutcome, names?: {
+  profile?: NameProfile;
+  issues: ReadonlyMap<string, NameIssue>;
+  pending: boolean;
+}): RenamePlan {
   const { rules, sources } = input;
   const problem = rulesProblem(rules);
   if (problem) {
@@ -461,23 +466,18 @@ export function planRename(input: MultiRenameInput, regex?: RegexOutcome): Renam
     if (stage.name === null) {
       return { oldName: source.name, newName: "", status: "error", errorKey: stage.error?.key, errorParams: stage.error?.params };
     }
-    const invalid = nameError(stage.name, []);
-    if (invalid) return { oldName: source.name, newName: stage.name, status: "error", errorKey: invalid };
+    const issue = names?.issues.get(stage.name);
+    if (issue) return { oldName: source.name, newName: stage.name, status: "error", errorKey: nameIssueKey(issue) };
     return { oldName: source.name, newName: stage.name, status: stage.name === source.name ? "unchanged" : "ok", missingMetadata: stage.missingMetadata };
   });
 
-  // Doppelte Ziele und Kollisionen mit Einträgen, die ihren Namen behalten. Wer selbst umbenannt wird,
-  // gibt seinen alten Namen frei (Tausch, Ketten).
+  // Wer selbst umbenannt wird, gibt seinen alten Namen frei (Tausch, Ketten).
   const movers = rows.filter((row) => row.status === "ok");
   const freed = new Set(movers.map((row) => row.oldName));
-  const staying = new Set(input.existingNames.filter((name) => !freed.has(name)));
-  const targetCount = new Map<string, number>();
-  for (const row of movers) targetCount.set(row.newName, (targetCount.get(row.newName) ?? 0) + 1);
+  const key = (name: string) => names?.profile === "compatible" ? name.toLowerCase() : name;
+  const staying = new Set(input.existingNames.filter((name) => !freed.has(name)).map(key));
   for (const row of movers) {
-    if ((targetCount.get(row.newName) ?? 0) > 1) {
-      row.status = "error";
-      row.errorKey = "multirename.error.duplicate";
-    } else if (staying.has(row.newName)) {
+    if (staying.has(key(row.newName))) {
       row.status = "error";
       row.errorKey = "error.name.exists";
     }
@@ -488,7 +488,7 @@ export function planRename(input: MultiRenameInput, regex?: RegexOutcome): Renam
     unchanged: rows.filter((row) => row.status === "unchanged").length,
     error: rows.filter((row) => row.status === "error").length,
   };
-  const canApply = counts.error === 0 && counts.ok > 0;
+  const canApply = !names?.pending && counts.error === 0 && counts.ok > 0;
   const items = canApply ? rows.filter((row) => row.status === "ok").map((row) => ({ oldName: row.oldName, newName: row.newName })) : [];
   return { rows, rulesError: null, counts, items, canApply };
 }

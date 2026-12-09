@@ -2,7 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useController, useT } from "../../app/context";
 import type { PackFormat } from "../../ipc/types";
 import { PACK_FORMATS } from "../../ipc/types";
-import { nameError } from "../../state/names";
+import { useNameCheck } from "../../state/useNameCheck";
+import { nameError, nameIssueKey } from "../../state/names";
 import { PACK_EXTENSIONS, withPackExtension } from "../../state/pack";
 import { displayPath } from "../../state/paths";
 import { Modal } from "../Modal";
@@ -27,8 +28,12 @@ export function PackDialog({ sourceNames, destination, existing, suggestion }: P
   const [format, setFormat] = useState<PackFormat>("zip");
   const [name, setName] = useState(withPackExtension(suggestion, "zip"));
   const [serverError, setServerError] = useState<string | null>(null);
-  const check = nameError(name, existing);
+  const { profile, issues, pending } = useNameCheck(destination, [name]);
+  const issue = issues?.[0];
+  const check = issue ? nameIssueKey(issue) : nameError(name, existing);
+  const blocked = pending || name === "" || check !== null;
   const shown = check ? tr(check) : serverError;
+  const showCompatible = !shown && profile === "compatible" && !blocked;
   const preview = sourceNames.slice(0, 5);
 
   function changeFormat(next: PackFormat): void {
@@ -40,7 +45,7 @@ export function PackDialog({ sourceNames, destination, existing, suggestion }: P
 
   async function onSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (check) return;
+    if (blocked) return;
     setServerError(await controller.submitPack(format, name));
   }
 
@@ -53,7 +58,7 @@ export function PackDialog({ sourceNames, destination, existing, suggestion }: P
           <button type="button" className="tb" onClick={() => controller.closeDialog()}>
             {tr("action.cancel")}
           </button>
-          <button type="submit" form="pack-form" className="tb primary" disabled={check !== null}>
+          <button type="submit" form="pack-form" className="tb primary" disabled={blocked}>
             {tr("dialog.pack.confirm")}
           </button>
         </>
@@ -84,19 +89,19 @@ export function PackDialog({ sourceNames, destination, existing, suggestion }: P
             value={name}
             spellCheck={false}
             aria-invalid={shown !== null}
-            aria-describedby={shown ? "pack-error" : undefined}
+            aria-describedby={shown ? "pack-error" : showCompatible ? "pack-compatible" : undefined}
             onChange={(event) => {
               setName(event.target.value);
               setServerError(null);
             }}
           />
         </label>
-        <p className="muted">{tr("dialog.pack.destination", { path: displayPath(destination) })}</p>
         {shown ? (
           <p id="pack-error" className="field-error" role="alert">
             {shown}
           </p>
-        ) : null}
+        ) : showCompatible ? <p id="pack-compatible" className="muted">{tr("dialog.name.compatible")}</p> : null}
+        <p className="muted">{tr("dialog.pack.destination", { path: displayPath(destination) })}</p>
       </form>
     </Modal>
   );

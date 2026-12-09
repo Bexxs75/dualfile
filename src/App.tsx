@@ -61,10 +61,10 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "placeProperties" ? <PlacePropertiesDialog placeKey={dialog.key} /> : null}
       {dialog?.kind === "transfer" ? <ConfirmTransferDialog plan={dialog.plan} /> : null}
       {dialog?.kind === "delete" ? <DeleteDialog model={dialog.model} reason={dialog.reason} /> : null}
-      {dialog?.kind === "rename" ? <RenameDialog name={dialog.name} existing={dialog.existing} /> : null}
+      {dialog?.kind === "rename" ? <RenameDialog parent={dialog.dir} name={dialog.name} existing={dialog.existing} /> : null}
       {dialog?.kind === "multiRename" ? <MultiRenameDialog dialog={dialog} /> : null}
-      {dialog?.kind === "makeDir" ? <MakeDirDialog existing={dialog.existing} /> : null}
-      {dialog?.kind === "makeFile" ? <MakeFileDialog existing={dialog.existing} /> : null}
+      {dialog?.kind === "makeDir" ? <MakeDirDialog parent={dialog.parent} existing={dialog.existing} /> : null}
+      {dialog?.kind === "makeFile" ? <MakeFileDialog parent={dialog.parent} existing={dialog.existing} /> : null}
       {dialog?.kind === "pack" ? (
         <PackDialog sourceNames={dialog.sourceNames} destination={dialog.destination} existing={dialog.existing} suggestion={dialog.suggestion} />
       ) : null}

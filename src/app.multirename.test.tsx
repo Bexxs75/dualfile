@@ -99,7 +99,7 @@ describe("Dialog: Vorschau und Sperre", () => {
     setField("Stellen", "2");
     expect(newNames()).toEqual(listNames(app).map((name, i) => `Doc_0${i + 1}.${name.split(".").pop()}`));
     expect(summary()).toBe("7 werden umbenannt, 0 unverändert, 0 Fehler");
-    expect(renameButton()).toBeEnabled();
+    await waitFor(() => expect(renameButton()).toBeEnabled());
   });
 
   test("Fehler (unbekannter Platzhalter) wird hervorgehoben und sperrt „Umbenennen“", async () => {
@@ -145,7 +145,7 @@ describe("Dialog: Vorschau und Sperre", () => {
     setField("Schrittweite", "-1");
     expect(newNames()).toEqual(["Bericht 2026-02.txt", "Bericht 2026-01.txt"]);
     expect(previewRows().map((row) => row.getAttribute("data-status"))).toEqual(["ok", "ok"]);
-    expect(renameButton()).toBeEnabled();
+    await waitFor(() => expect(renameButton()).toBeEnabled());
     await app.user.click(renameButton());
     await app.runJobs();
     await waitFor(async () => expect((await sizes())["Bericht 2026-01.txt"]).toBe(before["Bericht 2026-02.txt"]));
@@ -218,7 +218,7 @@ describe("Regex über den Kern", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(newNames()).toEqual(expect.arrayContaining(["R02.2026.txt", "R10.2026.txt"]));
     expect(screen.getByText(/RE2/)).toBeInTheDocument();
-    expect(renameButton()).toBeEnabled();
+    await waitFor(() => expect(renameButton()).toBeEnabled());
   });
 
   test("ungültiger Ausdruck: Fehler in der Vorschau, Umbenennen gesperrt", async () => {
@@ -253,7 +253,7 @@ describe("Regex über den Kern", () => {
     await waitFor(() => expect(newNames()[0]).toMatch(/^NEU_/));
     await act(async () => first.resolve(first.names.map((name) => ({ kind: "ok", name: `ALT_${name}` }))));
     expect(newNames()[0]).toMatch(/^NEU_/);
-    expect(renameButton()).toBeEnabled();
+    await waitFor(() => expect(renameButton()).toBeEnabled());
   });
 
   test("während einer neuen Anfrage ist „Umbenennen“ gesperrt (nie mit veralteter Vorschau)", async () => {
@@ -279,6 +279,7 @@ describe("Umbenennen und Rückgängig", () => {
     setField("Suchen", "Bericht");
     setField("Ersetzen durch", "Report");
     expect(summary()).toBe("3 werden umbenannt, 4 unverändert, 0 Fehler");
+    await waitFor(() => expect(renameButton()).toBeEnabled());
     await app.user.click(renameButton());
     await app.runJobs();
     expect(spy).toHaveBeenCalledTimes(1);
@@ -304,6 +305,7 @@ describe("Umbenennen und Rückgängig", () => {
     await openAll(app);
     setField("Suchen", "Bericht");
     setField("Ersetzen durch", "Report");
+    await waitFor(() => expect(renameButton()).toBeEnabled());
     await app.user.click(renameButton());
     await app.runJobs();
     await waitFor(() => expect(app.names(0)).toContain("Report 2026-02.txt"));
@@ -335,6 +337,7 @@ describe("Umbenennen und Rückgängig", () => {
     await openAll(app);
     setField("Suchen", "Bericht");
     setField("Ersetzen durch", "Report");
+    await waitFor(() => expect(renameButton()).toBeEnabled());
     await app.user.click(renameButton());
     await app.runJobs();
     expect(await screen.findByText(/2 umbenannt, 1 nicht umbenannt/)).toBeInTheDocument();
@@ -353,6 +356,7 @@ describe("Umbenennen und Rückgängig", () => {
     setField("Ersetzen durch", "Zusammen");
     // Nach dem Öffnen entsteht der Zielname von außen.
     await app.base.rename(`${DOCS}/notizen.txt`, "Zusammen.txt");
+    await waitFor(() => expect(renameButton()).toBeEnabled());
     await app.user.click(renameButton());
     await app.runJobs();
     expect((await app.api.undoList())).toHaveLength(1);
@@ -469,6 +473,20 @@ test("loaded named metadata reaches the dialog preview", async () => {
   await screen.findByRole("dialog");
   setField("Maske für den Namen", "{exif:Datum}-{tag:Künstler}-{tag:Titel}");
   await waitFor(() => expect(newNames()).toEqual(["2024-02-29-Künstler-Titel.txt"]));
-  expect(renameButton()).toBeEnabled();
+  await waitFor(() => expect(renameButton()).toBeEnabled());
   expect(previewRows()[0]).not.toHaveTextContent("Metadaten fehlen");
+});
+
+test("compatible batch displays reserved-name and duplicate issues in the affected rows", async () => {
+  const app = await setupApp({ left: DOCS, wrap: api => ({
+    ...api, checkNames: (_parent, names) => api.checkNames("/run/media/demo/USB-Stick", names),
+  }) });
+  await openAll(app);
+  setField("Maske für den Namen", "CON");
+  expect(renameButton()).toBeDisabled();
+  await waitFor(() => expect(previewRows()[0]).toHaveTextContent("Windows reserviert"));
+  setField("Maske für den Namen", "gleich");
+  expect(renameButton()).toBeDisabled();
+  await waitFor(() => expect(previewRows()[0]).toHaveTextContent("Der Name kommt mehrfach vor"));
+  expect(renameButton()).toBeDisabled();
 });
