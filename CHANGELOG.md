@@ -5,6 +5,33 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Added
+
+- Sort files into folders by rules (extension, name pattern, file type, date, size) with a review before anything moves; unclear files stay unassigned and are never guessed (#87).
+- Template ‘Photos by year/month’ sorts photos by their EXIF capture date (#87).
+- Sorting uses same-mount moves on Linux. A concurrently substituted entry can become briefly visible at the destination before validation and rollback. Rollback has its own race and can fail, for example when the original name has been occupied again. The report identifies failed rollbacks (#87).
+
+- Multi-rename, folder sync and duplicate cleanup now show a review dialog before anything changes: one row per item with source and target, rows can be deselected, conflicts are marked and a file preview is always visible (#86).
+- Rename targets can be corrected in the review (#86).
+- In duplicate cleanup, a file can be kept in addition to the chosen one (#86).
+
+- The file-type filter recognizes fonts, 3D models, data files, and programs. In local folders it checks the extension and the first bytes of a file. On network drives and servers it uses the extension only (#78).
+- Disk usage groups sizes by file type (#78).
+- Duplicate searches can be limited to one file type (#78).
+
+- Rename, create, pack, and extract dialogs check names as you type. FAT, exFAT, NTFS, SMB, and WebDAV destinations use stricter rules. Transfers to these destinations stop before writing if a name is rejected and list the affected names (#85).
+
+- Shared exclusion rules in Settings let you skip files, folders and project roots in duplicates, disk usage, similar images and folder comparisons. Results show what was skipped and let you include project folders for the current dialog. The native settings window has separate size budgets for current and baseline exclusion rules (#76, #84).
+
+### Changed
+
+- A conflict in multi-rename no longer blocks unrelated rows. Review checks source type, size and millisecond modification time. Detecting a replacement with identical metadata would require file identity captured at listing (#86).
+- Folder sync now skips a copy when the source changed after planning (#86).
+- Duplicate cleanup only trashes files that were shown and selected in the plan (#86).
+
+- Folder comparison omits excluded items on both sides. Mirror sync skips removal of destination folders containing excluded descendants (#76, #84).
+- Undo checks each item and lists which items were restored or skipped and why. It compares size without relying on timestamps on local network mounts. Extracted files are included in the history. Undo removes local folders created by the operation if they still match and are empty (#83).
+
 ## [0.5.3] - 2026-12-06
 
 ### Added

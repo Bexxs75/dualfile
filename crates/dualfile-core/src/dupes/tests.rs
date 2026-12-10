@@ -506,3 +506,315 @@ fn matching_samples_still_read_entire_files_before_returning_groups() {
     );
     assert_eq!(result.bytes_read, 2 * ((3 * 64 << 10) + data.len() as u64));
 }
+
+fn with_exclusions(
+    root: &Path,
+    settings: crate::exclude::ExclusionSettings,
+    mut options: DupeOptions,
+) -> DupeResult {
+    use crate::exclude::{ExclusionSet, ScanRoot};
+    options.exclusions = Some(
+        ExclusionSet::compile(&settings, &[ScanRoot::local(root)])
+            .0
+            .into(),
+    );
+    find_duplicates(
+        &[root.to_path_buf()],
+        &options,
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap()
+}
+
+#[test]
+fn excluded_folder_hides_copy_without_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("node_modules")).unwrap();
+    put(&root.join("a"), b"same");
+    put(&root.join("node_modules/b"), b"same");
+    let result = with_exclusions(
+        root,
+        Default::default(),
+        DupeOptions {
+            max_entries: 2,
+            ..Default::default()
+        },
+    );
+    assert!(result.groups.is_empty());
+    assert!(!result.incomplete);
+    assert_eq!(result.exclusions.skipped, 1);
+    assert_eq!(
+        result.exclusions.by_rule.get("builtin.node-modules"),
+        Some(&1)
+    );
+    assert_eq!(run(root).groups.len(), 1);
+}
+
+#[test]
+fn root_is_never_excluded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("node_modules");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    put(&root.join("a"), b"same");
+    put(&root.join(".git/b"), b"same");
+    let result = with_exclusions(&root, Default::default(), Default::default());
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.exclusions.skipped, 0);
+}
+
+#[test]
+fn include_projects_overrides_markers_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    for dir in ["one", "two"] {
+        fs::create_dir_all(root.join(dir).join(".git")).unwrap();
+        fs::create_dir_all(root.join(dir).join("node_modules")).unwrap();
+        put(&root.join(dir).join("visible"), b"same");
+        put(&root.join(dir).join("node_modules/hidden"), b"same");
+    }
+    put(&root.join("a"), b"same");
+    let result = with_exclusions(
+        &root,
+        Default::default(),
+        DupeOptions {
+            include_projects: vec![root.join("one"), root.parent().unwrap().to_path_buf()],
+            ..Default::default()
+        },
+    );
+    let group = &result.groups[0];
+    assert_eq!(group.entries.len(), 2);
+    assert!(group
+        .entries
+        .iter()
+        .any(|entry| entry.path.ends_with("one/visible")));
+    assert_eq!(result.exclusions.projects.len(), 1);
+    assert!(result.exclusions.projects[0].path.ends_with("/two"));
+    assert_eq!(result.exclusions.by_rule["builtin.node-modules"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_root_uses_lexical_place() {
+    use crate::exclude::*;
+    let dir = tempfile::tempdir().unwrap();
+    let actual = dir.path().join("real");
+    fs::create_dir(&actual).unwrap();
+    put(&actual.join("skip.tmp"), b"skip");
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&actual, &alias).unwrap();
+    let settings = ExclusionSettings {
+        rules: vec![ExclusionRule {
+            id: "alias".into(),
+            enabled: true,
+            scope: ExclusionScope::Place(alias.display().to_string()),
+            kind: RuleKind::Glob {
+                pattern: "*.tmp".into(),
+                target: Target::Files,
+                ignore_case: false,
+            },
+            note: String::new(),
+        }],
+        ..Default::default()
+    };
+    let (_, preview) = ExclusionSet::compile(&settings, &[ScanRoot::local(&alias)]);
+    let result = with_exclusions(&alias, settings, Default::default());
+    assert_eq!(result.exclusions.rules_active, preview.active);
+    assert_eq!(result.exclusions.by_rule["alias"], 1);
+}
+
+#[test]
+fn overlapping_scan_roots_count_each_logical_exclusion_once() {
+    use crate::exclude::{ExclusionSet, ScanRoot};
+    let dir = tempfile::tempdir().unwrap();
+    let outer = dir.path();
+    let inner = outer.join("inner");
+    fs::create_dir_all(inner.join("project/.git")).unwrap();
+    fs::create_dir_all(inner.join("node_modules")).unwrap();
+    let roots = vec![outer.to_path_buf(), inner];
+    let (exclusions, _) = ExclusionSet::compile(
+        &Default::default(),
+        &roots
+            .iter()
+            .map(|root| ScanRoot::local(root))
+            .collect::<Vec<_>>(),
+    );
+    let result = find_duplicates(
+        &roots,
+        &DupeOptions {
+            exclusions: Some(exclusions.into()),
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.exclusions.skipped, 2);
+    assert_eq!(result.exclusions.by_rule["builtin.git"], 1);
+    assert_eq!(result.exclusions.by_rule["builtin.node-modules"], 1);
+    assert_eq!(result.exclusions.projects.len(), 1);
+}
+
+#[test]
+fn gitignore_negation_cannot_reinclude_a_child_of_pruned_folder() {
+    use crate::exclude::{ExclusionSet, ExclusionSettings, ScanRoot};
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("pruned")).unwrap();
+    put(&dir.path().join("pruned/keep.txt"), b"same");
+    put(&dir.path().join("visible.txt"), b"same");
+    put(
+        &dir.path().join(".gitignore"),
+        b"pruned/\n!pruned/keep.txt\n",
+    );
+    let (exclusions, _) = ExclusionSet::compile(
+        &ExclusionSettings {
+            use_gitignore: true,
+            ..Default::default()
+        },
+        &[ScanRoot::local(dir.path())],
+    );
+    let result = find_duplicates(
+        &[dir.path().into()],
+        &DupeOptions {
+            exclusions: Some(exclusions.into()),
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!result.incomplete);
+    assert_eq!(result.exclusions.by_rule["gitignore"], 1);
+    assert!(result.groups.is_empty());
+}
+
+#[test]
+fn kind_filter_limits_candidates_without_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, data) in [
+        ("a.mp4", b"video"),
+        ("b.mp4", b"video"),
+        ("a.txt", b"other"),
+        ("b.txt", b"other"),
+    ] {
+        put(&dir.path().join(name), data);
+    }
+    assert_eq!(run(dir.path()).groups.len(), 2);
+    let options = DupeOptions {
+        kinds: vec![FileKind::Video],
+        max_entries: 3,
+        ..Default::default()
+    };
+    let roots = [dir.path().to_path_buf()];
+    let scan = || find_duplicates(&roots, &options, &JobHandle::silent(), &mut |_| {}).unwrap();
+    let result = scan();
+    assert!(!result.incomplete);
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.kind_filter.skipped, 2);
+    assert_eq!(result.kind_filter.sniffed, 0);
+    fs::remove_file(dir.path().join("b.mp4")).unwrap();
+    put(&dir.path().join("a.txt"), b"video");
+    assert!(scan().groups.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kind_filter_sniffs_only_ambiguous_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("child");
+    fs::create_dir(&child).unwrap();
+    let mut transport = [0; 380];
+    for start in [0, 188, 376] {
+        transport[start..start + 4].copy_from_slice(&[0x47, 0, 0, 0x10]);
+    }
+    put(&child.join("a.ts"), &transport);
+    put(&child.join("b.mp4"), &transport);
+    put(&child.join("c.ts"), b"import a");
+    put(&child.join("empty.ts"), b"");
+    let result = find_duplicates(
+        &[dir.path().to_path_buf(), child],
+        &DupeOptions {
+            kinds: vec![FileKind::Video],
+            min_size: 0,
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.kind_filter.sniffed, 2);
+    assert_eq!(result.kind_filter.skipped, 1);
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.groups[0].entries.len(), 2);
+}
+
+#[test]
+fn kind_filter_uses_extension_on_nested_network_mounts_and_network_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    let mut transport = [0; 380];
+    for start in [0, 188, 376] {
+        transport[start..start + 4].copy_from_slice(&[0x47, 0, 0, 0x10]);
+    }
+    put(&nested.join("a.ts"), &transport);
+    for root in [dir.path(), nested.as_path()] {
+        let table = MountTable::parse(&format!(
+            "1 0 0:1 / / rw - ext4 root rw\n2 1 0:2 / {} rw - nfs server rw\n",
+            nested.display()
+        ));
+        let options = DupeOptions {
+            kinds: vec![FileKind::Video],
+            ..Default::default()
+        };
+        let job = JobHandle::silent();
+        let mut scan = Scan {
+            exclusions: LocalWalk::new(None, &[]),
+            options: &options,
+            job: &job,
+            progress: &mut |_| {},
+            result: DupeResult::default(),
+            candidates: Vec::new(),
+            paths: HashSet::new(),
+            rejected_kinds: HashSet::new(),
+            mounts: table,
+            identities: HashMap::new(),
+            stopped: false,
+        };
+        scan.walk(root.to_path_buf(), 0);
+        assert!(scan.candidates.is_empty());
+        assert_eq!(scan.result.kind_filter.skipped, 1);
+        assert_eq!(scan.result.kind_filter.sniffed, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kind_filter_does_not_count_unreadable_or_nonregular_ts() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let unreadable = dir.path().join("unreadable.ts");
+    put(&unreadable, b"typescript");
+    symlink(&unreadable, dir.path().join("link.ts")).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = find_duplicates(
+        &[dir.path().to_path_buf()],
+        &DupeOptions {
+            kinds: vec![FileKind::Video],
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!result.incomplete);
+    assert_eq!(result.kind_filter.skipped, 1);
+    // Root can read the regular file despite its mode. A symlink never counts.
+    assert_eq!(
+        result.kind_filter.sniffed,
+        u64::from(rustix::process::geteuid().as_raw() == 0)
+    );
+}

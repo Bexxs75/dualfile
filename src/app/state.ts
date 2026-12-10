@@ -1,3 +1,4 @@
+import { emptyContentKinds, type ContentKinds } from "./kindSniffer";
 // Zustand der Oberfläche: beide Fenster (Tabs, Auswahl, Eintragsliste), Einstellungen, Aufträge,
 // Dialoge und Meldungen. Reine Funktionen; alles Asynchrone liegt im Controller.
 import type { UndoEntry as HistoryEntry, UndoResult, ConflictInfo, CoreEvent, DeletePlan, Entry, LoadOutcome, Settings } from "../ipc/types";
@@ -30,6 +31,21 @@ export interface Toast {
 
 export type JobKind = "copy" | "move" | "trash" | "delete" | "rename" | "extract" | "pack" | "compare" | "sync" | "undo";
 
+export function holdsContentKinds(dialog: Dialog | null): boolean {
+  switch (dialog?.kind) {
+    case "trashConfirm":
+    case "delete":
+    case "transfer":
+    case "pack":
+    case "rename":
+    case "sort":
+    case "multiRename":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export type Dialog =
   | { kind: "placeConfirm"; action: "mount" | "unmount" | "eject" | "powerOff" | "emptyTrash"; busy?: boolean; key?: string }
   | { kind: "trashConfirm"; paths: string[] }
@@ -43,6 +59,7 @@ export type Dialog =
   | { kind: "rename"; w: WinIdx; dir: string; name: string; existing: readonly string[] }
   | { kind: "makeDir"; w: WinIdx; parent: string; existing: readonly string[] }
   | { kind: "makeFile"; w: WinIdx; parent: string; existing: readonly string[] }
+  | { kind: "sort"; w: WinIdx; dir: string; names: readonly string[] | null; other: string | null }
   | { kind: "multiRename"; w: WinIdx; dir: string; sources: readonly RenameSource[]; existing: readonly string[] }
   /** Packen (Strg+Umschalt+P): Quellen des Fensters `w`, Ziel ist der Ordner des Gegenfensters. */
   | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
@@ -50,7 +67,7 @@ export type Dialog =
   | { kind: "archiveError"; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
-  | { kind: "settings"; tab?: "info" | "dateiliste" }
+  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
   | { kind: "thumbCacheClear"; busy?: boolean }
   | { kind: "log"; fromSettings?: boolean }
@@ -120,6 +137,7 @@ export interface AppState {
   noticeVisible: boolean;
   windows: readonly [WindowState, WindowState];
   listings: readonly [PaneListing, PaneListing];
+  contentKinds: readonly [ContentKinds, ContentKinds];
   /** Name, auf den der Fokus nach dem nächsten Laden springen soll (nach Umbenennen, Hochgehen …). */
   pendingFocus: readonly [string | null, string | null];
   active: WinIdx;
@@ -162,7 +180,8 @@ export interface AppState {
 export const defaultSettings: Settings = {
   sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
-  version: 7,
+  version: 9,
+  exclusions: { rules: [], builtin: [], useGitignore: false },
   verifyPolicy: "auto",
   thumbSize: "m",
   thumbRememberView: true,
@@ -198,6 +217,7 @@ export const defaultSettings: Settings = {
   fontWeight: "normal",
   language: "auto",
   savedFilters: [],
+  sort: { rules: [] },
   bookmarks: [],
   paneColorLeft: "",
   paneColorRight: "",
@@ -229,6 +249,7 @@ export function initialState(): AppState {
     noticeVisible: false,
     windows: [createWindow("/"), createWindow("/")],
     listings: [emptyListing, emptyListing],
+    contentKinds: [emptyContentKinds(), emptyContentKinds()],
     pendingFocus: [null, null],
     active: 0,
     showHidden: false,
@@ -284,12 +305,13 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
   const tab = activeTab(state.windows[w]);
   const listing = state.listings[w];
   if (listing.path !== tab.path) return NONE;
-  const key = `${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${JSON.stringify(tab.chips)}\u0000${tab.chips?.modified ? Math.floor(Date.now() / 1000) : ""}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
+  const kinds = state.contentKinds[w];
+  const key = `${kinds.generation}:${kinds.version}\u0000${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${JSON.stringify(tab.chips)}\u0000${tab.chips?.modified ? Math.floor(Date.now() / 1000) : ""}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
   const cached = caches[w];
   if (cached && cached.raw === listing.entries && cached.key === key) return cached.result;
   const spec = visibleSort(tab.sort, state.settings);
   const base = tab.path === "/" || state.settings.showParentEntry === false ? listing.entries : [UP_ENTRY, ...listing.entries];
-  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips), spec.key, spec.direction);
+  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips, undefined, kinds.kinds), spec.key, spec.direction);
   caches[w] = { raw: listing.entries, key, result };
   return result;
 }
@@ -297,6 +319,7 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
 // ---------------------------------------------------------------- Aktionen
 
 export type Action =
+  | { type: "contentKinds"; w: WinIdx; value: ContentKinds }
   | { type: "places"; snapshot: import("../ipc/types").PlacesSnapshot; announcement: string }
   | { type: "sidebarFocus"; key: string | null }
   | { type: "connections"; entries: readonly import("../ipc/types").ConnectionEntry[]; remote: import("../state/paths").RemoteConnections }
@@ -371,11 +394,21 @@ function reconcileWindow(state: AppState, w: WinIdx): AppState {
   return { ...next, pendingFocus };
 }
 
+function withContentKinds(state: AppState, w: WinIdx, value: ContentKinds): AppState {
+  const contentKinds: [ContentKinds, ContentKinds] = [...state.contentKinds];
+  contentKinds[w] = value;
+  return { ...state, contentKinds };
+}
+
+function resetContentKinds(state: AppState, w: WinIdx): AppState {
+  return withContentKinds(state, w, emptyContentKinds(state.contentKinds[w].generation + 1));
+}
+
 function withListing(state: AppState, w: WinIdx, path: string, entries: readonly Entry[]): AppState {
   if (activeTab(state.windows[w]).path !== path) return state;
   const listings: [PaneListing, PaneListing] = [state.listings[0], state.listings[1]];
   listings[w] = { path, entries, error: null, loading: false };
-  return reconcileWindow({ ...state, listings }, w);
+  return reconcileWindow(resetContentKinds({ ...state, listings }, w), w);
 }
 
 function withPending(state: AppState, w: WinIdx, name: string | null): AppState {
@@ -386,6 +419,13 @@ function withPending(state: AppState, w: WinIdx, name: string | null): AppState 
 
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
+    case "contentKinds": {
+      const current = state.contentKinds[action.w];
+      if (action.value.generation !== current.generation ||
+          holdsContentKinds(state.dialog)) return state;
+      const next = withContentKinds(state, action.w, action.value);
+      return current.version === action.value.version ? next : reconcileWindow(next, action.w);
+    }
     case "places": return { ...state, places: action.snapshot, placesAnnouncement: action.announcement };
     case "sidebarFocus": return { ...state, sidebarFocus: action.key };
     case "connections": return { ...state, connections: action.entries, remoteConnections: action.remote };
@@ -414,6 +454,12 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "window": {
       let next = withWindow(state, action.w, action.update(state.windows[action.w]));
+      const before = activeTabOf(state, action.w), after = activeTabOf(next, action.w);
+      if (before.identity !== after.identity ||
+          state.windows[action.w].tabs.length !== next.windows[action.w].tabs.length ||
+          before.path !== after.path || !!before.chips?.groups?.length !== !!after.chips?.groups?.length) {
+        next = resetContentKinds(next, action.w);
+      }
       if (action.focusName !== undefined) next = withPending(next, action.w, action.focusName);
       if (action.listing) return withListing(next, action.w, action.listing.path, action.listing.entries);
       return reconcileWindow(next, action.w);
@@ -424,12 +470,12 @@ export function reducer(state: AppState, action: Action): AppState {
       if (activeTab(state.windows[action.w]).path !== action.path) return state;
       const listings: [PaneListing, PaneListing] = [state.listings[0], state.listings[1]];
       listings[action.w] = { path: action.path, entries: [], error: action.message, loading: false };
-      return { ...state, listings };
+      return resetContentKinds({ ...state, listings }, action.w);
     }
     case "listingLoading": {
       const listings: [PaneListing, PaneListing] = [state.listings[0], state.listings[1]];
       listings[action.w] = { ...listings[action.w], loading: true };
-      return { ...state, listings };
+      return reconcileWindow(resetContentKinds({ ...state, listings }, action.w), action.w);
     }
     case "selection": {
       const tab = activeTab(state.windows[action.w]);
@@ -444,13 +490,15 @@ export function reducer(state: AppState, action: Action): AppState {
       const caches0 = caches[0];
       caches[0] = caches[1];
       caches[1] = caches0;
-      return {
+      const swapped: AppState = {
         ...state,
         windows: [state.windows[1], state.windows[0]],
+        contentKinds: [emptyContentKinds(state.contentKinds[0].generation + 1), emptyContentKinds(state.contentKinds[1].generation + 1)],
         listings: [state.listings[1], state.listings[0]],
         pendingFocus: [state.pendingFocus[1], state.pendingFocus[0]],
         view: [state.view[1], state.view[0]],
       };
+      return reconcileWindow(reconcileWindow(swapped, 0), 1);
     }
     case "view": {
       const view: [PaneView, PaneView] = [state.view[0], state.view[1]];

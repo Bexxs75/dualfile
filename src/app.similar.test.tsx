@@ -340,3 +340,19 @@ test("English hash distance and selected text avoid identical and redundant clai
   expect(screen.getByRole("alertdialog")).toHaveTextContent(text);
   expect(screen.getByRole("alertdialog")).not.toHaveTextContent("redundant");
 });
+
+test("similar images shows active, skipped and invalid exclusions", async () => {
+  const app = await setupApp({ left: root, settings: { exclusions: {
+    builtin: [], useGitignore: false,
+    rules: [
+      { id: "png", enabled: true, scope: "everywhere", kind: { glob: { pattern: "*.png", target: "files", ignoreCase: false } }, note: "" },
+      { id: "invalid", enabled: true, scope: "everywhere", kind: { glob: { pattern: "[broken", target: "both", ignoreCase: false } }, note: "" },
+    ],
+  } } });
+  act(() => app.runtime.controller.openTool("similar", root));
+  expect(await within(dialog()).findByText(/Ausschlussregeln: 22 aktiv/)).toBeVisible();
+  expect(within(dialog()).getByText("1 Regel ungültig, nicht angewendet")).toBeVisible();
+  await app.user.click(within(dialog()).getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  expect(await within(dialog()).findByText(/Ausgeschlossen: 22 Regeln, 2 Elemente übersprungen/)).toBeVisible();
+});

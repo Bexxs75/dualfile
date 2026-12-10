@@ -43,7 +43,7 @@ test("move, rename and trash appear newest first; individual undo restores mock 
   expect(app.names(0)).toContain("notizen.txt");
 });
 
-test("changed and conflict errors are translated; partial success remains retryable", async () => {
+test("missing and occupied paths are shown per item; partial success remains retryable", async () => {
   const app = await setupApp({ left: DOCS });
   await act(async () => { await app.api.move([`${DOCS}/notizen.txt`, `${DOCS}/Änderungen.txt`, `${DOCS}/Bericht 2026-01.txt`], DOWNLOADS); });
   await app.runJobs();
@@ -55,7 +55,10 @@ test("changed and conflict errors are translated; partial success remains retrya
   await app.user.click(panel.getByRole("button", { name: /^Rückgängig: Verschieben:/ }));
   await app.runJobs();
   expect(panel.getByText("1 von 3 zurückgenommen, 2 nicht")).toBeInTheDocument();
-  expect(panel.getByText("Der Eintrag wurde verändert")).toBeInTheDocument();
+  expect(panel.getByText("Ziel nicht gefunden (Eintrag verschoben oder gelöscht)")).toBeInTheDocument();
+  expect(panel.getByText(/notizen.txt \(Ziel nicht gefunden/)).toBeInTheDocument();
+  expect(panel.getByText("Zurückgesetzt")).toBeInTheDocument();
+  expect(panel.getByText("Übersprungen")).toBeInTheDocument();
   expect(panel.getByText("Der Ursprungspfad ist belegt")).toBeInTheDocument();
   expect(panel.getByRole("button", { name: /^Rückgängig: Verschieben:/ })).toBeEnabled();
   expect(screen.queryByText(DOWNLOADS, { exact: false, selector: ".job-errors" })).toBeNull();
@@ -130,7 +133,7 @@ test("running undo can be cancelled from history and retried", async () => {
 test("English labels and all fixed error codes; backend labels are never displayed", async () => {
   const app = await setupApp({ language: "en", wrap: (api) => ({ ...api,
     undoList: async () => [{ id: 1, time: 0, kind: "move", label: "/private/backend-message", undone: false }],
-    undoRun: async () => ({ jobId: 1, ok: false, done: 3, remaining: 2, cancelled: false, errors: ["changed", "conflict", "alreadyUndone", "notFound", "unsupported", "notLocal", "io"] }),
+    undoRun: async () => ({ jobId: 1, ok: false, done: 3, remaining: 2, cancelled: false, items: [], more: 0, removedDirs: 0, errors: ["changed", "conflict", "alreadyUndone", "notFound", "unsupported", "notLocal", "io"] }),
   }) });
   expect(document.querySelector(".undo-toast")).toBeNull();
   await app.user.click(screen.getByRole("button", { name: "Tools" }));
@@ -169,4 +172,17 @@ test("undo toast stays operable while a dialog is open, and Escape still closes 
   act(() => button.focus());
   await app.user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Verlauf der Änderungen …" })).toBeNull());
+});
+
+test("history shows the count of empty folders removed during undo", async () => {
+  const app = await setupApp({ left: DOCS });
+  const archive = `archive:${DOWNLOADS}/rezept-paket.tar.gz!/README.md`;
+  await act(async () => { await app.api.copy([archive], DOCS, "extract"); });
+  await app.runJobs();
+  const panel = await openHistory(app);
+  await app.user.click(panel.getByRole("button", { name: /^Rückgängig: Kopieren:/ }));
+  await app.runJobs();
+  expect(panel.getByText("1 selbst angelegter leerer Ordner entfernt")).toBeInTheDocument();
+  expect(panel.getByRole("status")).toHaveTextContent("README.md");
+  expect((await app.api.list(DOCS)).entries.map(entry => entry.name)).not.toContain("extract");
 });

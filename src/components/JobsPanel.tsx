@@ -72,7 +72,9 @@ export function JobsPanel() {
             </div>
             <progress role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(info.progress * 100)} max={1} value={info.progress} aria-label={`${name}: ${Math.round(info.progress * 100)} %`} />
             <div className="job-meta">
-              <span>{presentation.counter}</span>
+              {job.state === "running" && job.nameScanEntries && !job.filesDone && !job.bytesDone
+                ? <span>{tr("jobs.nameScanEntries", { count: job.nameScanEntries })}</span>
+                : <span>{presentation.counter}</span>}
               {presentation.eta !== null ? <span>{presentation.eta}</span> : null}
               {job.queuePosition !== null ? <span>{tr("jobs.queue", { position: job.queuePosition })}</span> : null}
               {job.bytesTotal > 0 ? (
@@ -82,11 +84,13 @@ export function JobsPanel() {
             </div>
             {failedText ? (
               <details className="job-errors" open={finished}>
-                <summary>{failedText}</summary>
+                <summary>{job.nameProblemCount
+                  ? tr(job.nameCountIsLowerBound ? "jobs.nameProblemsAtLeast" : "jobs.nameProblems", { count: job.nameProblemCount })
+                  : failedText}</summary>
                 <ul>
                   {info.failures.map((failure, index) => (
                     <li key={`${failure.path}-${index}`}>
-                      <code>{failure.path}</code> – {tr("jobs.reason", { reason: failureReason(job.failed[index] ?? failure, tr) })}
+                      {failure.path ? <><code>{failure.path}</code> – </> : null}{tr("jobs.reason", { reason: failureReason(job.failed[index] ?? failure, tr) })}
                     </li>
                   ))}
                 </ul>

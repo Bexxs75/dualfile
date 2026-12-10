@@ -3,6 +3,8 @@
 //! No deletion API. Results describe an observed version, not an authorization to delete.
 use crate::{
     error::{Error, Result},
+    exclude::{ExclusionSet, ExclusionTally, LocalWalk},
+    filekind::{self, ContentRead, FileKind, MountTable},
     ops::JobHandle,
     scan_fs::{self, Meta},
     usage::{issue, ScanIssue},
@@ -12,12 +14,17 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Debug)]
 pub struct DupeOptions {
+    /// User-entered paths corresponding to resolved job roots.
+    pub logical_roots: Vec<PathBuf>,
+    pub exclusions: Option<std::sync::Arc<ExclusionSet>>,
+    pub include_projects: Vec<PathBuf>,
     pub min_size: u64,
+    pub kinds: Vec<FileKind>,
     /// All visited paths, including aliases/directories. Exhaustion marks incomplete.
     pub max_entries: usize,
     pub max_depth: usize,
@@ -25,7 +32,11 @@ pub struct DupeOptions {
 impl Default for DupeOptions {
     fn default() -> Self {
         Self {
+            logical_roots: Vec::new(),
+            exclusions: None,
+            include_projects: Vec::new(),
             min_size: 1,
+            kinds: Vec::new(),
             max_entries: 100_000,
             max_depth: 128,
         }
@@ -47,7 +58,16 @@ pub struct DupeGroup {
     pub reclaimable_bytes: u64,
 }
 #[derive(Clone, Debug, Default)]
+pub struct KindFilterTally {
+    pub kinds: Vec<FileKind>,
+    pub skipped: u64,
+    pub sniffed: u64,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct DupeResult {
+    pub kind_filter: KindFilterTally,
+    pub exclusions: ExclusionTally,
     pub groups: Vec<DupeGroup>,
     pub skipped: Vec<(String, ScanIssue)>,
     pub skipped_count: u64,
@@ -75,12 +95,15 @@ struct Candidate {
     meta: Meta,
 }
 struct Scan<'a> {
+    exclusions: LocalWalk<'a>,
     options: &'a DupeOptions,
     job: &'a JobHandle,
     progress: &'a mut dyn FnMut(DupeProgress),
     result: DupeResult,
     candidates: Vec<Candidate>,
     paths: HashSet<PathBuf>,
+    rejected_kinds: HashSet<PathBuf>,
+    mounts: Option<MountTable>,
     identities: HashMap<(u64, u64), usize>,
     stopped: bool,
 }
@@ -103,28 +126,77 @@ impl Scan<'_> {
         self.stopped
     }
     fn walk(&mut self, path: PathBuf, depth: usize) {
-        if self.cancelled() || self.paths.contains(&path) {
-            return;
-        }
-        if self.paths.len() >= self.options.max_entries {
-            self.note(&path, ScanIssue::EntryLimit);
-            self.stopped = true;
-            return;
-        }
-        self.paths.insert(path.clone());
-        (self.progress)(DupeProgress {
-            stage: DupeStage::Size,
-            done: self.paths.len() as u64,
-            total: None,
-            bytes_read: 0,
-        });
         if self.cancelled() {
             return;
         }
-        let meta = match scan_fs::metadata(&path) {
-            Ok(m) => m,
-            Err(e) => {
-                self.note(&path, ScanIssue::Io(e.kind()));
+        let visited = self.paths.contains(&path);
+        if visited && self.exclusions.set.is_none() {
+            return;
+        }
+        let meta = scan_fs::metadata(&path);
+        // Revisit directories shared by multiple roots so each root has its own relative paths
+        // and ignore files. The same file path is still counted and hashed only once.
+        if visited && !meta.as_ref().is_ok_and(|m| m.dir) {
+            return;
+        }
+        if meta.as_ref().is_ok_and(|m| {
+            self.exclusions
+                .skip(&path, m.dir, || self.job.is_cancelled())
+        }) {
+            return;
+        }
+        if !self.options.kinds.is_empty()
+            && meta
+                .as_ref()
+                .is_ok_and(|m| m.file && m.len >= self.options.min_size.max(1))
+        {
+            if self.rejected_kinds.contains(&path) {
+                return;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            let kind = if filekind::is_ambiguous(name) {
+                let (classified, status) = filekind::classify_path_with_table(
+                    &path,
+                    self.mounts.as_ref(),
+                    Instant::now() + Duration::from_millis(200),
+                );
+                if matches!(status, ContentRead::Matched(_) | ContentRead::NoSignature) {
+                    self.result.kind_filter.sniffed += 1;
+                }
+                classified.kind
+            } else {
+                filekind::kind_by_extension(name).unwrap_or(FileKind::Other)
+            };
+            if !self.options.kinds.contains(&kind) {
+                self.result.kind_filter.skipped += 1;
+                self.rejected_kinds.insert(path);
+                return;
+            }
+        }
+        if !visited {
+            if self.paths.len() >= self.options.max_entries {
+                self.note(&path, ScanIssue::EntryLimit);
+                self.stopped = true;
+                return;
+            }
+            self.paths.insert(path.clone());
+            (self.progress)(DupeProgress {
+                stage: DupeStage::Size,
+                done: self.paths.len() as u64,
+                total: None,
+                bytes_read: 0,
+            });
+        }
+        if self.cancelled() {
+            return;
+        }
+        let meta = match meta {
+            Ok(meta) => meta,
+            Err(error) => {
+                self.note(&path, ScanIssue::Io(error.kind()));
                 return;
             }
         };
@@ -133,6 +205,7 @@ impl Scan<'_> {
                 self.note(&path, ScanIssue::DepthLimit);
                 return;
             }
+            let ignore_depth = self.exclusions.enter(&path);
             match scan_fs::children(&path) {
                 Err(e) => self.note(&path, ScanIssue::Io(e.kind())),
                 Ok(children) => {
@@ -147,6 +220,7 @@ impl Scan<'_> {
                     }
                 }
             }
+            self.exclusions.leave(ignore_depth);
         } else if meta.file && meta.len >= self.options.min_size.max(1) {
             if let Some(index) = meta
                 .identity
@@ -242,24 +316,40 @@ pub fn find_duplicates(
         return Err(Error::InvalidInput("max_entries muss positiv sein"));
     }
     let mut s = Scan {
+        exclusions: LocalWalk::new(options.exclusions.as_deref(), &options.include_projects),
         options,
         job,
         progress,
-        result: DupeResult::default(),
+        result: DupeResult {
+            kind_filter: KindFilterTally {
+                kinds: options.kinds.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        rejected_kinds: HashSet::new(),
+        mounts: (!options.kinds.is_empty())
+            .then(MountTable::current)
+            .flatten(),
         candidates: Vec::new(),
         paths: HashSet::new(),
         identities: HashMap::new(),
         stopped: false,
     };
-    for root in roots {
+    for (index, root) in roots.iter().enumerate() {
         if s.cancelled() {
             break;
         }
         match scan_fs::root(root) {
-            Ok(path) => s.walk(path, 0),
+            Ok(path) => {
+                s.exclusions
+                    .root(options.logical_roots.get(index).unwrap_or(root), &path);
+                s.walk(path, 0);
+            }
             Err(e) => s.note(root, ScanIssue::Io(e.kind())),
         }
     }
+    s.result.exclusions = std::mem::take(&mut s.exclusions.tally).finish();
     for c in &mut s.candidates {
         c.entry.linked_paths.push(c.entry.path.clone());
         c.entry.linked_paths.sort();

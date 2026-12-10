@@ -24,6 +24,8 @@ export interface ThumbLoaderOptions {
   allowRemote: boolean;
   /** Größtes Bild, das gelesen wird (MB). */
   maxMb: number;
+  concurrency?: number;
+  sharedLocation?: boolean;
   onNetworkLocation?: () => void;
 }
 
@@ -138,7 +140,7 @@ export class ThumbLoader {
   }
 
   private pump(): void {
-    while (!this.disposed && !this.networkDetected && this.inflight.size < THUMB_CONCURRENCY) {
+    while (!this.disposed && !this.networkDetected && this.inflight.size < (this.options.concurrency ?? THUMB_CONCURRENCY)) {
       const c = this.next();
       if (!c) return;
       const batch = this.batch;
@@ -162,8 +164,9 @@ export class ThumbLoader {
       case "unreadable": this.put(c.key, { kind: "unreadable" }, true); break;
       case "too_large": this.put(c.key, { kind: "too_large", mb: this.options.remote ? 5 : this.options.maxMb }, true); break;
       case "unsupported": this.put(c.key, { kind: "unsupported" }, true); break;
+      case "unavailable": this.put(c.key, { kind: "unavailable" }, true); break;
       case "remote_off":
-        if (!this.options.remote && !this.networkDetected) {
+        if (this.options.sharedLocation !== false && !this.options.remote && !this.networkDetected) {
           this.networkDetected = true;
           this.options.onNetworkLocation?.();
         }

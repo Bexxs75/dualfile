@@ -58,6 +58,7 @@ pub enum ThumbStatus {
     TooLarge,
     Unreadable,
     RemoteOff,
+    Unavailable,
     Cancelled,
 }
 

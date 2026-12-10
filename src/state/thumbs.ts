@@ -44,7 +44,8 @@ export type ThumbState =
   | { kind: "unreadable" }
   | { kind: "too_large"; mb: number }
   | { kind: "unsupported" }
-  | { kind: "remote_off" };
+  | { kind: "remote_off" }
+  | { kind: "unavailable" };
 
 /** Passende Vorschau-Zahl für die Fußzeile: nur Bilder, die der Kern lesen kann. */
 export const isThumbEntry = (entry: Entry): boolean => tileKind(entry) === "image" || (entry.kind === "file" && VIDEO_PREVIEWS.has(fileType(entry.name)));

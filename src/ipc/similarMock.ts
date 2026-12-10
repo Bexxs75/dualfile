@@ -1,3 +1,5 @@
+import { emptyExclusionSummary } from "../settings/exclusions";
+import { includePaths, prepareLocalExclusions, type IgnoreFile } from "./exclusionMock";
 import { CoreError, type DualfileApi } from "./api";
 import type { Hooks } from "./spaceMock";
 import type { SimilarPage, SimilarEntry, SimilarRule } from "./types";
@@ -34,13 +36,18 @@ export function createSimilarMock(h: Hooks & { cancelled(id: number): boolean })
   return {
     async similarStart(roots, options) {
       if (!roots.length || roots.length > 64 || held.size >= 2 || !Number.isSafeInteger(options.minSize) || options.minSize < 0 || !Number.isInteger(options.maxDistance) || options.maxDistance < 0 || options.maxDistance > 16) throw invalid();
+      const local = (p: string) => {
+        if (/^(archive|ftp|sftp|smb|nfs|webdav|conn|plugin):/.test(p)) throw new CoreError("Nur lokale Ordner", "invalidInput");
+        return h.resolve(p);
+      };
       roots = roots.map(p => {
-        if (/^(archive|ftp|sftp|smb|conn|plugin):/.test(p)) throw new CoreError("Nur lokale Ordner", "invalidInput");
-        const r = h.resolve(p);
+        const r = local(p);
         if (h.entry(r).kind !== "dir") throw invalid();
         return r;
       });
+      const exclusions = prepareLocalExclusions(h.exclusions?.(), roots, includePaths(options.includeProjects, local), h.list, h.ignoreText);
       const p: SimilarPage = {
+        exclusions: emptyExclusionSummary(),
         ready: false,
         progress: {
           stage: "scan",
@@ -59,12 +66,14 @@ export function createSimilarMock(h: Hooks & { cancelled(id: number): boolean })
       const id = h.start("Ähnliche Bilder", "similar", async id => {
         const entries: SimilarEntry[] = [];
         const seen = new Set<string>();
-        const walk = async (path: string): Promise<void> => {
+        const walk = async (root: string, path: string, ignores: IgnoreFile[]): Promise<void> => {
           await h.checkpoint(id);
-          if (seen.has(path)) return;
-          seen.add(path);
           const e = h.entry(path);
-          p.progress.entries++;
+          const visited = seen.has(path);
+          if (visited && e.kind !== "dir") return;
+          if (exclusions.skip(root, path, e.kind === "dir", ignores)) return;
+          seen.add(path);
+          if (!visited) p.progress.entries++;
           h.report(id, p.progress.entries, p.progress.bytes);
           if (e.error) {
             p.issues.push([path, "io"]);
@@ -72,7 +81,8 @@ export function createSimilarMock(h: Hooks & { cancelled(id: number): boolean })
             return;
           }
           if (e.kind === "dir") {
-            for (const c of h.list(path)) await walk(path.replace(/\/$/, "") + "/" + c.name);
+            const childrenIgnores = exclusions.enter(path, ignores);
+            for (const c of h.list(path)) await walk(root, path.replace(/\/$/, "") + "/" + c.name, childrenIgnores);
           } else if (e.kind === "file" && /\.(png|jpe?g|webp|gif|bmp)$/i.test(path) && e.size >= options.minSize) entries.push({
             path,
             size: e.size,
@@ -85,7 +95,8 @@ export function createSimilarMock(h: Hooks & { cancelled(id: number): boolean })
           });
         };
         try {
-          for (const r of roots) await walk(r);
+          for (const r of roots) await walk(r, r, []);
+          p.exclusions = exclusions.summary();
           p.progress = {
             stage: "hash",
             entries: entries.length,

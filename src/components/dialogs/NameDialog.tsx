@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { useController, useT } from "../../app/context";
-import { nameError } from "../../state/names";
+import { useNameCheck } from "../../state/useNameCheck";
+import { nameError, nameIssueKey } from "../../state/names";
 import { Modal } from "../Modal";
 
 interface NameDialogProps {
+  parent: string;
   title: string;
   label: string;
   initial: string;
@@ -14,19 +16,23 @@ interface NameDialogProps {
 }
 
 /** Gemeinsame Grundlage von Umbenennen (F2) und Neuer Ordner (F7): Namensprüfung mit Fehler direkt am Feld. */
-export function NameDialog({ title, label, initial, existing, current, submit }: NameDialogProps) {
+export function NameDialog({ parent, title, label, initial, existing, current, submit }: NameDialogProps) {
   const controller = useController();
   const tr = useT();
   const [value, setValue] = useState(initial);
   const [touched, setTouched] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
-  const check = nameError(value, existing, current);
+  const { profile, issues, pending } = useNameCheck(parent, value === "" && value === initial && !touched ? [] : [value]);
+  const issue = issues?.[0];
+  const check = issue ? nameIssueKey(issue) : nameError(value, existing, current);
+  const blocked = pending || value === "" || check !== null;
   const shown = (touched || value !== initial) && check ? tr(check) : serverError;
+  const showCompatible = !shown && profile === "compatible" && !blocked;
 
   async function onSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     setTouched(true);
-    if (check) return;
+    if (blocked) return;
     setServerError(await submit(value));
   }
 
@@ -39,7 +45,7 @@ export function NameDialog({ title, label, initial, existing, current, submit }:
           <button type="button" className="tb" onClick={() => controller.closeDialog()}>
             {tr("action.cancel")}
           </button>
-          <button type="submit" form="name-form" className="tb primary">
+          <button type="submit" form="name-form" className="tb primary" disabled={blocked}>
             {tr("action.ok")}
           </button>
         </>
@@ -53,8 +59,10 @@ export function NameDialog({ title, label, initial, existing, current, submit }:
             value={value}
             spellCheck={false}
             aria-invalid={shown !== null}
-            aria-describedby={shown ? "name-error" : undefined}
+            aria-describedby={shown ? "name-error" : showCompatible ? "name-compatible" : undefined}
+            onBlur={() => setTouched(true)}
             onChange={(event) => {
+              setTouched(true);
               setValue(event.target.value);
               setServerError(null);
             }}
@@ -68,17 +76,18 @@ export function NameDialog({ title, label, initial, existing, current, submit }:
           <p id="name-error" className="field-error" role="alert">
             {shown}
           </p>
-        ) : null}
+        ) : showCompatible ? <p id="name-compatible" className="muted">{tr("dialog.name.compatible")}</p> : null}
       </form>
     </Modal>
   );
 }
 
-export function RenameDialog({ name, existing }: { name: string; existing: readonly string[] }) {
+export function RenameDialog({ parent, name, existing }: { parent: string; name: string; existing: readonly string[] }) {
   const controller = useController();
   const tr = useT();
   return (
     <NameDialog
+      parent={parent}
       title={tr("dialog.rename.title")}
       label={tr("dialog.rename.label", { name })}
       initial={name}
@@ -89,11 +98,12 @@ export function RenameDialog({ name, existing }: { name: string; existing: reado
   );
 }
 
-export function MakeFileDialog({ existing }: { existing: readonly string[] }) {
+export function MakeFileDialog({ parent, existing }: { parent: string; existing: readonly string[] }) {
   const controller = useController();
   const tr = useT();
   return (
     <NameDialog
+      parent={parent}
       title={tr("dialog.newFile.title")}
       label={tr("dialog.newFile.label")}
       initial=""
@@ -103,11 +113,12 @@ export function MakeFileDialog({ existing }: { existing: readonly string[] }) {
   );
 }
 
-export function MakeDirDialog({ existing }: { existing: readonly string[] }) {
+export function MakeDirDialog({ parent, existing }: { parent: string; existing: readonly string[] }) {
   const controller = useController();
   const tr = useT();
   return (
     <NameDialog
+      parent={parent}
       title={tr("dialog.newFolder.title")}
       label={tr("dialog.newFolder.label")}
       initial=""

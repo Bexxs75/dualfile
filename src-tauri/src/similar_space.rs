@@ -15,6 +15,8 @@ use std::{
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimilarOptionsDto {
+    #[serde(default)]
+    pub include_projects: Vec<String>,
     pub min_size: u64,
     pub max_distance: f64,
 }
@@ -67,6 +69,7 @@ pub struct GroupDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimilarPageDto {
+    pub exclusions: crate::exclusions::ExclusionSummaryDto,
     ready: bool,
     progress: ScanProgress,
     total: usize,
@@ -89,6 +92,7 @@ pub fn page(
         return Err(e.clone());
     }
     let mut p = SimilarPageDto {
+        exclusions: Default::default(),
         ready: false,
         progress: slot.progress.clone(),
         total: 0,
@@ -100,6 +104,7 @@ pub fn page(
         issues: vec![],
     };
     if let Some(r) = &slot.result {
+        p.exclusions = (&r.exclusions).into();
         p.ready = true;
         p.total = r.groups.len();
         p.images = r.groups.iter().map(|g| g.entries.len()).sum();
@@ -156,6 +161,8 @@ pub fn suggest(r: &SimilarResult, rule: SimilarRuleDto) -> Vec<KeepChoice> {
         .filter_map(|(i, g)| {
             suggest_keep_similar(g, rule).map(|s| KeepChoice {
                 group_index: i,
+                also_keep: Vec::new(),
+                trash_paths: None,
                 keep_path: s.keep.path.to_string_lossy().into_owned(),
             })
         })
@@ -356,7 +363,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_leaf_and_ancestor_are_refused() {
-        let (d, r) = fixture();
+        let (d, mut r) = fixture();
         let e = &r.groups[0].entries[0];
         std::fs::remove_file(&e.path).unwrap();
         std::os::unix::fs::symlink(&r.groups[0].entries[1].path, &e.path).unwrap();
@@ -366,6 +373,11 @@ mod tests {
         let mut e = r.groups[0].entries[1].clone();
         e.path = alias.join("b");
         assert!(changed(&e));
+        r.groups[0].entries[1] = e;
+        let (items, skipped) = candidates(&r, &[choice(&r, &[0, 1])]).unwrap();
+        assert!(items.is_empty());
+        assert_eq!(skipped.len(), 2);
+        assert!(d.path().join("b").is_file());
     }
     #[test]
     fn pages_distance_hex_and_suggestions() {
@@ -384,6 +396,7 @@ mod tests {
         assert!(page(&slot, 0, 0).is_err());
         for n in [0.0, 6.0, 16.0] {
             assert!(SimilarOptionsDto {
+                include_projects: vec![],
                 min_size: 0,
                 max_distance: n
             }
@@ -392,6 +405,7 @@ mod tests {
         }
         for max_distance in [-1.0, 17.0, 1.5, f64::NAN] {
             assert!(SimilarOptionsDto {
+                include_projects: vec![],
                 min_size: 0,
                 max_distance
             }

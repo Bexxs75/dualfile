@@ -122,12 +122,17 @@ export interface JobStatus {
   name: string;
   state: JobState;
   filesDone: number;
+  donePaths?: string[];
   bytesDone: number;
   bytesTotal: number;
   bytesPerSecond: number;
   etaSeconds: number | null;
   queuePosition: number | null;
   lane: string | null;
+  nameScanEntries?: number;
+  nameProblemCount?: number;
+  nameCheckIncomplete?: boolean;
+  nameCountIsLowerBound?: boolean;
   failed: { path: string; message: string; kind?: string }[];
   skipped: string[];
   warnings: { path: string; message: string }[];
@@ -147,6 +152,7 @@ export interface DeletePlan {
 export interface RenameItem {
   oldName: string;
   newName: string;
+  expected?: { kind: EntryKind; size: number; modified: number | null };
 }
 
 /** Ergebnis je Name von `regexReplace`; Reihenfolge wie die Eingabe. */
@@ -190,6 +196,7 @@ export const COMPARE_STATES: readonly CompareState[] = [
 export type CompareMode = "sizeTime" | "content";
 
 export interface CompareOptions {
+  includeProjects?: string[];
   mode: CompareMode;
   recursive: boolean;
 }
@@ -212,6 +219,7 @@ export interface CompareEntry {
   note: string | null;
   /** Ordner: der Inhalt wurde gelesen und steht im Ergebnis. */
   listed: boolean;
+  hasExcluded?: boolean;
 }
 
 export type CompareCounts = Record<CompareState, number>;
@@ -238,6 +246,7 @@ export interface CompareFilter {
 }
 
 export interface ComparePage {
+  exclusions?: ExclusionSummary | null;
   id: number;
   offset: number;
   /** Treffer des Filters. */
@@ -346,9 +355,13 @@ export interface SyncAction {
   rel: string;
   entryKind: EntryKind;
   size: number;
+  modified?: number | null;
+  targetSize?: number;
+  targetModified?: number | null;
 }
 
 export interface SyncPlanNote {
+  code: "excludedFolderKept" | "typeMismatch" | "protectedLink" | "targetChanged" | "notReplaced";
   rel: string;
   reason: string;
 }
@@ -452,7 +465,7 @@ export interface WindowSession {
 
 export type ThumbSize = "s" | "m" | "l";
 export type ThumbRemote = "ask" | "never" | "always";
-export type ThumbStatus = "ok" | "unsupported" | "too_large" | "unreadable" | "remote_off" | "cancelled";
+export type ThumbStatus = "ok" | "unsupported" | "too_large" | "unreadable" | "remote_off" | "unavailable" | "cancelled";
 /** Answer of `thumbnailGet`: the longest edge of `bytes` is at most 320 px; the picture is a JPEG, or a PNG with alpha. */
 export interface ThumbResult { status: ThumbStatus; mime?: "image/jpeg" | "image/png"; bytes?: number[]; width?: number; height?: number }
 export interface ThumbCacheInfo { bytes: number; files: number }
@@ -460,8 +473,40 @@ export type VerifyPolicy = "never" | "auto" | "always";
 export type SettingsWindowSizeMode = "ask" | "always" | "never";
 export interface WindowSize { width: number; height: number }
 
+export type ExclusionScope = "everywhere" | { place: string };
+export type ExclusionStrength = "strong" | "weak";
+export type ExclusionKind =
+  | { glob: { pattern: string; target: "files" | "folders" | "both"; ignoreCase: boolean } }
+  | { marker: { names: string[]; strength: ExclusionStrength; label: string } };
+export interface ExclusionRule {
+  id: string;
+  enabled: boolean;
+  scope: ExclusionScope;
+  kind: ExclusionKind;
+  note: string;
+}
+export type BuiltinOverride = Pick<ExclusionRule, "id" | "enabled" | "scope">;
+export interface ExclusionSettings {
+  rules: ExclusionRule[];
+  builtin: BuiltinOverride[];
+  useGitignore: boolean;
+}
+export type GlobIssue = "empty" | "tooLong" | "nul" | "badClass" | "badEscape" | "tooComplex" | "slash" | "tooMany";
+export interface ExclusionStatus { rulesActive: number; rulesInvalid: number }
+export interface ExclusionSummary extends ExclusionStatus {
+  skipped: number;
+  gitignore: boolean;
+  gitignoreTruncated: boolean;
+  gitignoreLocalOnly: boolean;
+  byRule: { id: string; count: number }[];
+  projects: { path: string; ruleId: string; strength: ExclusionStrength; relative?: string }[];
+  projectsMore: number;
+}
+
 export interface Settings {
+  exclusions: ExclusionSettings;
   savedFilters?: SavedFilter[];
+  sort?: SortSettings;
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
   sidebarCollapsed?: string[];
@@ -709,7 +754,13 @@ export const MAX_PLUGIN_PREVIEW_TEXT_CHARS = 256 * 1024;
 export type UndoErrorKind = "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
 export type UndoKind = "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
 export interface UndoEntry { first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
-export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[] }
+export type NameProfile = "standard" | "compatible";
+export type NameIssue = "empty" | "dot" | "separator" | "nul" | "tooLong" | "backslash" |
+  "forbiddenChar" | "control" | "reservedName" | "edgeSpace" | "edgeDot" | "duplicate";
+export interface NameCheck { profile: NameProfile; issues: (NameIssue | null)[] }
+
+export interface UndoItemOutcome { name: string; status: "restored" | "skipped"; reason: UndoErrorKind | null }
+export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[]; items: UndoItemOutcome[]; more: number; removedDirs: number }
 /** Transient OpenSSH question; the answer never travels in an event. */
 export interface SshPrompt {
   id: string;
@@ -729,12 +780,13 @@ export interface SshResolvedHost {
 export interface ScanProgress { stage: "scan" | "hash" | "group" | "size" | "partialHash" | "fullHash" | ""; entries: number; bytes: number; total: number | null }
 export interface UsageTotals { size: number; allocated: number; files: number; directories: number }
 export interface UsageEntry { path: string; totals: UsageTotals }
-export interface UsagePage { ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
+export interface UsagePage { kinds?: { kind: FileKindId; totals: UsageTotals }[]; exclusions?: ExclusionSummary; ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "inFolder";
-export interface KeepChoice { groupIndex: number; keepPath: string }
+export interface KeepChoice { groupIndex: number; keepPath: string; alsoKeep?: string[]; trashPaths?: string[] }
+export interface DupeReviewWindow { rowLimit: number; memberOffset?: number; keepPaths?: string[] }
 export interface DupeEntry { path: string; modified: number | null; protected: boolean }
-export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
-export interface DupesPage { cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
+export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[]; entriesTotal?: number }
+export interface DupesPage { nextOffset?: number; kindFilter?: { kinds: FileKindId[]; skipped: number; sniffed: number } | null; exclusions?: ExclusionSummary; cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
 export interface DupesTrashResult { jobId: number; skipped: { path: string; reason: string }[] }
 
 export interface KeepSuggestion extends KeepChoice { confirmed: boolean; redundantCount: number; redundantBytes: number }
@@ -792,8 +844,8 @@ export interface SystemPlace {
   mountedAt: string | null;
 }
 
-export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */
@@ -813,6 +865,7 @@ export interface SettingsWindowSnapshot {
   base?: SettingsWindowBaseDelta | null;
   system: Pick<import("../app/system").SystemState, "status" | "check" | "error" | "installing" | "trayUnavailable">;
   logDir: string;
+  activePlace?: string;
   persistence: { outcome: LoadOutcome; error: string };
 }
 export type SettingsWindowDelivery = { kind: "session"; session: string } |
@@ -840,4 +893,63 @@ export interface TrashList {
   entries: TrashEntry[];
   /** More items exist than the cap; only the newest are listed. */
   truncated: boolean;
+}
+
+export type FileKindId = Exclude<import("../state/fileGroup").FileGroup, "folder">;
+export interface FileKindsAnswer {
+  mode: "content" | "extensionOnly";
+  reason?: "network" | "remote" | "archive" | "trash" | "unknown" | null;
+  kinds: ({ kind: FileKindId; source: "content" | "extension" } | null)[];
+  budgetExceeded: boolean;
+}
+
+export interface SortWhen {
+  extensions: string[];
+  namePattern: string | null;
+  ignoreCase: boolean;
+  kinds: string[];
+  sizeMin: number | null;
+  sizeMax: number | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+}
+export interface SortRule {
+  id: string;
+  enabled: boolean;
+  name: string;
+  when: SortWhen;
+  date: "exif" | "modified";
+  target: string;
+}
+export interface SortSettings { rules: SortRule[] }
+export type SortReason = "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
+  "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
+  "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |
+  "sourceChanged" | "sourceMissing" | "rolledBack" | "rollbackFailed" | "moveFailed" | "cleanupFailed" | "unsupportedPlace";
+export interface SortRow {
+  name: string;
+  size: number;
+  modified: number | null;
+  outcome: "move" | "unassigned" | "blocked";
+  ruleId: string | null;
+  ruleName: string | null;
+  targetDir: string | null;
+  targetDirExists: boolean | null;
+  reason: SortReason | null;
+  dateText: string | null;
+  previewAllowed?: boolean;
+}
+export interface SortPlan {
+  token: string;
+  source: string;
+  targetRoot: string;
+  resolvedSource?: string;
+  resolvedTargetRoot?: string;
+  total: number;
+  truncated: "rows" | "time" | null;
+  counts: { move: number; unassigned: number; blocked: number };
+  skipped: { folders: number; links: number; special: number; hidden: number; excluded: number; unrepresentable: number };
+  notes: { ruleName: string; reason: "invalidRule" }[];
+  ignoreUnverified: boolean;
+  rows: SortRow[];
 }

@@ -1,3 +1,6 @@
+import { ExclusionSettings, exclusionSearchKeys } from "./ExclusionSettings";
+import { defaultExclusions } from "../../settings/exclusions";
+import { activeExclusionPlace } from "../../app/settingsWindow";
 import { useEffect, useState, useRef } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../../app/context";
 import { formatBytes, type TranslationKey } from "../../i18n";
@@ -224,7 +227,7 @@ function SettingControl({ entry, query }: { entry: SettingEntry; query: string }
   }
 }
 
-export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../ipc/types").SettingsTab; onClose?: () => void }) {
+export function SettingsPanel({ startTab, onClose, activePlace }: { activePlace?: string; startTab?: import("../../ipc/types").SettingsTab; onClose?: () => void }) {
   const controller = useController(), tr = useT(), language = useLanguage();
   const { system, state: systemState } = useSystem();
   const settings = useAppState(s => s.settings), base = useAppState(s => s.settingsBase);
@@ -244,7 +247,9 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
   const baseBindings = effectiveBindings(base?.settings.keybindings);
   const changedKeys = base ? REBINDABLE_COMMANDS.filter(command => bindings[command] !== baseBindings[command]) : [];
   const autostartChanged = !!systemState.status && base?.autostart != null && systemState.status.autostart !== base.autostart;
-  const count = changed.length + changedKeys.length + Number(autostartChanged);
+  const exclusionsChanged = !!base && JSON.stringify(settings.exclusions) !== JSON.stringify(base.settings.exclusions);
+  const place = useAppState(activeExclusionPlace);
+  const count = Number(exclusionsChanged) + changed.length + changedKeys.length + Number(autostartChanged);
   const needle = normalizeSearch(query.trim()), filtering = !!needle || modified;
   const matches = (text: string) => normalizeSearch(text).includes(needle);
   const entries = catalog.filter(entry => (entry.id !== "checkUpdatesOnStart" || (systemState.status && systemState.status.packaging !== "flatpak")) && settingVisible(settings, entry.id) && (!modified || settingChanged(settings, base, entry.id)) && matches(settingSearch(entry, tr)));
@@ -254,13 +259,14 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
     (!modified || action.id === "autostart" && autostartChanged) &&
     matches([tr(`settings.section.${action.section}`), action.group ? tr(`settings.group.${action.group}` as TranslationKey) : "", ...action.text.map(key => tr(key))].join(" "))
   );
-  const hits = (section: Section) => entries.filter(e => e.section === section).length + actions.filter(a => a.section === section).length + (section === "tastatur" ? commands.length : 0);
+  const exclusionHit = (!modified || exclusionsChanged) && matches(exclusionSearchKeys.map(key => tr(key)).join(" "));
+  const hits = (section: Section) => entries.filter(e => e.section === section).length + actions.filter(a => a.section === section).length + (section === "tastatur" ? commands.length : 0) + Number(section === "ausschluss" && exclusionHit);
   const open = (section: Section) => { setTab(section); setQuery(""); setModified(false); contentRef.current?.scrollTo?.(0, 0); };
   const resetAutostart = async (mode: AutostartMode = base?.autostart ?? "off") => { try { await system.setAutostart(mode); } catch (e) { setResetError(String(e)); } };
   const resetAll = () => {
     if (!confirmReset) { setConfirmReset(true); return; }
     setConfirmReset(false); setResetError("");
-    controller.updateSettings(s => ({ ...catalog.reduce((next, entry) => resetSetting(next, entry.id), s), keybindings: {} }));
+    controller.updateSettings(s => ({ ...catalog.reduce((next, entry) => resetSetting(next, entry.id), s), keybindings: {}, exclusions: defaultExclusions }));
     if (settings.trayEnabled) void system.setTray(false, language);
     if (systemState.status && systemState.status.autostart !== "off") void resetAutostart("off");
   };
@@ -268,7 +274,7 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
     controller.updateSettings(s => revertSetting(s, base, entry.id));
     if (entry.id === "trayEnabled") void system.setTray(!!(base?.settings.trayEnabled ?? settingDefault("trayEnabled")), language);
   };
-  const sectionChanged = (section: Section) => changed.some(e => e.section === section) || section === "tastatur" && changedKeys.length > 0 || section === "allgemein" && autostartChanged;
+  const sectionChanged = (section: Section) => section === "ausschluss" && exclusionsChanged || changed.some(e => e.section === section) || section === "tastatur" && changedKeys.length > 0 || section === "allgemein" && autostartChanged;
   const dot = <span className="modified-dot" title={tr("settings.changed")}><span aria-hidden="true">●</span><span className="sr-only"> {tr("settings.changed")}</span></span>;
   const row = (entry: SettingEntry) => {
     const labelledControl = ["switch", "check", "range", "select"].includes(entry.kind) || ["paneColorLeft", "paneColorRight", "terminalBg", "terminalFg"].includes(entry.id);
@@ -288,6 +294,7 @@ export function SettingsPanel({ startTab, onClose }: { startTab?: import("../../
       {!filtering && (section === "darstellung" || section === "dateiliste") && <SettingsPreview />}
       {[...new Set(selected.map(entry => entry.group))].map(group => <section className="settings-group" key={group}><h3><Highlight text={tr(`settings.group.${group}` as TranslationKey)} query={query} /></h3>{section === "allgemein" && group === "start" && actions.filter(a => a.id === "autostart").map(a => renderAction(a.id))}{selected.filter(entry => entry.group === group && (filtering || entry.kind !== "check")).map(row)}{!filtering && selected.some(entry => entry.group === group && entry.kind === "check") && <fieldset className="settings-extra-columns"><legend>{tr("settings.extraColumns")}</legend><div>{selected.filter(entry => entry.group === group && entry.kind === "check").map(row)}</div></fieldset>}{section === "allgemein" && group === "start" && actions.filter(a => a.id === "startMenu" || a.id === "folderIntegration").map(a => renderAction(a.id))}{group === "thumbnails" && actions.filter(a => a.id === "thumbCache").map(a => renderAction(a.id))}</section>)}
       {actions.filter(a => a.section === section && (section !== "allgemein" || !selected.some(e => e.group === "start")) && (a.id !== "thumbCache" || !selected.some(e => e.group === "thumbnails"))).map(a => renderAction(a.id))}
+      {section === "ausschluss" && <ExclusionSettings activePlace={activePlace ?? place} />}
       {section === "tastatur" && <KeybindingsSettings commands={commands} query={query} />}
     </section>;
   };

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { CoreError, type DualfileApi } from "./ipc/api";
 import { archiveRootOf, formatArchivePath } from "./state/paths";
@@ -222,6 +222,7 @@ describe("Entpacken", () => {
     await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
     await app.user.click(await screen.findByRole("menuitem", { name: /Entpacken/ }));
     expect(app.dialog()).toHaveAccessibleName("Entpacken");
+    await waitFor(() => expect(within(app.dialog()).getByRole("button", { name: "Entpacken" })).toBeEnabled());
     await app.user.keyboard("{Enter}");
     await app.runJobs();
     await waitFor(() => expect(app.names(1)).toContain("rezept-paket")); // Standard: Ordner mit dem Archivnamen
@@ -235,6 +236,7 @@ describe("Entpacken", () => {
     const dlg = app.dialog();
     expect(dlg).toHaveAccessibleName("Entpacken");
     expect(within(dlg).getByLabelText("Zielordner")).toHaveValue(DOWNLOADS);
+    await waitFor(() => expect(within(app.dialog()).getByRole("button", { name: "Entpacken" })).toBeEnabled());
     await app.user.keyboard("{Enter}");
     await app.runJobs();
     await waitFor(() => expect(app.names(0)).toContain("rezept-paket")); // Standard: Ordner mit dem Archivnamen im selben Ordner
@@ -252,6 +254,7 @@ describe("Entpacken", () => {
     expect(field).toHaveValue("rezept-paket"); // vorbelegt mit dem Archivnamen
     await app.user.clear(field);
     await app.user.type(field, "mein-ordner");
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "Entpacken" })).toBeEnabled());
     await app.user.click(within(dlg).getByRole("button", { name: "Entpacken" }));
     await app.runJobs();
     await waitFor(() => expect(app.names(0)).toContain("mein-ordner"));
@@ -266,7 +269,38 @@ describe("Entpacken", () => {
     const dlg = app.dialog();
     await app.user.type(within(dlg).getByLabelText(/In Ordner entpacken/), "a/b");
     expect(within(dlg).getByRole("button", { name: "Entpacken" })).toBeDisabled();
-    expect(within(dlg).getByRole("alert")).toHaveTextContent(/Ungültiger Ordnername/);
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent(/Schrägstrich/);
+  });
+
+  test("Entpacken prüft den unveränderten Ordnernamen mit dem Zielprofil", async () => {
+    const app = await inDownloads();
+    const copy = vi.spyOn(app.api, "copy");
+    await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "rezept-paket.tar.gz") });
+    await app.user.click(await screen.findByRole("menuitem", { name: /Entpacken/ }));
+    const dialog = within(app.dialog());
+    const input = dialog.getByLabelText(/In Ordner entpacken/);
+    const destination = dialog.getByLabelText("Zielordner");
+    const button = dialog.getByRole("button", { name: "Entpacken" });
+    fireEvent.change(destination, { target: { value: "/run/media/demo/USB-Stick" } });
+    for (const [value, message] of [
+      ["..", /\.\./],
+      ["a\\b", /Rückstrich/],
+      ["CON", /Windows reserviert/],
+      ["x".repeat(256), /zu lang/],
+      [" Name ", /Leerzeichen/],
+      ["   ", /nicht leer/],
+    ] as const) {
+      fireEvent.change(input, { target: { value } });
+      await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(message));
+      expect(button).toBeDisabled();
+    }
+    fireEvent.change(destination, { target: { value: DOCS } });
+    fireEvent.change(input, { target: { value: " Name " } });
+    await waitFor(() => expect(button).toBeEnabled());
+    await app.user.click(button);
+    expect(copy).toHaveBeenCalledWith(expect.any(Array), DOCS, " Name ");
+    await app.runJobs();
+    expect((await app.api.list(DOCS)).entries.map(entry => entry.name)).toContain(" Name ");
   });
 
   test("Leeres Archiv: „Entpacken …“ meldet es, statt still nichts zu tun", async () => {
@@ -449,6 +483,7 @@ describe("Packen", () => {
   test("Packen startet einen Auftrag mit Fortschritt; danach liegt das Archiv im Zielordner", async () => {
     const app = await packSetup();
     const dlg = app.dialog();
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "Packen" })).toBeEnabled());
     await app.user.click(within(dlg).getByRole("button", { name: "Packen" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     const panel = await screen.findByRole("region", { name: "Aufträge" });
@@ -464,6 +499,7 @@ describe("Packen", () => {
 
   test("Abbrechen im Auftragspanel: kein Archiv entsteht", async () => {
     const app = await packSetup();
+    await waitFor(() => expect(within(app.dialog()).getByRole("button", { name: "Packen" })).toBeEnabled());
     await app.user.click(within(app.dialog()).getByRole("button", { name: "Packen" }));
     const panel = await screen.findByRole("region", { name: "Aufträge" });
     await app.user.click(within(panel).getByRole("button", { name: "Auftrag abbrechen" }));
@@ -491,6 +527,7 @@ describe("Packen", () => {
     await app.user.clear(name);
     await app.user.type(name, "neu.tar.gz");
     expect(within(dlg).queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "Packen" })).toBeEnabled());
     await app.user.click(within(dlg).getByRole("button", { name: "Packen" }));
     await app.runJobs();
     await waitFor(() => expect(app.names(1)).toContain("neu.tar.gz"));
@@ -502,6 +539,7 @@ describe("Packen", () => {
     await app.base.packArchive([`${DOCS}/Änderungen.txt`], DOWNLOADS, "notizen.zip", "zip");
     await app.runJobs();
     const dlg = app.dialog();
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "Packen" })).toBeEnabled());
     await app.user.click(within(dlg).getByRole("button", { name: "Packen" }));
     expect(await within(dlg).findByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden: notizen.zip");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -509,6 +547,7 @@ describe("Packen", () => {
     await app.user.clear(name);
     await app.user.type(name, "notizen2.zip");
     expect(within(dlg).queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "Packen" })).toBeEnabled());
     await app.user.click(within(dlg).getByRole("button", { name: "Packen" }));
     await app.runJobs();
     await waitFor(() => expect(app.names(1)).toContain("notizen2.zip"));
@@ -525,6 +564,7 @@ describe("Packen", () => {
         },
       }),
     });
+    await waitFor(() => expect(within(app.dialog()).getByRole("button", { name: "Packen" })).toBeEnabled());
     await app.user.click(within(app.dialog()).getByRole("button", { name: "Packen" }));
     expect(await within(app.dialog()).findByRole("alert")).toHaveTextContent("Zugriff verweigert");
   });

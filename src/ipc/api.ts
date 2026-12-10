@@ -1,9 +1,11 @@
+import type { ExclusionStatus, GlobIssue } from "./types";
 import type { SettingsTab, SettingsWindowMessage, SettingsWindowSnapshot, SettingsWindowDelivery, WindowSize } from "./types";
 import type { SystemApi } from "./system";
 import type { SimilarRule, SimilarPage, SimilarChoice, Thumbnail } from "./types";
 import type {
   KeepSuggestion, UsagePage, DupesPage, KeepChoice, KeepRule, DupesTrashResult,
   UndoEntry,
+  NameCheck,
   UndoResult,
   SshPrompt,
   SshResolvedHost,
@@ -39,6 +41,8 @@ import type {
   SyncOptions,
   SyncPlan,
   SyncPlanPage,
+  SortPlan,
+  SortRow,
   TrustDecision,
 } from "./types";
 
@@ -55,6 +59,7 @@ export class CoreError extends Error {
   constructor(
     message: string,
     public readonly kind: string = "io",
+    public readonly label?: string,
   ) {
     super(message);
   }
@@ -77,10 +82,10 @@ export interface DualfileApi extends SystemApi {
   onTerminalOutput(handler: (event: TerminalOutput) => void): () => void;
   onTerminalExit(handler: (event: TerminalExit) => void): () => void;
   spaceFree(path: string): Promise<{ available: number; total: number } | null>;
-  usageStart(path: string, options: { oneFileSystem: boolean }): Promise<number>;
+  usageStart(path: string, options: { oneFileSystem: boolean; includeProjects?: string[] }): Promise<number>;
   usageNode(id: number, nodePath?: string): Promise<UsagePage>;
   usageClose(id: number): Promise<void>;
-  similarStart(roots: string[], options: {minSize: number; maxDistance: number}): Promise<number>;
+  similarStart(roots: string[], options: {minSize: number; maxDistance: number; includeProjects?: string[]}): Promise<number>;
   similarPage(id: number, offset: number, limit: number): Promise<SimilarPage>;
   similarClose(id: number): Promise<void>;
   similarSuggest(id: number, rule: SimilarRule): Promise<KeepChoice[]>;
@@ -93,8 +98,8 @@ export interface DualfileApi extends SystemApi {
   thumbnailVideoAvailable(): Promise<boolean>;
   thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
   thumbnailCacheClear(): Promise<void>;
-  dupesStart(roots: string[], options: { minSize: number }): Promise<number>;
-  dupesPage(id: number, offset: number, limit: number): Promise<DupesPage>;
+  dupesStart(roots: string[], options: { minSize: number; includeProjects?: string[]; kinds?: import("./types").FileKindId[] }): Promise<number>;
+  dupesPage(id: number, offset: number, limit: number, review?: import("./types").DupeReviewWindow): Promise<DupesPage>;
   dupesClose(id: number): Promise<void>;
   dupesSuggest(id: number, rule: KeepRule, folder: string): Promise<KeepSuggestion[]>;
   dupesTrash(id: number, choices: KeepChoice[]): Promise<DupesTrashResult>;
@@ -149,7 +154,11 @@ export interface DualfileApi extends SystemApi {
    */
   list(path: string): Promise<Listing>;
   homeDir(): Promise<string>;
-  copy(sources: string[], destination: string): Promise<number>; // Auftragsnummer
+  checkExclusionPattern(pattern: string, kind: "glob" | "marker"): Promise<GlobIssue | null>;
+  exclusionStatus(roots: string[]): Promise<ExclusionStatus>;
+  detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
+  checkNames(parent: string, names: string[]): Promise<NameCheck>;
+  copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
   duplicate(sources: string[]): Promise<number>;
   move(sources: string[], destination: string): Promise<number>;
@@ -262,7 +271,7 @@ export interface DualfileApi extends SystemApi {
    * Eintrag, der nicht im Plan steht, lehnt den Aufruf ab. Löschen gibt es nur beim Spiegeln, nur in
    * den Papierkorb und nie bei unvollständigem Ergebnis.
    */
-  planSync(compareId: number, mode: SyncMode, options: SyncOptions, selection?: string[]): Promise<SyncPlan>;
+  planSync(compareId: number, mode: SyncMode, options: SyncOptions, selection?: string[], baseToken?: string): Promise<SyncPlan>;
   /** Weitere Aktionen eines Plans (höchstens `MAX_COMPARE_PAGE`); der Plan bleibt gültig. */
   syncPlanPage(token: string, offset: number, limit: number): Promise<SyncPlanPage>;
   /**
@@ -271,6 +280,9 @@ export interface DualfileApi extends SystemApi {
    * wird das Ziel neu geprüft: Abweichung = übersprungen (`skipped`, Hinweis in `warnings`). Ein
    * geplantes Überschreiben fragt über die Konfliktbrücke (`conflict`-Ereignis, `answerConflict`).
    */
+  sortPlan(source: string, targetRoot: string, names: readonly string[] | null): Promise<SortPlan>;
+  sortPlanPage(token: string, offset: number, limit: number): Promise<{ rows: SortRow[] }>;
+  sortRun(token: string, names: string[]): Promise<number>;
   runSync(token: string): Promise<number>;
   /**
    * Zeilenweiser Vergleich zweier Textdateien (Antwort begrenzt auf `DIFF_MAX_BYTES` und

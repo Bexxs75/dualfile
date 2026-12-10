@@ -1,3 +1,4 @@
+import { isAbsoluteExclusionPath } from "../settings/exclusions";
 import type { DualfileApi } from "../ipc/api";
 import type { Settings, SettingsBase, SettingsWindowBaseDelta, SettingsWindowMessage, SettingsWindowPatch, SettingsWindowSnapshot, WindowSize } from "../ipc/types";
 import type { AppRuntime } from "./runtime";
@@ -9,15 +10,14 @@ import { isArchivePath, parseRemotePath } from "../state/paths";
 import { createTranslator } from "../i18n";
 import { answerPatch, decideSize, sizeDiffers, type SizeAnswer } from "./settingsWindowSize";
 
-export const PROJECTED_KEYS = ["sidebarMode", "sidebarWidth", "sidebarCollapsed", "sidebarHidden", "sidebarDiscovery", "settingsWindowSizeMode", "settingsWindowSize", "theme", "accent", "accentAutomatic", "density", "fontSize", "fontWeight", "language", "showParentEntry", "springLoad", "springLoadDelayMs", "paneTintStrength", "showPermissionsColumn", "showUidColumn", "showGidColumn", "extensionColumn", "paneColorLeft", "paneColorRight", "terminalColors", "terminalBg", "terminalFg", "verifyPolicy", "terminalShell", "trayEnabled", "checkUpdatesOnStart", "lastUpdateCheck", "keybindings", "thumbSize", "thumbRememberView", "thumbMaxFileMb", "thumbRemote", "thumbCacheLimitMb"] as const;
+export const PROJECTED_KEYS = ["sidebarMode", "sidebarWidth", "sidebarCollapsed", "sidebarHidden", "sidebarDiscovery", "settingsWindowSizeMode", "settingsWindowSize", "theme", "accent", "accentAutomatic", "density", "fontSize", "fontWeight", "language", "showParentEntry", "springLoad", "springLoadDelayMs", "paneTintStrength", "showPermissionsColumn", "showUidColumn", "showGidColumn", "extensionColumn", "paneColorLeft", "paneColorRight", "terminalColors", "terminalBg", "terminalFg", "verifyPolicy", "terminalShell", "trayEnabled", "checkUpdatesOnStart", "lastUpdateCheck", "keybindings", "exclusions", "thumbSize", "thumbRememberView", "thumbMaxFileMb", "thumbRemote", "thumbCacheLimitMb"] as const;
 export const PATCH_KEYS = PROJECTED_KEYS.filter(key => key !== "lastUpdateCheck");
 export function project(settings: Settings): SettingsWindowSnapshot["settings"] {
   return Object.fromEntries(PROJECTED_KEYS.filter(key => settings[key] !== undefined).map(key => [key, settings[key]])) as SettingsWindowSnapshot["settings"];
 }
 /**
- * The start-state baseline travels as a difference to the current settings: only the small fields
- * that differ. Hidden sidebar entries are not part of "modified" and never travel twice, so a snapshot
- * stays within the native relay's 256 KiB limit.
+ * Send only changes from the start-state baseline. Hidden sidebar entries do not count as
+ * modified. The relay budgets exclusion lists separately from the other settings.
  */
 export function baseDelta(current: Settings, base: SettingsBase): SettingsWindowBaseDelta {
   const changed = Object.fromEntries(PATCH_KEYS.filter(key => key !== "sidebarHidden")
@@ -28,6 +28,12 @@ export function baseDelta(current: Settings, base: SettingsBase): SettingsWindow
 /** Rebuilds the baseline from the current settings and a `baseDelta`. */
 export function applyBaseDelta(current: Settings, delta: SettingsWindowBaseDelta): SettingsBase {
   return { settings: { ...current, ...delta.changed }, autostart: delta.autostart };
+}
+export function activeExclusionPlace(state: AppState): string {
+  const path = activeTabOf(state, state.active).path;
+  const remote = parseRemotePath(path);
+  const profile = remote && state.remoteConnections[remote.id]?.profile.id;
+  return remote ? profile ? `conn:${profile}!${remote.inner}` : "" : isAbsoluteExclusionPath(path) ? path : "";
 }
 export function logSaveDir(state: AppState): string {
   const path = activeTabOf(state, state.active).path;
@@ -71,6 +77,7 @@ export function createSettingsWindowBridge(api: DualfileApi, store: AppStore, co
     const snapshot: SettingsWindowSnapshot = { session, ack, errors: [...errors], settings: project(state.settings),
       base: state.settingsBase ? baseDelta(state.settings, state.settingsBase) : null,
       system: { status, check, error, installing, trayUnavailable }, logDir: logSaveDir(state),
+      activePlace: activeExclusionPlace(state),
       persistence: { outcome: state.outcome, error: state.saveError } };
     latest = snapshot;
     const text = JSON.stringify(snapshot);

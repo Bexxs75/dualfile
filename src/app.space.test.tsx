@@ -1,7 +1,14 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { HOME, setupApp } from "./test-utils";
 import { CoreError } from "./ipc/api";
+vi.mock("./state/planReview", async importOriginal => ({
+  ...await importOriginal<typeof import("./state/planReview")>(),
+  PLAN_ROW_LIMIT: 100,
+}));
+
+const duplicateReview = () => screen.getByRole("alertdialog", { name: "Duplikatplan prüfen" });
+const trashReview = () => within(duplicateReview()).getByRole("button", { name: /^In den Papierkorb: / });
 const ROOT = `${HOME}/Vergleich/links`;
 async function setup(wrap?: NonNullable<Parameters<typeof setupApp>[0]>["wrap"]) {
   return setupApp({
@@ -105,11 +112,12 @@ test("scan input error remains in dialog", async () => {
   }));
   expect(await within(usage()).findByRole("alert")).toHaveTextContent("Nur lokale Ordner");
 });
-test("dupes roots, progress, keep rule, radio choice, confirmation sends only group and keeper", async () => {
-  const trash = vi.fn(),
+test("dupes roots, progress, keep rule, radio choice, review sends only the selected files for each keeper", async () => {
+  const start = vi.fn(), trash = vi.fn(),
     suggest = vi.fn();
   const app = await setup(api => ({
     ...api,
+    dupesStart: (...args) => { start(...args); return api.dupesStart(...args); },
     dupesSuggest: (...args) => {
       suggest(...args);
       return api.dupesSuggest(...args);
@@ -135,22 +143,28 @@ test("dupes roots, progress, keep rule, radio choice, confirmation sends only gr
   }));
   expect(within(dupes()).getByRole("progressbar")).toBeInTheDocument();
   await app.runJobs();
-  const rules = await within(dupes()).findByRole("combobox");
+  const rules = await within(dupes()).findByRole("combobox", { name: "Behalten:" });
   await app.user.selectOptions(rules, "newest");
   await waitFor(() => expect(suggest).toHaveBeenCalledWith(expect.any(Number), "newest", ROOT));
   const radios = within(dupes()).getAllByRole("radio");
   await app.user.click(radios[1]!);
   expect(radios[1]).toBeChecked();
   await app.user.click(within(dupes()).getByRole("button", {
-    name: "Überzählige in den Papierkorb"
+    name: "Plan prüfen …"
   }));
   expect(trash).not.toHaveBeenCalled();
-  await app.user.click(within(screen.getByRole("alertdialog")).getByRole("button", {
-    name: "Ja, Papierkorb"
-  }));
+  await waitFor(() => expect(trashReview()).toBeEnabled());
+  await app.user.click(trashReview());
   await waitFor(() => expect(trash).toHaveBeenCalledTimes(1));
-  for (const choice of trash.mock.calls[0]![1]) expect(Object.keys(choice).sort()).toEqual(["groupIndex", "keepPath"]);
+  for (const choice of trash.mock.calls[0]![1]) {
+    expect(choice.trashPaths.length).toBeGreaterThan(0);
+    expect(choice.trashPaths).not.toContain(choice.keepPath);
+  }
   await app.runJobs();
+  await waitFor(() => expect(duplicateReview()).toHaveTextContent("im Verlauf"));
+  expect(start).toHaveBeenCalledTimes(1);
+  await app.user.click(within(duplicateReview().querySelector("footer")!).getByRole("button", { name: "Schließen" }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
 });
 test("dupes cancellation and focus trap", async () => {
   const app = await setup();
@@ -173,7 +187,7 @@ test("dupes cancellation and focus trap", async () => {
   await app.user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
-test("dupes paginates while global confirmation includes unloaded groups", async () => {
+test("dupes_plan_sends_only_loaded_groups", async () => {
   const sent = vi.fn();
   const group = (i: number) => ({
     confirmed: true,
@@ -200,16 +214,16 @@ test("dupes paginates while global confirmation includes unloaded groups", async
         bytes: 1020,
         total: 102
       },
-      total: 51,
+      total: 250,
       reclaimableBytes: 510,
       groups: Array.from({
-        length: 51
+        length: 250
       }, (_, i) => group(i)).slice(offset, offset + limit),
       incomplete: false,
       issues: []
     }),
     dupesSuggest: async () => Array.from({
-      length: 51
+      length: 250
     }, (_, i) => ({
       confirmed: true,
       groupIndex: i,
@@ -229,11 +243,11 @@ test("dupes paginates while global confirmation includes unloaded groups", async
   }));
   await app.runJobs();
   await waitFor(() => expect(within(dupes()).getAllByRole("radio")).toHaveLength(100));
-  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeEnabled());
+  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeEnabled());
   await app.user.click(within(dupes()).getByRole("button", {
-    name: "Überzählige in den Papierkorb"
+    name: "Plan prüfen …"
   }));
-  expect(screen.getByRole("alertdialog")).toHaveTextContent("51 Dateien");
+  await waitFor(() => expect(duplicateReview()).toHaveTextContent("Nur die ersten 99 Zeilen"));
   await app.user.click(within(screen.getByRole("alertdialog")).getByRole("button", {
     name: "Abbrechen"
   }));
@@ -241,15 +255,16 @@ test("dupes paginates while global confirmation includes unloaded groups", async
   await app.user.click(within(dupes()).getByRole("button", {
     name: "Weitere Gruppen laden"
   }));
-  expect(within(dupes()).getAllByRole("radio")).toHaveLength(102);
+  expect(within(dupes()).getAllByRole("radio")).toHaveLength(200);
   await app.user.click(within(dupes()).getByRole("button", {
-    name: "Überzählige in den Papierkorb"
+    name: "Plan prüfen …"
   }));
-  await app.user.click(within(screen.getByRole("alertdialog")).getByRole("button", {
-    name: "Ja, Papierkorb"
-  }));
-  await waitFor(() => expect(sent.mock.calls[0]![1]).toHaveLength(51));
-  expect(await within(dupes()).findByRole("alert")).toHaveTextContent("Papierkorb-Testfehler");
+  await waitFor(() => expect(trashReview()).toBeEnabled());
+  await app.user.click(trashReview());
+  await waitFor(() => expect(sent.mock.calls[0]![1]).toHaveLength(33));
+  expect(sent.mock.calls[0]![1].map((choice: { groupIndex: number }) => choice.groupIndex)).toEqual(Array.from({ length: 33 }, (_, i) => i));
+  await waitFor(() => expect(duplicateReview()).toHaveTextContent("33 fehlgeschlagen"));
+  expect(duplicateReview()).toHaveTextContent("Papierkorb-Testfehler");
 });
 test("usage handles cancellation", async () => {
   const app = await setup();
@@ -339,7 +354,7 @@ test.each(["cancelled", "failed"] as const)("dupes %s partial results cannot be 
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
   await waitFor(() => expect(within(dupes()).getByRole("alert")).toBeVisible());
-  expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeDisabled();
+  expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeDisabled();
   if (state === "cancelled") expect(dupes()).toHaveTextContent("Die Suche wurde abgebrochen.");
 });
 
@@ -353,11 +368,11 @@ test("dupes incomplete results remain usable after cancellation and a fresh sear
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
   await waitFor(() => expect(dupes()).toHaveTextContent("Die Suche wurde abgebrochen."));
-  expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeDisabled();
+  expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeDisabled();
   cancelled = false;
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
-  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeEnabled());
+  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeEnabled());
   expect(dupes()).toHaveTextContent("unvollständig");
   expect(dupes()).not.toHaveTextContent("Die Suche wurde abgebrochen.");
 });
@@ -381,7 +396,7 @@ test.each([true, false])("dupes confirmation status gates selection and trash (%
   await app.runJobs();
   await waitFor(() => expect(within(dupes()).getAllByRole("radio").length).toBeGreaterThan(0));
   expect(within(dupes()).getAllByText(new RegExp(confirmed ? "Bestätigt gleich" : "Wahrscheinlich gleich")).length).toBeGreaterThan(0);
-  const button = within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" });
+  const button = within(dupes()).getByRole("button", { name: "Plan prüfen …" });
   if (confirmed) {
     await waitFor(() => expect(button).toBeEnabled());
     for (const radio of within(dupes()).getAllByRole("radio")) expect(radio).toBeEnabled();
@@ -392,10 +407,159 @@ test.each([true, false])("dupes confirmation status gates selection and trash (%
       expect(radio).not.toBeChecked();
       await app.user.click(radio);
     }
-    await app.user.selectOptions(within(dupes()).getByRole("combobox"), "newest");
+    await app.user.selectOptions(within(dupes()).getByRole("combobox", { name: "Behalten:" }), "newest");
     expect(button).toBeDisabled();
     await app.user.click(button);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(trash).not.toHaveBeenCalled();
   }
+});
+
+test("project exclusion summary restarts duplicates with a session-only override", async () => {
+  const start = vi.fn();
+  const app = await setupApp({ left: ROOT, samples: true, wrap: api => ({
+    ...api, dupesStart: (roots, opts) => { start(roots, opts); return api.dupesStart(roots, opts); },
+  }) });
+  const second = await app.base.makeDir(ROOT, "projekt-zwei");
+  await app.base.makeDir(second, ".git");
+  act(() => app.runtime.controller.openTool("dupes", ROOT));
+  expect(await within(dupes()).findByText(/Ausschlussregeln: 21 aktiv/)).toBeVisible();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1 });
+  expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 3 Elemente übersprungen/)).toBeVisible();
+  expect(within(dupes()).getByText(/projekt-demo – übersprungen, weil Git-Repo/)).toBeVisible();
+  await app.user.selectOptions(within(dupes()).getByRole("combobox", { name: "Dateiart" }), "video");
+  await app.user.click(within(within(dupes()).getByText(/projekt-demo – übersprungen/).closest("li")!).getByRole("button", { name: "Trotzdem einbeziehen" }));
+  await app.runJobs();
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, kinds: ["video"], includeProjects: [`${ROOT}/projekt-demo`] });
+  expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
+  expect(within(dupes()).queryByText(/projekt-demo – übersprungen/)).toBeNull();
+  expect(within(dupes()).getByText(/projekt-zwei – übersprungen, weil Git-Repo/)).toBeVisible();
+  await app.user.click(within(dupes()).getByRole("button", { name: "Regeln ansehen" }));
+  expect(within(screen.getByRole("dialog", { name: "Einstellungen" })).getByRole("tab", { name: "Ausschlussregeln" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("starting usage immediately after enabling a rule waits for persistence", async () => {
+  let allowSave = () => {};
+  const sequence: string[] = [];
+  const app = await setupApp({
+    left: ROOT, compareDemo: true,
+    settings: { exclusions: { builtin: [], rules: [
+      { id: "txt", note: "", enabled: false, scope: "everywhere", kind: { glob: { pattern: "*.txt", target: "files", ignoreCase: false } } },
+    ], useGitignore: false } },
+    wrap: api => ({ ...api,
+      saveSettings: async settings => {
+        if (settings.exclusions.rules[0]?.enabled) {
+          sequence.push("saving");
+          await new Promise<void>(resolve => { allowSave = resolve; });
+          sequence.push("saved");
+        }
+        await api.saveSettings(settings);
+      },
+      usageStart: (path, opts) => { sequence.push("start"); return api.usageStart(path, opts); },
+    }),
+  });
+  act(() => app.runtime.controller.openTool("usage", ROOT));
+  expect(await within(usage()).findByText(/Ausschlussregeln: 21 aktiv/)).toBeVisible();
+  await app.user.click(within(usage()).getByRole("button", { name: "Regeln ansehen" }));
+  await app.user.click(screen.getByRole("checkbox", { name: "Regel aktivieren: *.txt" }));
+  await app.user.click(screen.getByRole("button", { name: "Fertig" }));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  await waitFor(() => expect(sequence).toEqual(["saving"]));
+  allowSave();
+  await app.runJobs();
+  await waitFor(() => expect(sequence).toEqual(["saving", "saved", "start"]));
+  expect(await within(usage()).findByText(/Ausgeschlossen: 22 Regeln.*Größen ohne ausgeschlossene Elemente/)).toBeVisible();
+});
+
+test("include all restarts duplicates with every displayed project path", async () => {
+  const start = vi.fn();
+  const app = await setupApp({ left: ROOT, samples: true, wrap: api => ({
+    ...api, dupesStart: (roots, opts) => { start(roots, opts); return api.dupesStart(roots, opts); },
+  }) });
+  const second = await app.base.makeDir(ROOT, "projekt-zwei");
+  await app.base.makeDir(second, ".git");
+  act(() => app.runtime.controller.openTool("dupes", ROOT));
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  await app.user.click(await within(dupes()).findByRole("button", { name: "Alle trotzdem einbeziehen" }));
+  await app.runJobs();
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, includeProjects: [`${ROOT}/projekt-demo`, second] });
+  expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 1 Element übersprungen/)).toBeVisible();
+  expect(within(dupes()).queryByText(/übersprungen, weil Git-Repo/)).toBeNull();
+});
+
+test("a failed exclusion save prevents the usage scan and is visible", async () => {
+  const start = vi.fn();
+  const app = await setupApp({
+    left: ROOT, compareDemo: true,
+    settings: { exclusions: { builtin: [], rules: [
+      { id: "txt", note: "", enabled: false, scope: "everywhere", kind: { glob: { pattern: "*.txt", target: "files", ignoreCase: false } } },
+    ], useGitignore: false } },
+    wrap: api => ({ ...api,
+      saveSettings: async settings => {
+        if (settings.exclusions.rules[0]?.enabled) throw new Error("test write denied");
+        await api.saveSettings(settings);
+      },
+      usageStart: (path, opts) => { start(); return api.usageStart(path, opts); },
+    }),
+  });
+  act(() => app.runtime.controller.openTool("usage", ROOT));
+  await app.user.click(within(usage()).getByRole("button", { name: "Regeln ansehen" }));
+  await app.user.click(screen.getByRole("checkbox", { name: "Regel aktivieren: *.txt" }));
+  await app.user.click(screen.getByRole("button", { name: "Fertig" }));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  expect(await within(usage()).findByRole("alert")).toHaveTextContent("test write denied");
+  expect(start).not.toHaveBeenCalled();
+  expect((await app.base.loadSettings()).settings.exclusions.rules[0]?.enabled).toBe(false);
+});
+
+test("usage_groups_sizes_by_kind with stable percentages while drilling down", async () => {
+  const app = await setup();
+  act(() => app.runtime.controller.openTool("usage", ROOT));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  await app.runJobs();
+  const kinds = await within(usage()).findByRole("list", { name: "Nach Dateiart" });
+  const result = () => within(kinds).getAllByRole("listitem").map(row => row.textContent);
+  const original = result();
+  expect(original.join(" ")).toMatch(/Dokumente.*%.*Datei/);
+  expect(within(kinds).queryByRole("option")).toBeNull();
+  const folder = within(usage()).getAllByRole("option").find(row => row.textContent?.includes("ordner-nur"))!;
+  fireEvent.doubleClick(folder);
+  await waitFor(() => expect(within(usage()).getByRole("button", { name: "ordner-nur-links" })).toBeVisible());
+  await waitFor(() => expect(within(usage()).queryByText("nur-links.txt")).toBeNull());
+  expect(result()).toEqual(original);
+});
+
+test("usage_kind_percentages_render_zero_allocated_bytes", async () => {
+  const app = await setup();
+  await app.base.makeDir(ROOT, "empty-usage");
+  const folder = `${ROOT}/empty-usage`;
+  await app.base.makeFile(folder, "empty.txt");
+  act(() => app.runtime.controller.openTool("usage", folder));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  await app.runJobs();
+  const kinds = await within(usage()).findByRole("list", { name: "Nach Dateiart" });
+  expect(within(kinds).getByRole("listitem")).toHaveTextContent(/Dokumente.*0 B.*–.*1 Datei/);
+  expect(kinds.querySelector(".space-bar")).toHaveStyle({ width: "0%" });
+});
+
+test("dupes_dialog_filters_by_kind and reports skipped files", async () => {
+  const start = vi.fn();
+  const app = await setup(api => ({
+    ...api, dupesStart(roots, options) {
+      start(roots, options);
+      return api.dupesStart(roots, options);
+    },
+  }));
+  act(() => app.runtime.controller.openTool("dupes", ROOT));
+  const select = within(dupes()).getByRole("combobox", { name: "Dateiart" });
+  expect(select).toHaveValue("");
+  await app.user.selectOptions(select, "video");
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, kinds: ["video"] });
+  await app.runJobs();
+  expect(await within(dupes()).findByText(/Nur Video: \d+ Dateien anderer Art übersprungen/)).toBeVisible();
 });

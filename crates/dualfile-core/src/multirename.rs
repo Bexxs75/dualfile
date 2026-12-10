@@ -29,6 +29,7 @@ pub struct RenameManyReport {
     /// because of another item); old paths.
     pub skipped: Vec<VPath>,
     pub cancelled: bool,
+    pub warnings: Vec<(VPath, String)>,
 }
 
 impl RenameManyReport {
@@ -38,7 +39,7 @@ impl RenameManyReport {
             done: self.renamed.into_iter().map(|r| r.new).collect(),
             failed: self.failed,
             skipped: self.skipped,
-            warnings: Vec::new(),
+            warnings: self.warnings,
             cancelled: self.cancelled,
             ..OpReport::default()
         }
@@ -111,6 +112,32 @@ pub fn rename_many(
     items: &[(String, String)],
     job: &JobHandle,
 ) -> Result<RenameManyReport> {
+    rename_impl(v, folder, items, job, None)
+}
+
+type SourceCheck<'a> = &'a dyn Fn(&str, &crate::vfs::Entry) -> bool;
+
+/// Validates the expected source metadata before staging each reviewed rename.
+/// An exchanged source with the same kind, size and millisecond mtime can pass
+/// this check. Detecting that exchange requires an object identity captured at listing.
+pub fn rename_reviewed(
+    v: &dyn Vfs,
+    folder: &VPath,
+    items: &[(String, String)],
+    job: &JobHandle,
+    check_source: SourceCheck<'_>,
+    compatible: bool,
+) -> Result<RenameManyReport> {
+    rename_impl(v, folder, items, job, Some((check_source, compatible)))
+}
+
+fn rename_impl(
+    v: &dyn Vfs,
+    folder: &VPath,
+    items: &[(String, String)],
+    job: &JobHandle,
+    review: Option<(SourceCheck<'_>, bool)>,
+) -> Result<RenameManyReport> {
     if items.is_empty() {
         return Err(Error::InvalidInput("Keine Einträge zum Umbenennen"));
     }
@@ -165,16 +192,49 @@ pub fn rename_many(
         ));
     }
 
-    // Missing sources fail alone; the rest runs.
     let mut movers: Vec<Mover> = Vec::new();
+    let mut blocked = HashSet::new();
+    let key = |name: &str| {
+        if review.is_some_and(|(_, compatible)| compatible) {
+            name.to_lowercase()
+        } else {
+            name.to_owned()
+        }
+    };
     for mover in candidates {
         match v.stat(&mover.old) {
-            Ok(_) => movers.push(mover),
+            Ok(entry) if review.is_none_or(|(check, _)| check(&mover.old_name, &entry)) => {
+                movers.push(mover)
+            }
+            result if review.is_some() => {
+                blocked.insert(key(&mover.old_name));
+                let reason = match result {
+                    Ok(_) => "Die Quelle hat sich seit der Prüfung geändert".to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                skip_reviewed(&mut report, job, mover.old, &reason);
+            }
             Err(error) => {
                 job.emit(ProgressEvent::ItemFailed(mover.old.clone()));
                 report.failed.push((mover.old, error));
             }
+            Ok(_) => unreachable!("sources without a review are only checked for existence"),
         }
+    }
+    if review.is_some() {
+        propagate_blocked(&mut blocked, &movers, &key);
+        movers.retain(|mover| {
+            if !blocked.contains(&key(&mover.old_name)) {
+                return true;
+            }
+            skip_reviewed(
+                &mut report,
+                job,
+                mover.old.clone(),
+                "Eine abhängige Quelle hat sich geändert",
+            );
+            false
+        });
     }
 
     // A target must be free or be the old name of an entry that is renamed as well.
@@ -205,7 +265,7 @@ pub fn rename_many(
             job.emit(ProgressEvent::ItemFailed(path.clone()));
         }
         report.failed.extend(plan_errors);
-        report.skipped = unchanged;
+        report.skipped.extend(unchanged);
         report.skipped.extend(
             movers
                 .into_iter()
@@ -214,7 +274,7 @@ pub fn rename_many(
         );
         return Ok(report);
     }
-    report.skipped = unchanged;
+    report.skipped.extend(unchanged);
 
     // Phase 1: everything moves to a unique intermediate name, so no target is occupied by
     // an entry that is about to be renamed.
@@ -223,18 +283,44 @@ pub fn rename_many(
     for mover in pending.by_ref() {
         if job.is_cancelled() {
             report.cancelled = true;
-            report.skipped.push(mover.old);
+            if review.is_none() {
+                report.skipped.push(mover.old);
+            }
             break;
+        }
+        if let Some((check, _)) = review {
+            let source_key = key(&mover.old_name);
+            if blocked.contains(&source_key)
+                || !v
+                    .stat(&mover.old)
+                    .is_ok_and(|entry| check(&mover.old_name, &entry))
+            {
+                blocked.insert(source_key);
+                skip_reviewed(
+                    &mut report,
+                    job,
+                    mover.old,
+                    "Die Quelle hat sich seit der Prüfung geändert",
+                );
+                continue;
+            }
         }
         match stage(v, folder, &mover.old) {
             Ok(temp) => staged.push(Staged { mover, temp }),
             Err(error) => {
+                if review.is_some() {
+                    blocked.insert(key(&mover.old_name));
+                }
                 job.emit(ProgressEvent::ItemFailed(mover.old.clone()));
                 report.failed.push((mover.old, error));
             }
         }
     }
-    report.skipped.extend(pending.map(|m| m.old));
+    if review.is_none() {
+        report.skipped.extend(pending.map(|m| m.old));
+    } else {
+        propagate_blocked(&mut blocked, staged.iter().map(|entry| &entry.mover), &key);
+    }
 
     // Phase 2: intermediate name -> final name. A cancel from here on puts the remaining
     // entries back, so no intermediate names are left behind.
@@ -242,7 +328,27 @@ pub fn rename_many(
         if report.cancelled || job.is_cancelled() {
             report.cancelled = true;
             if restore(v, &entry, &mut report, job) {
-                report.skipped.push(entry.mover.old);
+                if review.is_some() {
+                    skip_reviewed(
+                        &mut report,
+                        job,
+                        entry.mover.old,
+                        "Nach Abbruch zurückgesetzt",
+                    );
+                } else {
+                    report.skipped.push(entry.mover.old);
+                }
+            }
+            continue;
+        }
+        if review.is_some() && blocked.contains(&key(&entry.mover.old_name)) {
+            if restore(v, &entry, &mut report, job) {
+                skip_reviewed(
+                    &mut report,
+                    job,
+                    entry.mover.old,
+                    "Eine abhängige Quelle hat sich geändert",
+                );
             }
             continue;
         }
@@ -265,6 +371,36 @@ pub fn rename_many(
         }
     }
     Ok(report)
+}
+
+fn skip_reviewed(report: &mut RenameManyReport, job: &JobHandle, path: VPath, reason: &str) {
+    job.emit(ProgressEvent::ItemSkipped(path.clone()));
+    report.warnings.push((path.clone(), reason.to_owned()));
+    report.skipped.push(path);
+}
+
+fn propagate_blocked<'a>(
+    blocked: &mut HashSet<String>,
+    movers: impl IntoIterator<Item = &'a Mover>,
+    key: &impl Fn(&str) -> String,
+) {
+    if blocked.is_empty() {
+        return;
+    }
+    let mut by_target = HashMap::new();
+    for mover in movers {
+        if let Some(name) = mover.new.path().file_name().and_then(|name| name.to_str()) {
+            by_target.insert(key(name), key(&mover.old_name));
+        }
+    }
+    let mut queue: Vec<_> = blocked.iter().cloned().collect();
+    while let Some(target) = queue.pop() {
+        if let Some(old) = by_target.remove(&target) {
+            if blocked.insert(old.clone()) {
+                queue.push(old);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

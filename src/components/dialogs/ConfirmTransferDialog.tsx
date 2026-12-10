@@ -4,6 +4,8 @@ import type { OperationPlan } from "../../state/operations";
 import { formatBytes } from "../../i18n";
 import { isArchivePath, parentPath } from "../../state/paths";
 import { withDestination } from "../../state/operations";
+import { useNameCheck } from "../../state/useNameCheck";
+import { nameIssueKey } from "../../state/names";
 import { Modal } from "../Modal";
 
 /** F5/F6: Quelle, Ziel (vorbelegt mit dem anderen Fenster, änderbar), Anzahl und Größe; Standardknopf bestätigt. */
@@ -14,8 +16,9 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
   const [destination, setDestination] = useState(plan.destination);
   const [subfolder, setSubfolder] = useState(plan.archiveName ?? "");
   // Leer lassen: beim Entpacken eines ganzen Archivs gilt der Archivname, sonst direkt in den Zielordner.
-  const folderName = subfolder.trim() || plan.archiveName || "";
-  const folderInvalid = folderName !== "" && (/[\\/]/.test(folderName) || folderName === "." || folderName === "..");
+  const folderName = subfolder === "" ? plan.archiveName ?? "" : subfolder;
+  const { profile, issues, pending } = useNameCheck(destination.trim(), plan.extract && folderName !== "" ? [folderName] : []);
+  const issue = issues?.[0];
   const sourceFolder = parentPath(plan.sources[0] ?? "/");
   const current = withDestination(plan, destination, sourceFolder);
   // Ins Archiv zu schreiben geht nie (der Kern lehnt es ebenfalls ab).
@@ -23,7 +26,7 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
   const copy = plan.kind === "copy";
   // Kopieren in den eigenen Ordner legt eine Kopie mit freiem Namen an (#46); Verschieben dorthin ist sinnlos.
   const duplicates = copy && !plan.extract && current?.sameFolder === true;
-  const blocked = current === null || (current.sameFolder && !duplicates) || intoArchive || folderInvalid;
+  const blocked = current === null || (current.sameFolder && !duplicates) || intoArchive || pending || Boolean(issue);
   const preview = plan.sourceNames.slice(0, 5);
 
   function submit(event: FormEvent): void {
@@ -66,11 +69,14 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
           <input data-autofocus onFocus={event => event.currentTarget.select()} value={destination} onChange={(event) => setDestination(event.target.value)} spellCheck={false} />
         </label>
         {plan.extract ? (
-          <label className="fld">
-            <span>{tr("dialog.extract.subfolder")}</span>
-            <input placeholder={plan.archiveName} value={subfolder} onChange={(event) => setSubfolder(event.target.value)} spellCheck={false} aria-describedby="extract-subfolder-hint" />
-            {folderInvalid ? <small className="field-error" role="alert">{tr("dialog.extract.subfolderInvalid")}</small> : <small id="extract-subfolder-hint" className="muted">{tr("dialog.extract.subfolderHint")}</small>}
-          </label>
+          <>
+            <label className="fld">
+              <span>{tr("dialog.extract.subfolder")}</span>
+              <input placeholder={plan.archiveName} value={subfolder} onChange={(event) => setSubfolder(event.target.value)} spellCheck={false} aria-invalid={Boolean(issue)} aria-describedby={issue ? "extract-subfolder-error" : "extract-subfolder-hint"} />
+            </label>
+            {issue ? <p id="extract-subfolder-error" className="field-error" role="alert">{tr(nameIssueKey(issue))}</p> :
+              <p id="extract-subfolder-hint" className="muted">{tr(profile === "compatible" && !pending ? "dialog.name.compatible" : "dialog.extract.subfolderHint")}</p>}
+          </>
         ) : null}
         {intoArchive ? (
           <p className="field-error" role="alert">

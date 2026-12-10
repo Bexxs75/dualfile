@@ -30,6 +30,17 @@ export function UndoHistory() {
             </div>
             {result ? <div role="status">
               {tr("undo.summary", { done: result.done, total: result.done + result.remaining, remaining: result.remaining })}
+              {(["restored", "skipped"] as const).map(status => {
+                const items = result.items.filter(item => item.status === status);
+                return items.length > 0 ? <div key={status}>
+                  <strong>{tr(`undo.items.${status}`)}</strong>
+                  <ul>{items.map((item, index) => <li key={index}>
+                    {item.name}{item.reason ? <> ({tr(`undoError.${item.reason}`)})</> : null}
+                  </li>)}</ul>
+                </div> : null;
+              })}
+              {result.more > 0 ? <p>{tr("dialog.delete.more", { count: result.more })}</p> : null}
+              {result.removedDirs > 0 ? <p>{tr("undo.removedDirs", { count: result.removedDirs })}</p> : null}
               {result.cancelled ? <p>{tr("undo.cancelled")}</p> : null}
               {[...new Set(result.errors)].map((error) => <p key={error}>{tr(`undoError.${error}`)}</p>)}
             </div> : null}

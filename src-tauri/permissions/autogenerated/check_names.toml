@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-names"
+description = "Enables the check_names command without any pre-configured scope."
+commands.allow = ["check_names"]
+
+[[permission]]
+identifier = "deny-check-names"
+description = "Denies the check_names command without any pre-configured scope."
+commands.deny = ["check_names"]

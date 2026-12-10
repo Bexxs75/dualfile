@@ -3,9 +3,9 @@ import type { Settings, SettingsBase, SettingsTab } from "../ipc/types";
 import type { TranslationKey } from "../i18n";
 import type { IconName } from "../components/Icon";
 
-export const sections = ["allgemein", "darstellung", "dateiliste", "seitenleiste", "terminal", "kopieren", "tastatur", "info"] as const;
+export const sections = ["allgemein", "darstellung", "dateiliste", "seitenleiste", "terminal", "kopieren", "ausschluss", "tastatur", "info"] as const;
 export type Section = typeof sections[number];
-export const sectionIcons: Record<Section, IconName> = { allgemein: "settings", darstellung: "preview", dateiliste: "list", seitenleiste: "sidebar", terminal: "terminal", kopieren: "copy", tastatur: "tools", info: "text" };
+export const sectionIcons: Record<Section, IconName> = { allgemein: "settings", darstellung: "preview", dateiliste: "list", seitenleiste: "sidebar", terminal: "terminal", kopieren: "copy", ausschluss: "list", tastatur: "tools", info: "text" };
 export function resolveSection(tab?: SettingsTab | string | null): Section {
   const aliases: Record<string, Section> = { appearance: "darstellung", system: "allgemein", keyboard: "tastatur" };
   return sections.includes(tab as Section) ? tab as Section : aliases[tab ?? ""] ?? "darstellung";

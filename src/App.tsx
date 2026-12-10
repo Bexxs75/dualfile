@@ -1,3 +1,4 @@
+import { SortDialog } from "./components/dialogs/SortDialog";
 import { Confirmation } from "./components/dialogs/SpaceDialogs";
 import { PlaceConfirmDialog, PlacePropertiesDialog } from "./components/dialogs/PlaceDialogs";
 import { SidebarLayout } from "./components/Sidebar";
@@ -61,10 +62,11 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "placeProperties" ? <PlacePropertiesDialog placeKey={dialog.key} /> : null}
       {dialog?.kind === "transfer" ? <ConfirmTransferDialog plan={dialog.plan} /> : null}
       {dialog?.kind === "delete" ? <DeleteDialog model={dialog.model} reason={dialog.reason} /> : null}
-      {dialog?.kind === "rename" ? <RenameDialog name={dialog.name} existing={dialog.existing} /> : null}
+      {dialog?.kind === "rename" ? <RenameDialog parent={dialog.dir} name={dialog.name} existing={dialog.existing} /> : null}
+      {dialog?.kind === "sort" ? <SortDialog dialog={dialog} /> : null}
       {dialog?.kind === "multiRename" ? <MultiRenameDialog dialog={dialog} /> : null}
-      {dialog?.kind === "makeDir" ? <MakeDirDialog existing={dialog.existing} /> : null}
-      {dialog?.kind === "makeFile" ? <MakeFileDialog existing={dialog.existing} /> : null}
+      {dialog?.kind === "makeDir" ? <MakeDirDialog parent={dialog.parent} existing={dialog.existing} /> : null}
+      {dialog?.kind === "makeFile" ? <MakeFileDialog parent={dialog.parent} existing={dialog.existing} /> : null}
       {dialog?.kind === "pack" ? (
         <PackDialog sourceNames={dialog.sourceNames} destination={dialog.destination} existing={dialog.existing} suggestion={dialog.suggestion} />
       ) : null}
@@ -74,7 +76,6 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "history" ? <UndoHistory /> : null}
       {dialog?.kind === "connections" ? <ConnectionsDialog entry={dialog.entry} api={api} onClose={() => controller.closeDialog()} /> : null}
       {dialog?.kind === "whatsNew" ? <WhatsNewDialog versions={dialog.versions} /> : null}
-      {dialog?.kind === "settings" ? <SettingsDialog /> : null}
       {dialog?.kind === "log" ? <LogDialog /> : null}
       {dialog?.kind === "search" ? <SearchDialog w={dialog.w} /> : null}
       {dialog?.kind === "bookmark" ? <BookmarkDialog path={dialog.path} /> : null}
@@ -82,8 +83,9 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {compare ? <CompareDialog session={compare} /> : null}
       {compare?.sync ? <SyncDialog session={compare} sync={compare.sync} /> : null}
       {diff ? <DiffDialog session={diff} /> : null}
+      {dialog?.kind === "settings" ? <SettingsDialog /> : null}
       <JobDialogs />
-      {conflict ? <ConflictDialog key={`${conflict.jobId}:${conflict.destinationPath}`} conflict={conflict} /> : null}
+      {conflict ? <ConflictDialog key={`${conflict.jobId}:${conflict.destinationPath}`} conflict={conflict} fixedTarget={compare?.sync?.jobId === conflict.jobId || controller.jobKindOf(conflict.jobId) === "sync"} /> : null}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { localExclusionCases, makeExclusionFixture } from "./exclusionFixture.test-utils";
 import { expect, test } from "vitest";
 import { createMockApi } from "./mock";
 import { ManualScheduler, HOME } from "../test-utils";
@@ -117,4 +118,11 @@ test("suggestions do not remove files; changed thumbnails and trash candidates f
     path: e.path,
     reason: "changed"
   }]);
+});
+
+test.each(localExclusionCases)("shared fixture counts for similar images: $pattern, $path", async c => {
+  const { api, root, scheduler, counters } = await makeExclusionFixture(c);
+  const id = await api.similarStart([root], options);
+  await scheduler.runAll();
+  expect((await api.similarPage(id, 0, 50)).exclusions).toMatchObject(counters);
 });

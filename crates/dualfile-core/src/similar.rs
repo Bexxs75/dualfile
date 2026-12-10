@@ -3,6 +3,7 @@
 //! Mirroring is not normalized. Animated formats use the decoder's first image.
 use crate::{
     error::{Error, Result},
+    exclude::{ExclusionSet, ExclusionTally, LocalWalk},
     ops::JobHandle,
     scan_fs::{self, Meta},
     usage::{issue, ScanIssue},
@@ -26,6 +27,10 @@ pub const MAX_BUCKET_ENTRIES: usize = 5_000;
 pub const MAX_PAIR_CHECKS: u64 = 20_000_000;
 #[derive(Clone, Debug)]
 pub struct SimilarOptions {
+    /// User-entered paths corresponding to resolved job roots.
+    pub logical_roots: Vec<PathBuf>,
+    pub exclusions: Option<std::sync::Arc<ExclusionSet>>,
+    pub include_projects: Vec<PathBuf>,
     pub min_size: u64,
     pub max_file_bytes: u64,
     pub max_entries: usize,
@@ -35,6 +40,9 @@ pub struct SimilarOptions {
 impl Default for SimilarOptions {
     fn default() -> Self {
         Self {
+            logical_roots: Vec::new(),
+            exclusions: None,
+            include_projects: Vec::new(),
             min_size: 1024,
             max_file_bytes: 64 << 20,
             max_entries: 100_000,
@@ -64,6 +72,7 @@ pub struct SimilarGroup {
 }
 #[derive(Clone, Debug, Default)]
 pub struct SimilarResult {
+    pub exclusions: ExclusionTally,
     pub groups: Vec<SimilarGroup>,
     pub skipped: Vec<(String, ScanIssue)>,
     pub skipped_count: u64,
@@ -114,6 +123,7 @@ struct Candidate {
     meta: Meta,
 }
 struct Scan<'a> {
+    exclusions: LocalWalk<'a>,
     options: &'a SimilarOptions,
     job: &'a JobHandle,
     progress: Reporter<'a>,
@@ -142,28 +152,46 @@ impl Scan<'_> {
         self.stopped
     }
     fn walk(&mut self, path: PathBuf, depth: usize) {
-        if self.cancelled() || self.paths.contains(&path) {
-            return;
-        }
-        if self.paths.len() >= self.options.max_entries {
-            self.note(&path, ScanIssue::EntryLimit);
-            self.stopped = true;
-            return;
-        }
-        self.paths.insert(path.clone());
-        self.progress.emit(SimilarProgress {
-            stage: SimilarStage::Scan,
-            done: self.paths.len() as u64,
-            total: None,
-            bytes_read: 0,
-        });
         if self.cancelled() {
             return;
         }
-        let meta = match scan_fs::metadata(&path) {
-            Ok(m) => m,
-            Err(e) => {
-                self.note(&path, ScanIssue::Io(e.kind()));
+        let visited = self.paths.contains(&path);
+        if visited && self.exclusions.set.is_none() {
+            return;
+        }
+        let meta = scan_fs::metadata(&path);
+        // Revisit directories shared by multiple roots so each root has its own relative paths
+        // and ignore files. The same file path is still counted and hashed only once.
+        if visited && !meta.as_ref().is_ok_and(|m| m.dir) {
+            return;
+        }
+        if meta.as_ref().is_ok_and(|m| {
+            self.exclusions
+                .skip(&path, m.dir, || self.job.is_cancelled())
+        }) {
+            return;
+        }
+        if !visited {
+            if self.paths.len() >= self.options.max_entries {
+                self.note(&path, ScanIssue::EntryLimit);
+                self.stopped = true;
+                return;
+            }
+            self.paths.insert(path.clone());
+            self.progress.emit(SimilarProgress {
+                stage: SimilarStage::Scan,
+                done: self.paths.len() as u64,
+                total: None,
+                bytes_read: 0,
+            });
+        }
+        if self.cancelled() {
+            return;
+        }
+        let meta = match meta {
+            Ok(meta) => meta,
+            Err(error) => {
+                self.note(&path, ScanIssue::Io(error.kind()));
                 return;
             }
         };
@@ -172,6 +200,7 @@ impl Scan<'_> {
                 self.note(&path, ScanIssue::DepthLimit);
                 return;
             }
+            let ignore_depth = self.exclusions.enter(&path);
             match scan_fs::children(&path) {
                 Err(e) => self.note(&path, ScanIssue::Io(e.kind())),
                 Ok(children) => {
@@ -186,6 +215,7 @@ impl Scan<'_> {
                     }
                 }
             }
+            self.exclusions.leave(ignore_depth);
         } else if meta.file && format(&path).is_some() && meta.len >= self.options.min_size {
             if meta.len > self.options.max_file_bytes {
                 self.note(&path, ScanIssue::Io(std::io::ErrorKind::FileTooLarge));
@@ -437,6 +467,7 @@ pub fn find_similar_images(
         ));
     }
     let mut s = Scan {
+        exclusions: LocalWalk::new(options.exclusions.as_deref(), &options.include_projects),
         options,
         job,
         progress: Reporter {
@@ -455,15 +486,20 @@ pub fn find_similar_images(
         total: None,
         bytes_read: 0,
     });
-    for root in roots {
+    for (index, root) in roots.iter().enumerate() {
         if s.cancelled() {
             break;
         }
         match scan_fs::root(root) {
-            Ok(path) => s.walk(path, 0),
+            Ok(path) => {
+                s.exclusions
+                    .root(options.logical_roots.get(index).unwrap_or(root), &path);
+                s.walk(path, 0);
+            }
             Err(e) => s.note(root, ScanIssue::Io(e.kind())),
         }
     }
+    s.result.exclusions = std::mem::take(&mut s.exclusions.tally).finish();
     for c in &mut s.candidates {
         c.entry.linked_paths.push(c.entry.path.clone());
         c.entry.linked_paths.sort();

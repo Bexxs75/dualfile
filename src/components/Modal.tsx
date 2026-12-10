@@ -2,12 +2,13 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "re
 import { useT } from "../app/context";
 
 const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  ':is(button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]):not([tabindex="-1"])';
 
 interface ModalProps {
   title: string;
   onClose: () => void;
   closeDisabled?: boolean;
+  closeTabIndex?: number;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -32,7 +33,7 @@ export function isModalOpen(): boolean {
  * Dialog mit Fokusfalle: Tab und Umschalt+Tab bleiben im Dialog, Esc schließt, der Fokus startet auf
  * dem Element mit `data-autofocus` (sonst dem ersten) und geht beim Schließen zurück.
  */
-export function Modal({ title, onClose, closeDisabled = false, onKeyDown: onDialogKeyDown, children, footer, role = "dialog", wide = false, full = false, className }: ModalProps) {
+export function Modal({ title, onClose, closeDisabled = false, closeTabIndex, onKeyDown: onDialogKeyDown, children, footer, role = "dialog", wide = false, full = false, className }: ModalProps) {
   const tr = useT();
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -110,7 +111,7 @@ export function Modal({ title, onClose, closeDisabled = false, onKeyDown: onDial
       >
         <header>
           <span id={titleId}>{title}</span>
-          <button type="button" className="x" aria-label={tr("action.close")} disabled={closeDisabled} onClick={onClose}>
+          <button type="button" className="x" aria-label={tr("action.close")} tabIndex={closeTabIndex} disabled={closeDisabled} onClick={onClose}>
             ×
           </button>
         </header>

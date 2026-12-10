@@ -62,6 +62,9 @@ export function ContextMenu() {
   const destinationReason: TranslationKey | undefined = !packable ? "menu.reason.destination" : undefined;
   type Item = { text: TranslationKey; action: () => void; reason?: TranslationKey; command?: Command | "pin"; shortcut?: string; danger?: boolean; checked?: boolean; radio?: boolean };
   const cmd = (text: TranslationKey, command: Command, reason?: TranslationKey): Item => ({ text, command, reason, action: () => controller.command(command) });
+  const sortItem: Item[] = controller.canSort(menu.w)
+    ? [{ text: "action.sortRules", command: "sortRules", action: () => controller.openSort(menu.w) }]
+    : [];
   const groups: Item[][] = menu.tab !== undefined ? [[
     { text: tabLocked ? "action.unlockTab" : "action.lockTab", action: () => controller.toggleTabLock(menu.w, menu.tab!) },
     { text: "action.newTab", command: "newTab", action: () => controller.newTab(menu.w) },
@@ -72,7 +75,7 @@ export function ContextMenu() {
       { text: "view.showThumbs", radio: true, checked: state.view[menu.w].mode === "thumbs", shortcut: viewShortcut("thumbs", state.settings.language), action: () => controller.setViewMode(menu.w, "thumbs") }],
     [cmd("action.newFolder", "makeDir", archiveReason), cmd("action.newFile", "makeFile", archiveReason)],
     [cmd("action.refresh", "refresh"), { ...cmd("menu.view.hidden", "toggleHidden"), checked: state.showHidden }],
-    [cmd("keys.cmd.selectAll", "selectAll"), cmd("action.compareDirs", "compareDirs")],
+    [cmd("keys.cmd.selectAll", "selectAll"), ...sortItem, cmd("action.compareDirs", "compareDirs")],
     [{ text: "space.button", action: () => controller.openTool("usage", path) }, { text: "dupes.title", action: () => controller.openTool("dupes", path) }],
   ] : parent ? [[cmd("context.open", "open")]] : [
     [cmd("context.open", "open", singleReason)],
@@ -84,6 +87,7 @@ export function ContextMenu() {
       ...(!readOnly && !multiple && entry?.kind === "file" && isArchiveName(entry.name) ? [{ text: "context.extract" as const, action: () => void controller.extractArchiveFile(menu.w), reason: destinationReason },
         { text: "context.extractHere" as const, action: () => void controller.extractArchiveFile(menu.w, true) }] : [])],
     [cmd("action.rename", "rename", archiveReason ?? (multiple ? "menu.reason.multiRename" : undefined)),
+      ...sortItem,
       ...(controller.canMultiRename(menu.w) ? [cmd("action.multiRename", "multiRename")] : []),
       ...(controller.diffTargets() ? [cmd("context.compareFiles", "compareFiles")] : [])],
     [{ text: "context.copyPath", action: () => void controller.copyPath(menu.w) },

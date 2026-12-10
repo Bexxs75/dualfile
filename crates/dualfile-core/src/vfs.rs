@@ -493,12 +493,72 @@ pub struct SpaceFree {
     pub total: u64,
 }
 
+/// Identity observed immediately after creating a directory.
+#[derive(Clone, Debug)]
+pub struct CreatedDir {
+    pub path: VPath,
+    #[cfg(unix)]
+    pub identity: Option<(u64, u64, Option<SystemTime>)>,
+}
+
+impl CreatedDir {
+    pub fn capture(path: VPath) -> Self {
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(path.path())
+                .ok()
+                .filter(|meta| meta.is_dir())
+                .map(|meta| (meta.dev(), meta.ino(), meta.created().ok()))
+        };
+        Self {
+            path,
+            #[cfg(unix)]
+            identity,
+        }
+    }
+
+    pub(crate) fn matches_current(&self) -> bool {
+        #[cfg(unix)]
+        {
+            match (self.identity, Self::capture(self.path.clone()).identity) {
+                (Some((dev, ino, birth)), Some((current_dev, current_ino, current_birth))) => {
+                    dev == current_dev
+                        && ino == current_ino
+                        && birth.is_none_or(|birth| Some(birth) == current_birth)
+                }
+                _ => false,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
 pub trait Vfs: Send + Sync {
     fn space_free(&self, _path: &VPath) -> Option<SpaceFree> {
         None
     }
 
     fn list(&self, p: &VPath) -> Result<Vec<Entry>>;
+    /// Lists at most `limit` entries for name preflight, or fails closed.
+    fn list_for_name_check(
+        &self,
+        p: &VPath,
+        limit: usize,
+        job: &crate::ops::JobHandle,
+    ) -> Result<Vec<Entry>> {
+        if job.checkpoint() {
+            return Err(Error::Cancelled);
+        }
+        let entries = self.list(p)?;
+        if entries.len() > limit || job.checkpoint() {
+            return Err(Error::NameScanIncomplete);
+        }
+        Ok(entries)
+    }
     fn stat(&self, p: &VPath) -> Result<Entry>;
     fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>>;
 
@@ -522,6 +582,11 @@ pub trait Vfs: Send + Sync {
     fn read_link(&self, p: &VPath) -> Result<String>;
     fn create_symlink(&self, target: &str, at: &VPath) -> Result<()>;
     fn trash(&self, p: &VPath) -> Result<()>;
+    /// Remove an owned empty directory if the backend can check its identity
+    /// and enforce emptiness at removal. Never remove directory contents.
+    fn trash_empty_created_dir(&self, _dir: &CreatedDir) -> Result<()> {
+        Err(Error::Unsupported("Bedingter Papierkorb für Ordner"))
+    }
     fn remove_permanent(&self, p: &VPath) -> Result<()>;
     fn capabilities(&self) -> Caps;
     /// Sets permission bits and/or modification time of an existing file or directory.
@@ -1050,6 +1115,45 @@ impl Vfs for LocalVfs {
         Ok(entries)
     }
 
+    fn list_for_name_check(
+        &self,
+        p: &VPath,
+        limit: usize,
+        job: &crate::ops::JobHandle,
+    ) -> Result<Vec<Entry>> {
+        #[cfg(target_os = "linux")]
+        let (directory, _handle) = {
+            use rustix::fs::{open, Mode, OFlags};
+            use std::os::fd::AsRawFd;
+            let handle = open(
+                p.path(),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| Error::NameScanIncomplete)?;
+            (
+                PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())),
+                handle,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let directory = p.path();
+        let mut entries = Vec::new();
+        for item in fs::read_dir(directory).map_err(|_| Error::NameScanIncomplete)? {
+            if entries.len() == limit || job.checkpoint() {
+                return Err(Error::NameScanIncomplete);
+            }
+            let item = item.map_err(|_| Error::NameScanIncomplete)?;
+            if item.file_name().to_str().is_none() {
+                return Err(Error::NameScanIncomplete);
+            }
+            let path = item.path();
+            let meta = fs::symlink_metadata(&path).map_err(|_| Error::NameScanIncomplete)?;
+            entries.push(Self::entry(&path, meta)?);
+        }
+        Ok(entries)
+    }
+
     fn stat(&self, p: &VPath) -> Result<Entry> {
         let metadata = fs::symlink_metadata(p.path())
             .map_err(|e| from_io("Datei-Information lesen", p.path(), e))?;
@@ -1173,6 +1277,15 @@ impl Vfs for LocalVfs {
             },
         })
     }
+    fn trash_empty_created_dir(&self, dir: &CreatedDir) -> Result<()> {
+        if dir.path.scheme() != Scheme::Local || !dir.matches_current() {
+            return Err(Error::ChangedSincePlan(dir.path.path().to_path_buf()));
+        }
+        // rmdir enforces emptiness at removal, even if an entry arrives after the check.
+        fs::remove_dir(dir.path.path())
+            .map_err(|error| from_io("Leeren Ordner entfernen", dir.path.path(), error))
+    }
+
     fn remove_permanent(&self, p: &VPath) -> Result<()> {
         let meta =
             fs::symlink_metadata(p.path()).map_err(|e| from_io("Datei löschen", p.path(), e))?;

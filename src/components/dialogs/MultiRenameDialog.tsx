@@ -1,3 +1,8 @@
+import { PlanReviewDialog } from "../plan/PlanReviewDialog";
+import { jobResults, type RowResult } from "../plan/PlanReport";
+import { executableRows, PLAN_ROW_LIMIT, type PlanConflict, type PlanRow } from "../../state/planReview";
+import { useNameCheck } from "../../state/useNameCheck";
+import type { NameIssue } from "../../ipc/types";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useAppState, useController, useT } from "../../app/context";
 import type { Dialog } from "../../app/state";
@@ -48,8 +53,9 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
   const [ignoreCase, setIgnoreCase] = useState(false);
   const [all, setAll] = useState(true);
   const [caseMode, setCaseMode] = useState<CaseMode>("keep");
-  const [busy, setBusy] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [review, setReview] = useState(false);
+  const [deselected, setDeselected] = useState(new Set<string>());
+  const [overrides, setOverrides] = useState(new Map<string, string>());
 
   const [menuOpen, setMenuOpen] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -136,8 +142,17 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
   const outcome = regexKey !== null && answer?.key === regexKey ? answer.outcome : undefined;
   const pending = regexKey !== null && outcome === undefined;
 
-  const plan = useMemo(() => planRename(input, outcome), [input, outcome]);
-  const canRename = plan.canApply && !pending && !busy;
+  const preview = useMemo(() => planRename(input, outcome), [input, outcome]);
+  const names = pending ? [] : preview.rows.filter(row => row.status !== "unchanged" &&
+    (row.status !== "error" || row.errorKey === "error.name.exists")).map(row => row.newName);
+  const check = useNameCheck(dialog.dir, names);
+  const issues = new Map<string, NameIssue>();
+  check.issues?.forEach((issue, index) => {
+    const name = names[index];
+    if (issue && name !== undefined) issues.set(name, issue);
+  });
+  const plan = planRename(input, outcome, { issues, ...(check.profile ? { profile: check.profile } : {}), pending: check.pending });
+  const canReview = !pending && !check.pending && !plan.rulesError && preview.rows.some(row => row.newName !== "" && row.newName !== row.oldName);
 
   function insertPlaceholder(text: string): void {
     const field = lastMask.current === "ext" ? extRef.current : nameRef.current;
@@ -188,15 +203,6 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
     setCaseMode(r.caseMode);
   }
 
-  async function submit(): Promise<void> {
-    if (!canRename) return;
-    setBusy(true);
-    setSubmitError(null);
-    const error = await controller.submitMultiRename(plan.items);
-    setBusy(false);
-    if (error) setSubmitError(error);
-  }
-
   const chosen = presets.find((preset) => preset.name === presetChoice);
   const noEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
     // Enter in einem Feld bestätigt nie die Umbenennung.
@@ -212,7 +218,7 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
   });
 
   return (
-    <Modal
+    <><Modal
       title={`${tr("multirename.title")} – ${tr("multirename.targets", { count: dialog.sources.length, folder: baseName(dialog.dir) })}`}
       className="mr"
       onClose={() => controller.closeDialog()}
@@ -221,8 +227,8 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
           <button type="button" className="tb primary" onClick={() => controller.closeDialog()}>
             {tr("action.cancel")}
           </button>
-          <button type="button" className="tb" disabled={!canRename} onClick={() => void submit()}>
-            {tr("multirename.rename")}
+          <button type="button" className="tb" disabled={!canReview} onClick={() => setReview(true)}>
+            {tr("plan.open")}
           </button>
         </>
       }
@@ -400,13 +406,105 @@ export function MultiRenameDialog({ dialog }: { dialog: MultiRenameState }) {
           </table>
         </div>
       </div>
-      {submitError ? (
-        <p className="field-error" role="alert">
-          {submitError}
-        </p>
-      ) : null}
     </Modal>
+    {review ? <RenameReview dialog={dialog} input={input} outcome={outcome} overrides={overrides}
+      setOverrides={setOverrides} deselected={deselected} setDeselected={setDeselected} initialCheck={{ profile: check.profile, issues, ready: !!check.issues }} onClose={completed => { setReview(false); if (completed) controller.closeDialog(); }} /> : null}
+    </>
   );
 }
 
 const rulesInvalid = (plan: ReturnType<typeof planRename>): boolean => plan.rulesError !== null && plan.rulesError.key === "multirename.error.counterInvalid";
+
+
+function RenameReview({ dialog, input, outcome, overrides, setOverrides, deselected, setDeselected, initialCheck, onClose }: {
+  dialog: MultiRenameState;
+  input: MultiRenameInput;
+  outcome: Parameters<typeof planRename>[1];
+  overrides: Map<string, string>;
+  setOverrides: (value: Map<string, string>) => void;
+  deselected: ReadonlySet<string>;
+  setDeselected: React.Dispatch<React.SetStateAction<Set<string>>>;
+  initialCheck: { profile?: ReturnType<typeof useNameCheck>["profile"]; issues: ReadonlyMap<string, NameIssue>; ready: boolean };
+  onClose: (completed: boolean) => void;
+}) {
+  const controller = useController();
+  const tr = useT();
+  const [fresh, setFresh] = useState<{ existingNames: string[]; conflicts: Map<string, PlanConflict> }>();
+  const shown = useMemo(() => ({ ...input, sources: input.sources.slice(0, PLAN_ROW_LIMIT) }), [input]);
+  const raw = useMemo(() => planRename(shown, outcome, undefined, overrides, deselected), [shown, outcome, overrides, deselected]);
+  const names = useMemo(() => [...new Set(raw.rows.filter(row => row.newName !== row.oldName).map(row => row.newName))], [raw]);
+  const reuseInitial = overrides.size === 0 && initialCheck.ready;
+  const reviewCheck = useNameCheck(dialog.dir, reuseInitial ? [] : names);
+  const check = reuseInitial ? {
+    profile: initialCheck.profile, issues: names.map(name => initialCheck.issues.get(name) ?? null), pending: false,
+  } : reviewCheck;
+  const sources = useMemo(() => new Map(shown.sources.map(source => [source.name, source])), [shown.sources]);
+  const makeRows = (
+    existingNames: readonly string[], profile: typeof check.profile, issues: readonly (NameIssue | null)[] | undefined,
+    pending: boolean, sourceConflicts?: ReadonlyMap<string, PlanConflict>,
+  ): PlanRow[] => {
+    const byName = new Map<string, NameIssue>();
+    issues?.forEach((issue, index) => {
+      if (issue && issue !== "duplicate") byName.set(names[index]!, issue);
+    });
+    const checked = planRename({ ...shown, existingNames }, outcome, { profile, issues: byName, pending, sourceConflicts }, overrides, deselected);
+    return checked.rows.map(row => {
+      const source = sources.get(row.oldName)!;
+      const blocked: PlanConflict | null = pending ? { code: "pending" } : row.status === "error" ? {
+        code: row.conflict ?? "nameInvalid",
+        detail: row.errorKey && row.conflict !== "dependsOnBlocked" ? tr(row.errorKey, row.errorParams) : undefined,
+      } : null;
+      return {
+        id: row.oldName, label: row.oldName, action: "rename", source: row.oldName, target: row.newName,
+        sourcePath: joinPath(dialog.dir, row.oldName), targetPath: joinPath(dialog.dir, row.newName),
+        size: source.size, modified: source.modified, kind: source.kind, danger: false, required: false,
+        editable: true, blocked, informational: row.status === "unchanged", changed: overrides.has(row.oldName),
+      };
+    });
+  };
+  const rows = makeRows(fresh?.existingNames ?? shown.existingNames, check.profile, check.issues, check.pending, fresh?.conflicts);
+
+  async function run(confirmed: readonly PlanRow[], { signal, beginJob, started }: { signal: AbortSignal; beginJob: () => boolean; started: (id: number) => void }): Promise<RowResult[] | null> {
+    if (!controller.confirmMultiRenameTargets(dialog)) return null;
+    const listed = await controller.api.list(dialog.dir);
+    if (signal.aborted) return null;
+    const entries = new Map(listed.entries.map(entry => [entry.name, entry]));
+    const conflicts = new Map<string, PlanConflict>();
+    for (const [name, source] of sources) {
+      const current = entries.get(name);
+      if (!current) conflicts.set(name, { code: "sourceGone" });
+      else if (current.kind !== source.kind || current.size !== source.size || current.modified !== source.modified) {
+        conflicts.set(name, { code: "sourceChanged" });
+      }
+    }
+    const refreshed = await controller.api.checkNames(dialog.dir, names);
+    if (signal.aborted || !controller.confirmMultiRenameTargets(dialog)) return null;
+    const existingNames = [...entries.keys()];
+    const currentRows = executableRows(makeRows(existingNames, refreshed.profile, refreshed.issues, false, conflicts), deselected);
+    if (currentRows.length !== confirmed.length || confirmed.some((row, index) => row.id !== currentRows[index]?.id || row.target !== currentRows[index]?.target)) {
+      setFresh({ existingNames, conflicts });
+      return null;
+    }
+    const items = confirmed.map(row => ({
+      oldName: row.id, newName: row.target!,
+      expected: { kind: row.kind, size: row.size!, modified: row.modified ?? null },
+    }));
+    if (!beginJob()) return null;
+    try {
+      const id = await controller.submitMultiRename(items, dialog);
+      if (id === null) return null;
+      started(id);
+      const status = await controller.finishMultiRename(dialog.dir, items, id);
+      return status ? jobResults(confirmed, status, tr) : null;
+    } catch (error) {
+      return confirmed.map(row => ({ id: row.id, label: row.label, outcome: "failed", reason: controller.describeError(error) }));
+    }
+  }
+
+  return <PlanReviewDialog kind="rename" rows={rows} deselected={deselected} onSelection={setDeselected}
+    onExclude={id => setDeselected(previous => new Set([...previous, id]))}
+    onEdit={(id, value) => setOverrides(new Map(overrides).set(id, value))}
+    onReset={id => { const next = new Map(overrides); next.delete(id); setOverrides(next); }}
+    onClose={onClose} onRun={run} limit={input.sources.length > PLAN_ROW_LIMIT}
+    error={!check.pending && names.length > 0 && !check.issues ? tr("plan.conflict.pending") : undefined} />;
+}

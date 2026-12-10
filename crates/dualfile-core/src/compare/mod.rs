@@ -16,6 +16,6 @@ pub use dirs::{
     TIME_TOLERANCE,
 };
 pub use sync::{
-    plan_sync, plan_sync_with_job, run_sync, PlanNote, SyncAction, SyncMode, SyncOptions, SyncPlan,
-    TargetVersion, MSG_REMOTE_TARGET,
+    plan_sync, plan_sync_with_job, run_sync, PlanNote, PlanNoteCode, SyncAction, SyncMode,
+    SyncOptions, SyncPlan, TargetVersion, MSG_REMOTE_TARGET,
 };

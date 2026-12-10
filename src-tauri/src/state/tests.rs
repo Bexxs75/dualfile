@@ -1273,7 +1273,7 @@ fn pack_archive_roundtrip_then_list_view_and_extract_through_archive_paths() {
     assert_eq!(status.state, JobState::Done, "{:?}", failures(&status));
     assert_eq!(f.read("out/sub/b.txt"), "beta");
     assert_eq!(f.read("out/a.txt"), "alpha");
-    assert!(f.state.undo_list().is_empty());
+    assert_eq!(f.state.undo_list()[0].kind, "copy");
     assert!(f
         .state
         .jobs()
@@ -1582,6 +1582,38 @@ mod thumbnail_commands {
     }
 
     #[test]
+    fn thumbnail_mount_override_controls_access_before_loading() {
+        let mut f = fixture();
+        let picture = f.root.path().join("a.png");
+        crate::thumbnails::tests::image_bytes(&picture);
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        fs::File::open(&picture)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(old))
+            .unwrap();
+
+        const LOCAL_ROOT: &str = "1 0 0:1 / / rw - ext4 fake rw\n";
+        for (index, table) in ["", LOCAL_ROOT.trim_end()].into_iter().enumerate() {
+            f.state.mount_override = Some(Arc::from(table));
+            assert_eq!(
+                status(&f, index as u64, &f.p("a.png"), false),
+                ThumbStatus::Unavailable
+            );
+        }
+        let network = format!(
+            "{LOCAL_ROOT}2 1 0:2 / {} rw - nfs fake rw\n",
+            f.root.path().display()
+        );
+        f.state.mount_override = Some(Arc::from(network));
+        assert_eq!(status(&f, 3, &f.p("a.png"), false), ThumbStatus::RemoteOff);
+        assert_eq!(fs::metadata(&picture).unwrap().accessed().unwrap(), old);
+        assert_eq!(f.state.thumbnail_cache_info().files, 0);
+
+        f.state.mount_override = Some(Arc::from(LOCAL_ROOT));
+        assert_eq!(status(&f, 4, &f.p("a.png"), false), ThumbStatus::Ok);
+    }
+
+    #[test]
     fn cancelling_a_batch_stops_its_files() {
         let f = fixture();
         crate::thumbnails::tests::image_bytes(&f.root.path().join("a.png"));
@@ -1589,4 +1621,674 @@ mod thumbnail_commands {
         assert_eq!(status(&f, 9, &f.p("a.png"), false), ThumbStatus::Cancelled);
         assert_eq!(status(&f, 10, &f.p("a.png"), false), ThumbStatus::Ok);
     }
+}
+
+fn mount_for(f: &mut Fixture, path: &str, fs: &str) {
+    f.state.mount_override = Some(Arc::from(format!("1 0 0:1 / {path} rw - {fs} fake rw")));
+}
+
+#[test]
+fn check_names_profiles_order_and_input_bounds() {
+    let mut f = fixture();
+    let dest = f.dir("fat");
+    mount_for(&mut f, &dest, "vfat");
+    let names = ["ok", "a:b", "A", "a", "a\\b"].map(str::to_owned);
+    let result = f.state.check_names(&dest, &names).unwrap();
+    assert_eq!(result.profile, "compatible");
+    assert_eq!(
+        result.issues,
+        [
+            None,
+            Some("forbiddenChar"),
+            Some("duplicate"),
+            Some("duplicate"),
+            Some("backslash")
+        ]
+    );
+    let result = f.state.check_names(&f.p("ext"), &names).unwrap();
+    assert_eq!(result.profile, "standard");
+    assert_eq!(result.issues, [None, None, None, None, Some("backslash")]);
+    assert_eq!(
+        f.state.check_names("relative", &names).unwrap_err().kind,
+        "invalidPath"
+    );
+    assert_eq!(
+        f.state
+            .check_names(&dest, &vec![String::new(); MAX_ITEMS + 1])
+            .unwrap_err()
+            .kind,
+        "invalidInput"
+    );
+}
+
+#[test]
+fn writes_and_pack_validate_the_destination_profile() {
+    let mut f = fixture();
+    let fat = f.dir("fat");
+    let standard = f.dir("standard");
+    mount_for(&mut f, &fat, "fuseblk");
+    let first = f.file("fat/first", "a");
+    let second = f.file("fat/second", "b");
+    let plain = f.file("standard/first", "a");
+    for err in [
+        f.state.rename(&first, "a:b").unwrap_err(),
+        f.state.make_dir(&fat, "a:b").unwrap_err(),
+        f.state.make_file(&fat, "a:b").unwrap_err(),
+        f.state
+            .rename_many(&fat, &[item("first", "a:b")])
+            .unwrap_err(),
+        f.state
+            .pack_archive(
+                std::slice::from_ref(&plain),
+                &fat,
+                "a:b.zip",
+                PackFormatDto::Zip,
+            )
+            .unwrap_err(),
+    ] {
+        assert_eq!(err.kind, "invalidName");
+    }
+    let id = f
+        .state
+        .rename_many(&fat, &[item("first", "A"), item("second", "a")])
+        .unwrap();
+    assert_eq!(f.finish(id).state, JobState::Failed);
+    assert_eq!(f.read("fat/first"), "a");
+    assert_eq!(f.read("fat/second"), "b");
+    assert!(Path::new(&second).exists());
+
+    f.state.make_dir(&standard, "a:b").unwrap();
+    f.state.make_file(&standard, "c:d").unwrap();
+    f.state.rename(&plain, "e:f").unwrap();
+    let id = f
+        .state
+        .rename_many(&standard, &[item("e:f", "g:h")])
+        .unwrap();
+    assert_eq!(f.finish(id).state, JobState::Done);
+    let source = f.p("standard/g:h");
+    let id = f
+        .state
+        .pack_archive(&[source], &standard, "a:b.zip", PackFormatDto::Zip)
+        .unwrap();
+    assert_eq!(f.finish(id).state, JobState::Done);
+}
+
+#[test]
+fn compatible_preflight_rejects_all_writes_and_does_not_expose_archive_paths() {
+    let mut f = fixture();
+    let dst = f.dir("dst");
+    let root = f.dir("src");
+    f.file("src/deep/bad:name", "a");
+    f.file("src/deep/NUL.txt", "b");
+    pack_zip(&f, "private.zip", &["src"]);
+    mount_for(&mut f, &dst, "cifs");
+    let archive_source = arch(&f.p("private.zip"), "/src");
+    let ids = [
+        f.state.copy(std::slice::from_ref(&root), &dst).unwrap(),
+        f.state
+            .move_items(std::slice::from_ref(&root), &dst)
+            .unwrap(),
+        f.state
+            .copy_with_folder(&[archive_source], &dst, Some("extract"))
+            .unwrap(),
+    ];
+    for id in ids {
+        let status = f.finish(id);
+        assert_eq!(status.state, JobState::Failed);
+        let dto = job_status_dto(id, "", &status);
+        assert_eq!(dto.files_done, 0);
+        assert_eq!(dto.name_problem_count, 2);
+        let mut names = dto
+            .failed
+            .iter()
+            .map(|error| error.path.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["NUL.txt", "bad:name"]);
+        assert!(!serde_json::to_string(&dto.failed)
+            .unwrap()
+            .contains("private.zip"));
+    }
+    assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+    assert_eq!(f.read("src/deep/bad:name"), "a");
+    let plain = f.dir("plain");
+    let id = f.state.copy(&[root], &plain).unwrap();
+    assert_eq!(f.finish(id).state, JobState::Done);
+    assert_eq!(f.read("plain/src/deep/bad:name"), "a");
+}
+
+#[test]
+fn compatible_duplicate_checks_descendants_and_generated_root() {
+    let mut f = fixture();
+    let fat = f.dir("fat");
+    let src = f.dir("fat/tree");
+    f.file("fat/tree/A", "a");
+    f.file("fat/tree/a", "b");
+    let reserved = f.dir("fat/CON.txt");
+    mount_for(&mut f, &fat, "vfat");
+    let id = f.state.duplicate(std::slice::from_ref(&src)).unwrap();
+    let dto = job_status_dto(id, "", &f.finish(id));
+    assert_eq!(dto.state, "failed");
+    assert_eq!(dto.name_problem_count, 2);
+    assert!(!Path::new(&f.p("fat/tree_copy")).exists());
+    // A folder suffix leaves the reserved stem before the first dot intact.
+    let id = f.state.duplicate(&[reserved]).unwrap();
+    assert_eq!(f.finish(id).state, JobState::Failed);
+    assert!(!Path::new(&f.p("fat/CON.txt_copy")).exists());
+}
+
+#[test]
+fn undo_copy_keeps_foreign_content_and_undo_extract_journals_its_folder() {
+    let f = fixture();
+    let src = f.dir("tree");
+    f.file("tree/ours", "copy");
+    let out = f.dir("out");
+    let id = f.state.copy(&[src], &out).unwrap();
+    assert_eq!(f.finish(id).state, JobState::Done);
+    f.file("out/tree/foreign", "keep");
+    let result = f.state.undo_run(f.state.undo_list()[0].id);
+    assert!(result.ok);
+    assert_eq!(result.done, 1);
+    assert_eq!(result.items[0].name, "ours");
+    assert!(!Path::new(&f.p("out/tree/ours")).exists());
+    assert_eq!(f.read("out/tree/foreign"), "keep");
+    pack_zip(&f, "sample.zip", &["tree"]);
+    let archive = arch(&f.p("sample.zip"), "/tree/ours");
+    let existing = f.dir("out/existing");
+    for folder in ["extract", "existing"] {
+        let id = f
+            .state
+            .copy_with_folder(std::slice::from_ref(&archive), &out, Some(folder))
+            .unwrap();
+        let status = f.finish(id);
+        assert_eq!(status.state, JobState::Done);
+        assert_eq!(
+            status.report.unwrap().created_dirs.len(),
+            usize::from(folder == "extract")
+        );
+        let entry = &f.state.undo_list()[0];
+        assert_eq!(entry.kind, "copy");
+        let result = f.state.undo_run(entry.id);
+        assert!(result.ok);
+        assert_eq!(result.done, 1);
+        assert_eq!(result.removed_dirs, usize::from(folder == "extract"));
+        assert_eq!(
+            Path::new(&f.p(&format!("out/{folder}"))).exists(),
+            folder == "existing"
+        );
+        assert!(!Path::new(&f.p(&format!("out/{folder}/ours"))).exists());
+    }
+    assert!(Path::new(&existing).is_dir());
+}
+
+#[test]
+fn undo_merged_move_recreates_the_source_tree() {
+    let f = fixture();
+    let from = f.dir("from/tree");
+    f.file("from/tree/new-child/ours", "copy");
+    f.dir("from/tree/empty");
+    let to = f.dir("to/tree");
+    f.file("to/tree/foreign", "keep");
+    let id = f.state.move_items(&[from], &f.p("to")).unwrap();
+    let status = f.finish(id);
+    assert_eq!(status.state, JobState::Done);
+    assert!(!Path::new(&f.p("from/tree")).exists());
+    assert!(Path::new(&to).is_dir());
+    let result = f.state.undo_run(f.state.undo_list()[0].id);
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.done, 1);
+    assert_eq!(f.read("from/tree/new-child/ours"), "copy");
+    assert!(Path::new(&f.p("from/tree/empty")).is_dir());
+    assert!(!Path::new(&f.p("to/tree/new-child/ours")).exists());
+    assert_eq!(f.read("to/tree/foreign"), "keep");
+}
+
+#[test]
+fn undo_uses_size_on_locally_mounted_network_paths() {
+    let mut f = fixture();
+    let dir = f.dir("net");
+    let before = f.file("net/before", "size");
+    mount_for(&mut f, &dir, "nfs");
+    f.state.rename(&before, "after").unwrap();
+    let after = f.p("net/after");
+    fs::File::open(&after)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let id = f.state.undo_list()[0].id;
+    let mount = f.state.mount_override.take();
+    mount_for(&mut f, &dir, "ext4");
+    assert_eq!(f.state.undo_run(id).errors, ["changed"]);
+    f.state.mount_override = mount;
+    fs::write(&after, "wrong size").unwrap();
+    assert_eq!(f.state.undo_run(id).errors, ["changed"]);
+    fs::write(&after, "size").unwrap();
+    fs::File::open(&after)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let result = f.state.undo_run(f.state.undo_list()[0].id);
+    assert!(result.ok);
+    assert_eq!(f.read("net/before"), "size");
+}
+
+#[test]
+fn compatible_extract_limit_or_cancellation_precedes_destination_mkdir() {
+    let mut f = fixture();
+    f.file("src/tree/one", "one");
+    f.file("src/tree/two", "two");
+    pack_zip(&f, "sample.zip", &["src/tree"]);
+    let dest = f.dir("fat");
+    mount_for(&mut f, &dest, "vfat");
+    f.state.name_scan_limits = (1, 200);
+    let source = arch(&f.p("sample.zip"), "/tree");
+    let id = f
+        .state
+        .copy_with_folder(&[source], &dest, Some("extract"))
+        .unwrap();
+    let status = f.finish(id);
+    assert_eq!(status.state, JobState::Failed);
+    assert!(status.report.unwrap().name_check_incomplete);
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    assert!(f.state.undo_list().is_empty());
+
+    f.state.name_scan_limits = ops::NAME_SCAN_LIMITS;
+    f.state.transfer_checkpoint = Some(|phase, job| {
+        if phase == TransferCheckpoint::AfterNameScan {
+            job.cancel();
+        }
+    });
+    let source = arch(&f.p("sample.zip"), "/tree");
+    let id = f
+        .state
+        .copy_with_folder(&[source], &dest, Some("extract"))
+        .unwrap();
+    assert_eq!(f.finish(id).state, JobState::Cancelled);
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    assert!(f.state.undo_list().is_empty());
+}
+
+#[test]
+fn cancelled_after_extract_mkdir_records_and_removes_the_empty_folder() {
+    let mut f = fixture();
+    f.file("src/one", "one");
+    pack_zip(&f, "sample.zip", &["src/one"]);
+    let dest = f.dir("out");
+    f.state.transfer_checkpoint = Some(|phase, job| {
+        if phase == TransferCheckpoint::AfterMkdir {
+            job.cancel();
+        }
+    });
+    let id = f
+        .state
+        .copy_with_folder(&[arch(&f.p("sample.zip"), "/one")], &dest, Some("extract"))
+        .unwrap();
+    assert_eq!(f.finish(id).state, JobState::Cancelled);
+    assert_eq!(fs::read_dir(f.p("out/extract")).unwrap().count(), 0);
+    assert!(f.drain().contains(&CoreEventDto::UndoChanged));
+    let entry = &f.state.undo_list()[0];
+    assert_eq!(entry.kind, "copy");
+    let result = f.state.undo_run(entry.id);
+    assert!(result.ok);
+    assert_eq!((result.done, result.removed_dirs), (0, 1));
+    assert!(!Path::new(&f.p("out/extract")).exists());
+    assert!(f.drain().contains(&CoreEventDto::UndoChanged));
+}
+
+#[test]
+fn compatible_rename_many_checks_unselected_names_that_stay() {
+    let mut f = fixture();
+    let dir = f.dir("fat");
+    f.file("fat/source", "source");
+    f.file("fat/Keep.txt", "keep");
+    mount_for(&mut f, &dir, "vfat");
+    let id = f
+        .state
+        .rename_many(&dir, &[item("source", "keep.txt")])
+        .unwrap();
+    let status = f.finish(id);
+    assert_eq!(status.state, JobState::Failed);
+    assert_eq!(
+        job_status_dto(id, "", &status).failed[0].kind.as_deref(),
+        Some("invalidName")
+    );
+    assert_eq!(f.read("fat/source"), "source");
+    assert_eq!(f.read("fat/Keep.txt"), "keep");
+    assert!(!Path::new(&f.p("fat/keep.txt")).exists());
+}
+
+#[test]
+fn compatible_move_within_one_mount_keeps_the_rename_path() {
+    use std::os::unix::fs::MetadataExt;
+    let mut f = fixture();
+    let mount = f.dir("fat");
+    let dest = f.dir("fat/to");
+    let source = f.file("fat/from/tree/child", "payload");
+    let inode = fs::metadata(&source).unwrap().ino();
+    mount_for(&mut f, &mount, "vfat");
+    let id = f.state.move_items(&[f.p("fat/from/tree")], &dest).unwrap();
+    let status = f.finish(id);
+    assert_eq!(status.state, JobState::Done);
+    assert!(status.report.unwrap().created_dirs.is_empty());
+    assert_eq!(fs::metadata(f.p("fat/to/tree/child")).unwrap().ino(), inode);
+    assert!(!Path::new(&source).exists());
+}
+
+#[test]
+fn exclusion_status_resolves_active_profiles_without_contacting_backend() {
+    use dualfile_core::exclude::{
+        ExclusionRule, ExclusionScope, ExclusionSettings, RuleKind, Target,
+    };
+    use dualfile_remote::{manager::ConnectionInfo, trust::Protocol};
+
+    let f = fixture();
+    let mut settings = f.state.load_settings().settings;
+    let base = f.p("volume");
+    let rule = |id: &str, scope, pattern: &str| ExclusionRule {
+        id: id.into(),
+        enabled: true,
+        scope,
+        note: String::new(),
+        kind: RuleKind::Glob {
+            pattern: pattern.into(),
+            target: Target::Both,
+            ignore_case: false,
+        },
+    };
+    settings.exclusions = ExclusionSettings {
+        rules: vec![
+            rule("volume", ExclusionScope::Place(base.clone()), "*.tmp"),
+            rule(
+                "server",
+                ExclusionScope::Place("conn:p1!/data".into()),
+                "*.tmp",
+            ),
+            rule("invalid", ExclusionScope::Everywhere, "[bad"),
+        ],
+        ..Default::default()
+    }
+    .into();
+    f.state.save_settings(&settings).unwrap();
+    let preview = |roots: &[&str]| {
+        let roots: Vec<_> = roots.iter().map(|root| (*root).to_owned()).collect();
+        serde_json::to_value(f.state.exclusion_status(&roots).unwrap()).unwrap()
+    };
+    assert_eq!(
+        preview(&[]),
+        serde_json::json!({"rulesActive":21,"rulesInvalid":1})
+    );
+    assert_eq!(preview(&[&base])["rulesActive"], 22);
+    assert_eq!(preview(&["archive:/test.zip!/data"])["rulesActive"], 21);
+    assert_eq!(preview(&["conn:p1!/data"])["rulesActive"], 21);
+    let active = crate::connections::ActiveConnection {
+        info: ConnectionInfo {
+            id: "runtime".into(),
+            name: "test".into(),
+            host: "invalid".into(),
+            port: 22,
+            user: "test".into(),
+            protocol: Protocol::Sftp,
+            tls: None,
+            root: VPath::sftp("runtime", "/").unwrap(),
+        },
+    };
+    lock(&f.state.connections.active).insert("p1".into(), active);
+    assert_eq!(
+        preview(&["conn:p1!/data"]),
+        serde_json::json!({"rulesActive":22,"rulesInvalid":1})
+    );
+    assert_eq!(preview(&["sftp:runtime!/data/sub"])["rulesActive"], 22);
+    assert_eq!(preview(&["sftp:runtime!/data2"])["rulesActive"], 21);
+}
+
+#[test]
+fn rename_many_review_checks_sources_after_a_delayed_job_start() {
+    let f = fixture();
+    f.file("review/a", "a");
+    let source = f.file("review/b", "b");
+    f.file("review/c", "c");
+    let folder = f.p("review");
+    let expected = ["a", "b", "c"].map(|name| {
+        let metadata = fs::metadata(f.p(&format!("review/{name}"))).unwrap();
+        crate::convert::RenameExpectedDto {
+            kind: "file".into(),
+            size: metadata.len(),
+            modified: metadata.modified().ok().map(crate::convert::millis),
+        }
+    });
+    let gates = (0..2)
+        .map(|_| {
+            let (release, wait) = channel();
+            let id = f
+                .state
+                .submit_job("hold".into(), vec![], move |_| {
+                    Box::new(move |_| {
+                        let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
+                        OpReport::default()
+                    })
+                })
+                .unwrap();
+            (id, release)
+        })
+        .collect::<Vec<_>>();
+    let id = f
+        .state
+        .rename_many_reviewed(
+            &folder,
+            &[item("a", "b"), item("b", "d"), item("c", "e")],
+            &expected,
+        )
+        .unwrap();
+    fs::write(&source, "changed after confirmation").unwrap();
+    for (_, release) in gates {
+        release.send(()).unwrap();
+    }
+    let status = f.finish(id);
+    let dto = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+    assert_eq!(dto.done_paths, [f.p("review/e")]);
+    let report = status.report.unwrap();
+    assert_eq!(report.done, [VPath::local(f.p("review/e")).unwrap()]);
+    assert_eq!(report.skipped.len(), 2);
+    assert_eq!(fs::read_to_string(f.p("review/a")).unwrap(), "a");
+    assert_eq!(
+        fs::read_to_string(source).unwrap(),
+        "changed after confirmation"
+    );
+    assert!(!std::path::Path::new(&f.p("review/d")).exists());
+}
+
+#[test]
+fn copy_job_does_not_expose_review_done_paths() {
+    let f = fixture();
+    let source = f.file("from/file", "copy");
+    let destination = f.dir("to");
+    let id = f.state.copy(&[source], &destination).unwrap();
+    let status = f.finish(id);
+    assert_eq!(status.report.unwrap().done.len(), 1);
+    let dto = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+    assert_eq!(dto.files_done, 1);
+    assert!(serde_json::to_value(dto)
+        .unwrap()
+        .get("donePaths")
+        .is_none());
+}
+
+fn saved_sort_rule() -> dualfile_core::sort::SortRule {
+    use dualfile_core::sort::{DateSource, SortRule, SortWhen};
+    SortRule {
+        id: "pictures".into(),
+        name: "Pictures".into(),
+        enabled: true,
+        when: SortWhen {
+            extensions: vec!["jpg".into()],
+            ..Default::default()
+        },
+        date: DateSource::Modified,
+        target: "sorted".into(),
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_plan_token_is_single_use_and_run_does_not_replan() {
+    let f = fixture();
+    f.file("source/a.jpg", "a");
+    f.file("source/b.jpg", "b");
+    let source = f.p("source");
+    let target = f.dir("target");
+    let mut settings = f.state.load_settings().settings;
+    settings.sort.rules.push(saved_sort_rule());
+    f.state.save_settings(&settings).unwrap();
+    let plan = serde_json::to_value(f.state.sort_plan(&source, &target, None).unwrap()).unwrap();
+    let token = plan["token"].as_str().unwrap();
+    f.file("source/new.jpg", "new");
+    fs::remove_file(f.p("source/b.jpg")).unwrap();
+    assert_eq!(
+        f.state
+            .sort_run("missing", vec!["a.jpg".into()])
+            .unwrap_err()
+            .kind,
+        "invalidToken"
+    );
+    assert_eq!(
+        f.state
+            .sort_run(token, vec!["new.jpg".into()])
+            .unwrap_err()
+            .kind,
+        "invalidInput"
+    );
+    assert!(f.state.sort_plan_page(token, 0, 1000).is_ok());
+    let id = f
+        .state
+        .sort_run(token, vec!["a.jpg".into(), "b.jpg".into()])
+        .unwrap();
+    f.finish(id);
+    assert_eq!(
+        f.state
+            .sort_run(token, vec!["a.jpg".into()])
+            .unwrap_err()
+            .kind,
+        "invalidToken"
+    );
+    assert_eq!(f.read("target/sorted/a.jpg"), "a");
+    assert_eq!(f.read("source/new.jpg"), "new");
+    assert!(!std::path::Path::new(&f.p("target/sorted/new.jpg")).exists());
+    let status = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+    assert_eq!(status.done_paths, [f.p("source/a.jpg")]);
+    assert!(status
+        .warnings
+        .iter()
+        .any(|message| message.message == "sourceMissing"));
+    assert!(status
+        .warnings
+        .iter()
+        .any(|message| message.message == "undoRecorded"));
+    assert!(f.drain().iter().any(
+        |event| matches!(event, CoreEventDto::DirChanged { path } if path == &f.p("target/sorted"))
+    ));
+    let history = f.state.undo_list();
+    assert_eq!(history.len(), 1);
+    let restored = f.state.undo_run(history[0].id);
+    assert!(restored.errors.is_empty());
+    assert_eq!(f.read("source/a.jpg"), "a");
+    assert!(!std::path::Path::new(&f.p("target/sorted")).exists());
+}
+
+#[test]
+fn sort_commands_refuse_archive_remote_and_trash() {
+    let f = fixture();
+    let local = f.dir("local");
+    let paths = [
+        format!("archive:{}!/", f.p("archive.zip")),
+        "sftp:missing!/".into(),
+        "trash:/".into(),
+        "/".into(),
+    ];
+    for invalid in paths {
+        for (source, target) in [(&invalid, &local), (&local, &invalid)] {
+            let error = f.state.sort_plan(source, target, None).err().unwrap();
+            assert!(
+                matches!(error.kind.as_str(), "unsupported" | "invalidInput"),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sort_plan_reads_rules_from_saved_settings() {
+    let f = fixture();
+    f.file("source/a.jpg", "a");
+    let target = f.dir("target");
+    let mut settings = f.state.load_settings().settings;
+    let empty =
+        serde_json::to_value(f.state.sort_plan(&f.p("source"), &target, None).unwrap()).unwrap();
+    assert_eq!(empty["counts"]["unassigned"], 1);
+    settings.sort.rules.push(saved_sort_rule());
+    f.state.save_settings(&settings).unwrap();
+    let assigned =
+        serde_json::to_value(f.state.sort_plan(&f.p("source"), &target, None).unwrap()).unwrap();
+    assert_eq!(assigned["rows"][0]["targetDir"], "sorted");
+    settings.sort.rules[0].when = Default::default();
+    assert!(f.state.save_settings(&settings).is_err());
+    let retained = f.state.load_settings().settings;
+    assert_eq!(retained.sort.rules, [saved_sort_rule()]);
+    f.file("source/.git", "");
+    let problem = f
+        .state
+        .sort_plan(&f.p("source"), &target, None)
+        .err()
+        .unwrap();
+    assert_eq!(problem.kind, "projectFolder");
+    assert_eq!(problem.label.as_deref(), Some("exclude.builtin.git.label"));
+}
+
+#[test]
+fn job_status_reports_all_rows_for_sort() {
+    let f = fixture();
+    let report = ops::OpReport {
+        done: (0..20_000)
+            .map(|id| VPath::local(f.p(&format!("done/{id}"))).unwrap())
+            .collect(),
+        skipped: (0..20_000)
+            .map(|id| VPath::local(f.p(&format!("skipped/{id}"))).unwrap())
+            .collect(),
+        warnings: (0..20_000)
+            .map(|id| {
+                (
+                    VPath::local(f.p(&format!("skipped/{id}"))).unwrap(),
+                    "sourceChanged".into(),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+    lock(&f.state.shared.metas).insert(
+        1,
+        JobMeta {
+            name: "Sort".into(),
+            title: Some(JobTitleDto::new("sort", "source", 0)),
+            dirs: vec![],
+            undo: false,
+        },
+    );
+    let dto = f.state.shared.status_dto(
+        1,
+        &JobStatus {
+            state: JobState::Done,
+            files_done: 0,
+            name_scan_entries: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            bytes_per_second: 0.0,
+            report: Some(Arc::new(report)),
+            eta_seconds: None,
+            queue_position: None,
+            lane: None,
+        },
+    );
+    assert_eq!(
+        (dto.done_paths.len(), dto.skipped.len(), dto.warnings.len()),
+        (20_000, 20_000, 20_000)
+    );
 }

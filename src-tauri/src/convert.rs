@@ -19,6 +19,27 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Serialize)]
+pub struct NameCheckDto {
+    pub profile: &'static str,
+    pub issues: Vec<Option<&'static str>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileKindsDto {
+    pub mode: &'static str,
+    pub reason: Option<&'static str>,
+    pub kinds: Vec<Option<FileKindDto>>,
+    pub budget_exceeded: bool,
+}
+
+#[derive(Serialize)]
+pub struct FileKindDto {
+    pub kind: &'static str,
+    pub source: &'static str,
+}
+
 // ---------------------------------------------------------------- Errors
 
 /// Error as the UI sees it: a kind (`CoreError.kind`) plus a message without internals.
@@ -27,6 +48,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct UiError {
     pub kind: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl UiError {
@@ -34,6 +57,7 @@ impl UiError {
         Self {
             kind: kind.to_owned(),
             message: message.into(),
+            label: None,
         }
     }
 
@@ -55,6 +79,7 @@ pub fn error_message(error: &Error) -> String {
         // Server texts are not passed on (they could echo what was sent); the kind says what
         // went wrong, the text is fixed.
         Error::Remote(_) => MSG_REMOTE.to_owned(),
+        Error::InvalidName(_) => "Ungültiger Name".to_owned(),
         Error::SizeMismatch(_) => MSG_SIZE_MISMATCH.to_owned(),
         other => other.to_string(),
     }
@@ -141,6 +166,20 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::PermissionDenied(_) => "permission",
         Error::NotADirectory(_) => "notDirectory",
         Error::InvalidName(_) => "invalidName",
+        Error::NameRejected { issue, .. } => {
+            use dualfile_core::names::NameIssue::*;
+            match issue {
+                ForbiddenChar => "nameForbiddenChar",
+                ReservedName => "nameReserved",
+                EdgeSpace | EdgeDot => "nameEdge",
+                TooLong => "nameTooLong",
+                Control => "nameControl",
+                Duplicate => "nameDuplicate",
+                Backslash => "nameBackslash",
+                _ => "invalidName",
+            }
+        }
+        Error::NameScanIncomplete => "nameScanIncomplete",
         Error::InvalidPath(_) => "invalidPath",
         Error::InvalidInput(_) => "invalidInput",
         Error::DestinationInsideSource | Error::SameFile => "invalidTarget",
@@ -395,12 +434,18 @@ pub struct JobStatusDto {
     pub name: String,
     pub state: &'static str,
     pub files_done: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub done_paths: Vec<String>,
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub bytes_per_second: f64,
     pub eta_seconds: Option<u64>,
     pub queue_position: Option<usize>,
     pub lane: Option<String>,
+    pub name_scan_entries: u64,
+    pub name_problem_count: usize,
+    pub name_check_incomplete: bool,
+    pub name_count_is_lower_bound: bool,
     pub failed: Vec<PathMessage>,
     pub skipped: Vec<String>,
     pub warnings: Vec<PathMessage>,
@@ -423,7 +468,15 @@ fn report_parts(report: &OpReport) -> (Vec<PathMessage>, Vec<String>, Vec<PathMe
         .iter()
         .map(|(path, error)| PathMessage {
             kind: Some(error_kind(error).into()),
-            path: vpath_text(path),
+            path: match error {
+                Error::NameRejected { name, .. } => name.clone(),
+                Error::InvalidName(_) => path
+                    .path()
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                Error::NameScanIncomplete => String::new(),
+                _ => vpath_text(path),
+            },
             message: error_message(error),
         })
         .collect();
@@ -454,6 +507,18 @@ pub fn job_status_dto(id: u64, name: &str, status: &JobStatus) -> JobStatusDto {
         .as_deref()
         .map_or(0, |report| report.done.len() as u64);
     JobStatusDto {
+        name_count_is_lower_bound: status
+            .report
+            .as_ref()
+            .is_some_and(|report| report.name_count_is_lower_bound),
+        name_problem_count: status
+            .report
+            .as_ref()
+            .map_or(0, |report| report.name_problem_count),
+        name_check_incomplete: status
+            .report
+            .as_ref()
+            .is_some_and(|report| report.name_check_incomplete),
         title: None,
         verified: status.report.as_ref().is_some_and(|r| r.verified),
         id,
@@ -463,6 +528,8 @@ pub fn job_status_dto(id: u64, name: &str, status: &JobStatus) -> JobStatusDto {
         queue_position: status.queue_position,
         lane: status.lane.as_deref().map(crate::lanes::opaque),
         files_done: status.files_done.max(reported_done),
+        done_paths: Vec::new(),
+        name_scan_entries: status.name_scan_entries,
         bytes_done: status.bytes_done,
         bytes_total: status.bytes_total,
         bytes_per_second: if status.bytes_per_second.is_finite() {
@@ -607,6 +674,14 @@ pub struct RenameItemDto {
     pub new_name: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameExpectedDto {
+    pub kind: String,
+    pub size: u64,
+    pub modified: Option<i64>,
+}
+
 // ---------------------------------------------------------------- Settings
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -713,7 +788,11 @@ pub struct SettingsDto {
     pub font_weight: String,
     pub language: String,
     #[serde(default)]
+    pub exclusions: crate::exclusions::ExclusionSettingsDto,
+    #[serde(default)]
     pub saved_filters: Vec<settings::SavedFilter>,
+    #[serde(default, with = "crate::sort::settings_dto")]
+    pub sort: dualfile_core::sort::SortSettings,
     pub bookmarks: Vec<BookmarkDto>,
     #[serde(default)]
     pub extension_column: bool,
@@ -835,7 +914,9 @@ impl From<&settings::Settings> for SettingsDto {
             last_update_check: s.last_update_check.clone(),
             last_seen_version: s.last_seen_version.clone(),
 
+            exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
+            sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
             sidebar_collapsed: s.sidebar_collapsed.clone(),
@@ -922,7 +1003,9 @@ impl From<&SettingsDto> for settings::Settings {
             last_update_check: s.last_update_check.clone(),
             last_seen_version: s.last_seen_version.clone(),
 
+            exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
+            sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
             sidebar_collapsed: s.sidebar_collapsed.clone(),
@@ -1113,7 +1196,17 @@ pub struct UndoResultDto {
     pub remaining: usize,
     pub cancelled: bool,
     pub errors: Vec<&'static str>,
+    pub items: Vec<UndoItemDto>,
+    pub more: usize,
+    pub removed_dirs: usize,
 }
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UndoItemDto {
+    pub name: String,
+    pub status: &'static str,
+    pub reason: Option<&'static str>,
+}
+
 impl UndoResultDto {
     pub fn from_report(
         result: Result<dualfile_core::undo::UndoReport, dualfile_core::undo::UndoError>,
@@ -1126,6 +1219,28 @@ impl UndoResultDto {
                 remaining: r.remaining.len(),
                 cancelled: r.cancelled,
                 errors: r.failed.iter().map(|(_, e)| undo_error(*e)).collect(),
+                more: r.items.len().saturating_sub(200),
+                removed_dirs: r.removed_dirs.len(),
+                items: r
+                    .items
+                    .into_iter()
+                    .take(200)
+                    .map(|item| UndoItemDto {
+                        name: item
+                            .original
+                            .as_ref()
+                            .unwrap_or(&item.target)
+                            .path()
+                            .file_name()
+                            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                        status: if item.result.is_ok() {
+                            "restored"
+                        } else {
+                            "skipped"
+                        },
+                        reason: item.result.err().map(undo_error),
+                    })
+                    .collect(),
             },
             Err(e) => Self {
                 job_id: 0,
@@ -1134,6 +1249,9 @@ impl UndoResultDto {
                 remaining: 0,
                 cancelled: false,
                 errors: vec![undo_error(e)],
+                items: Vec::new(),
+                more: 0,
+                removed_dirs: 0,
             },
         }
     }
@@ -1214,6 +1332,7 @@ mod tests {
             "Die Prüfsumme stimmt nach dem Übertragen nicht überein"
         );
         let status = JobStatus {
+            name_scan_entries: 0,
             state: JobState::Paused,
             files_done: 0,
             bytes_done: 0,
@@ -1415,6 +1534,7 @@ mod tests {
             .warnings
             .push((VPath::local("/e").unwrap(), "Hinweis".into()));
         let status = JobStatus {
+            name_scan_entries: 0,
             eta_seconds: Some(3),
             queue_position: None,
             lane: Some("private/path".into()),
@@ -1430,6 +1550,7 @@ mod tests {
         assert_eq!(value["name"], "Papierkorb: a (+1)");
         assert_eq!(value["state"], "done");
         assert_eq!(value["filesDone"], 2);
+        assert!(value.get("donePaths").is_none());
         assert_eq!(value["bytesTotal"], 9);
         assert_eq!(value["bytesPerSecond"], 0.0);
         assert_eq!(value["failed"][0]["path"], "/c");
@@ -1444,6 +1565,7 @@ mod tests {
     #[test]
     fn job_without_report_has_empty_lists() {
         let status = JobStatus {
+            name_scan_entries: 0,
             eta_seconds: Some(3),
             queue_position: None,
             lane: Some("private/path".into()),
@@ -1541,6 +1663,7 @@ mod tests {
         let value = serde_json::to_value(CoreEventDto::DirChanged { path: "/x".into() }).unwrap();
         assert_eq!(value, json!({"type": "dirChanged", "path": "/x"}));
         let status = JobStatus {
+            name_scan_entries: 0,
             eta_seconds: Some(3),
             queue_position: None,
             lane: Some("private/path".into()),
@@ -1706,6 +1829,40 @@ mod tests {
 mod undo_dto_tests {
     use super::*;
     use dualfile_core::undo::UndoError;
+
+    #[test]
+    fn undo_result_bounds_item_names_and_codes() {
+        use dualfile_core::undo::{UndoItemOutcome, UndoReport};
+        let items = (0..201)
+            .map(|i| UndoItemOutcome {
+                target: VPath::local(format!("/private/destination/{i}")).unwrap(),
+                original: Some(VPath::local(format!("/private/original/{i}.txt")).unwrap()),
+                result: if i == 0 {
+                    Err(UndoError::NotFound)
+                } else {
+                    Ok(())
+                },
+            })
+            .collect();
+        let dto = UndoResultDto::from_report(Ok(UndoReport {
+            items,
+            removed_dirs: vec![VPath::local("/private/created").unwrap()],
+            ..UndoReport::default()
+        }));
+        let json = serde_json::to_value(dto).unwrap();
+        assert_eq!(json["more"], 1);
+        assert_eq!(json["removedDirs"], 1);
+        assert_eq!(json["items"].as_array().unwrap().len(), 200);
+        assert_eq!(
+            json["items"][0],
+            serde_json::json!({"name": "0.txt", "status": "skipped", "reason": "notFound"})
+        );
+        assert_eq!(
+            json["items"][1],
+            serde_json::json!({"name": "1.txt", "status": "restored", "reason": null})
+        );
+        assert!(!json.to_string().contains("/private"));
+    }
 
     #[test]
     fn undo_errors_are_fixed_codes_without_path_or_system_text() {
