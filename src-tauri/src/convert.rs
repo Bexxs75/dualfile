@@ -48,6 +48,8 @@ pub struct FileKindDto {
 pub struct UiError {
     pub kind: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl UiError {
@@ -55,6 +57,7 @@ impl UiError {
         Self {
             kind: kind.to_owned(),
             message: message.into(),
+            label: None,
         }
     }
 
@@ -788,6 +791,8 @@ pub struct SettingsDto {
     pub exclusions: crate::exclusions::ExclusionSettingsDto,
     #[serde(default)]
     pub saved_filters: Vec<settings::SavedFilter>,
+    #[serde(default, with = "crate::sort::settings_dto")]
+    pub sort: dualfile_core::sort::SortSettings,
     pub bookmarks: Vec<BookmarkDto>,
     #[serde(default)]
     pub extension_column: bool,
@@ -911,6 +916,7 @@ impl From<&settings::Settings> for SettingsDto {
 
             exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
+            sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
             sidebar_collapsed: s.sidebar_collapsed.clone(),
@@ -999,6 +1005,7 @@ impl From<&SettingsDto> for settings::Settings {
 
             exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
+            sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
             sidebar_collapsed: s.sidebar_collapsed.clone(),

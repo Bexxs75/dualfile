@@ -1,3 +1,4 @@
+import { SortDialog } from "./components/dialogs/SortDialog";
 import { Confirmation } from "./components/dialogs/SpaceDialogs";
 import { PlaceConfirmDialog, PlacePropertiesDialog } from "./components/dialogs/PlaceDialogs";
 import { SidebarLayout } from "./components/Sidebar";
@@ -62,6 +63,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "transfer" ? <ConfirmTransferDialog plan={dialog.plan} /> : null}
       {dialog?.kind === "delete" ? <DeleteDialog model={dialog.model} reason={dialog.reason} /> : null}
       {dialog?.kind === "rename" ? <RenameDialog parent={dialog.dir} name={dialog.name} existing={dialog.existing} /> : null}
+      {dialog?.kind === "sort" ? <SortDialog dialog={dialog} /> : null}
       {dialog?.kind === "multiRename" ? <MultiRenameDialog dialog={dialog} /> : null}
       {dialog?.kind === "makeDir" ? <MakeDirDialog parent={dialog.parent} existing={dialog.existing} /> : null}
       {dialog?.kind === "makeFile" ? <MakeFileDialog parent={dialog.parent} existing={dialog.existing} /> : null}

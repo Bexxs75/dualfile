@@ -136,11 +136,12 @@ impl Shared {
         dto.title = lock(&self.metas)
             .get(&id)
             .and_then(|meta| meta.title.clone());
-        if dto
-            .title
-            .as_ref()
-            .is_some_and(|title| matches!(title.kind.as_str(), "rename" | "sync" | "dupesTrash"))
-        {
+        if dto.title.as_ref().is_some_and(|title| {
+            matches!(
+                title.kind.as_str(),
+                "rename" | "sync" | "dupesTrash" | "sort"
+            )
+        }) {
             if let Some(report) = status.report.as_ref() {
                 dto.done_paths = report.done.iter().map(vpath_text).collect();
             }
@@ -616,6 +617,7 @@ mod filekinds_impl;
 mod plugin_impl;
 mod search_impl;
 mod similar_impl;
+mod sort_impl;
 mod space_impl;
 mod thumbs_impl;
 mod undo_impl;
@@ -663,6 +665,7 @@ pub struct AppState {
     /// Results of the search over many files (see `state/search_impl.rs`).
     searches: Arc<SearchStore>,
     syncs: SyncStore,
+    sorts: crate::sort::SortPlanStore,
     submit_lock: Mutex<()>,
     watcher: Option<WatchService>,
     router: Arc<VfsRouter>,
@@ -743,6 +746,7 @@ impl AppState {
             compares: Arc::default(),
             searches: Arc::default(),
             syncs: SyncStore::default(),
+            sorts: Default::default(),
             connections: ConnectionState::new(remote, router.clone()),
             router,
             submit_lock: Mutex::new(()),

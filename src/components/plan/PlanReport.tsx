@@ -24,11 +24,11 @@ export function jobResults(
     const failure = failed.get(source) ?? (row.action === "rename" ? failed.get(baseName(source)) : failed.get(target));
     const reason = skippedReasons.get(source) ?? warnings.get(source) ??
       (row.action === "rename" ? undefined : warnings.get(target));
-    if (failure) return { id: row.id, label: row.label, outcome: "failed", reason: failureReason(failure, tr) };
+    if (failure) return { id: row.id, label: row.label, outcome: "failed", reason: row.action === "move" && reason ? reason : failureReason(failure, tr) };
     if (skippedReasons.has(source) || skipped.has(source) || (row.action !== "rename" && skipped.has(target))) {
       return { id: row.id, label: row.label, outcome: "skipped", reason: reason ?? tr("sync.report.skippedNoReason") };
     }
-    if (done.has(target) || (row.action === "copy" && done.has(source))) return { id: row.id, label: row.label, outcome: "done" };
+    if (done.has(target) || ((row.action === "copy" || row.action === "move") && done.has(source))) return { id: row.id, label: row.label, outcome: "done" };
     if (status.state === "cancelled") return { id: row.id, label: row.label, outcome: "notStarted" };
     const planFailure = status.failed[0];
     return { id: row.id, label: row.label, outcome: "failed", reason: planFailure ? failureReason(planFailure, tr) : tr("plan.report.unknown") };

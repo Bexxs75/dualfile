@@ -164,6 +164,31 @@ impl UndoJournal {
         self.record_pairs_with_dirs(UndoKind::Move, pairs, replaced, dirs, restore_dirs)
     }
 
+    /// Records a sort batch from the metadata captured at each successful rename.
+    pub(crate) fn record_reviewed_moves(
+        &self,
+        moves: Vec<(VPath, VPath, crate::vfs::FileStat)>,
+        dirs: Vec<CreatedDir>,
+    ) -> Result<Option<UndoId>> {
+        if moves.is_empty() {
+            return Ok(None);
+        }
+        let items = moves
+            .into_iter()
+            .map(|(original, target, metadata)| Item {
+                target,
+                original: Some(original),
+                fingerprint: Fingerprint {
+                    kind: EntryKind::File,
+                    size: metadata.size,
+                    modified: metadata.modified,
+                },
+                done: false,
+            })
+            .collect();
+        self.insert(UndoKind::Move, items, dirs, Vec::new())
+    }
+
     pub fn record_rename(
         &self,
         original: &VPath,

@@ -1,0 +1,21 @@
+{
+  "now": 1750000000000,
+  "rules": [
+    {"id":"date-filter","enabled":true,"name":"Dated pictures","date":"modified","target":"dated","when":{"extensions":[],"name_pattern":"undated*","ignore_case":false,"kinds":["image"],"size_min":null,"size_max":null,"date_from":"2024-01-01","date_to":null}},
+    {"id":"photo","enabled":true,"name":"Photos","when":{"extensions":[],"name_pattern":null,"ignore_case":false,"kinds":["image"],"size_min":null,"size_max":null,"date_from":null,"date_to":null},"date":"exif","target":"{YYYY}/{MM}"},
+    {"id":"video","enabled":true,"name":"Video","when":{"extensions":["MP4"],"name_pattern":"CAM_*","ignore_case":true,"kinds":[],"size_min":3,"size_max":4,"date_from":null,"date_to":null},"date":"modified","target":"media/{ext}"},
+    {"id":"code","enabled":true,"name":"Code","when":{"extensions":[],"name_pattern":null,"ignore_case":false,"kinds":["code"],"size_min":null,"size_max":null,"date_from":null,"date_to":null},"date":"modified","target":"code"}
+  ],
+  "files": [
+    {"name":"2024.tiff","size":64,"modified":1740000000000,"exif":"2024:02:29 21:00:00","rule":"photo","target":"2024/02","reason":null},
+    {"name":"bad.tiff","size":64,"modified":1740000000000,"exif":"2024:02:30 21:00:00","rule":"photo","target":null,"reason":"dateInvalid"},
+    {"name":"cam_one.mp4","size":3,"modified":1740000000000,"exif":null,"rule":"video","target":"media/mp4","reason":null},
+    {"name":"clip.ts","size":3,"modified":1740000000000,"exif":null,"rule":null,"target":null,"reason":"typeAmbiguous"},
+    {"name":"large.tiff","size":67108865,"modified":1740000000000,"exif":"2024:02:29 21:00:00","rule":"photo","target":null,"reason":"dateUnreadable"},
+    {"name":"no-date.jpg","size":4,"modified":1740000000000,"exif":null,"rule":"photo","target":null,"reason":"dateMissing"},
+    {"name":"other.mp4","size":3,"modified":1740000000000,"exif":null,"rule":null,"target":null,"reason":"noRule"},
+    {"name":"undated.jpg","size":4,"modified":-1000,"exif":null,"rule":"date-filter","target":null,"reason":"modifiedMissing"},
+    {"name":"undated.txt","size":4,"modified":-1000,"exif":null,"rule":null,"target":null,"reason":"noRule"}
+  ],
+  "validation": {"extensionWhitespace": [{"value": "\u0085", "valid": false}, {"value": "\ufeff", "valid": true}], "jsonBoundary": {"ruleCount": 30, "extensionCount": 10, "targetControls": 163, "padding": 45}}
+}

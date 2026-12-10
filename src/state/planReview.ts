@@ -1,10 +1,10 @@
 export const PLAN_ROW_LIMIT = 20_000;
 
-export type PlanConflictCode = "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending";
+export type PlanConflictCode = "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "unsupportedPlace";
 export interface PlanConflict { code: PlanConflictCode; detail?: string }
 export interface PlanRow {
   id: string;
-  action: "makeDir" | "copy" | "replace" | "trash" | "rename" | "keep";
+  action: "makeDir" | "copy" | "replace" | "trash" | "rename" | "keep" | "move";
   label: string;
   source?: string;
   target?: string;
@@ -21,13 +21,16 @@ export interface PlanRow {
   group?: string;
   blocked: PlanConflict | null;
   informational?: boolean;
+  unassigned?: boolean;
+  note?: string;
+  previewAllowed?: boolean;
   changed?: boolean;
   keeperEligible?: boolean;
 }
 export type PlanSelection = ReadonlySet<string>;
-export type PlanFilter = "all" | "selected" | "conflicts" | "deselected";
+export type PlanFilter = "all" | "selected" | "conflicts" | "deselected" | "unassigned";
 
-export const selectable = (row: PlanRow): boolean => !row.informational && row.action !== "keep";
+export const selectable = (row: PlanRow): boolean => !row.informational && !row.unassigned && row.action !== "keep";
 const selected = (row: PlanRow, deselected: PlanSelection): boolean =>
   selectable(row) && !row.blocked && (row.required || !deselected.has(row.id));
 
@@ -47,6 +50,7 @@ export function summarize(rows: readonly PlanRow[], deselected: PlanSelection) {
 export function filterRows(rows: readonly PlanRow[], deselected: PlanSelection, filter: PlanFilter): readonly PlanRow[] {
   switch (filter) {
     case "all": return rows;
+    case "unassigned": return rows.filter(row => row.unassigned);
     case "selected": return executableRows(rows, deselected);
     case "conflicts": return rows.filter(row => row.blocked);
     case "deselected": return rows.filter(row => selectable(row) && !row.blocked && !row.required && deselected.has(row.id));

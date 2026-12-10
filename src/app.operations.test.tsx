@@ -521,7 +521,7 @@ describe("Kontextmenü", () => {
     await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "notizen.txt") });
     const menu = await screen.findByRole("menu", { name: "Kontextmenü" });
     expect(within(menu).getAllByRole("menuitem").map((item) => item.getAttribute("aria-label"))).toEqual([
-      "Öffnen", "Ansehen", "Bearbeiten", "Kopieren", "Verschieben", "Packen …", "Hier duplizieren", "Umbenennen", "Mehrfach-Umbenennen …", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen",
+      "Öffnen", "Ansehen", "Bearbeiten", "Kopieren", "Verschieben", "Packen …", "Hier duplizieren", "Umbenennen", "Einsortieren nach Regeln …", "Mehrfach-Umbenennen …", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen",
     ]);
     expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus();
     expect(app.selected(0)).toEqual(["notizen.txt"]);

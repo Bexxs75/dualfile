@@ -9,11 +9,12 @@ test.each(["de", "en"] as const)("tools menu keyboard, wrap, activation and focu
   act(() => trigger.focus());
   await app.user.keyboard("{ArrowDown}");
   const items = screen.getAllByRole("menuitem");
-  expect(items).toHaveLength(6);
+  expect(items).toHaveLength(7);
+  expect(items.some(item => item.textContent?.includes(language === "de" ? "Einsortieren nach Regeln" : "Sort by rules"))).toBe(true);
   expect(items[0]).toHaveFocus();
   expect(trigger).toHaveAttribute("aria-expanded", "true");
   await app.user.keyboard("{ArrowUp}");
-  expect(items[5]).toHaveFocus();
+  expect(items.at(-1)).toHaveFocus();
   await app.user.keyboard("{Home}{ArrowDown}");
   expect(items[1]).toHaveFocus();
   await app.user.keyboard("{End}{Enter}");
@@ -21,7 +22,7 @@ test.each(["de", "en"] as const)("tools menu keyboard, wrap, activation and focu
   await app.user.keyboard("{Escape}");
   expect(trigger).toHaveFocus();
   await app.user.keyboard("{ArrowUp}");
-  expect(screen.getAllByRole("menuitem")[5]).toHaveFocus();
+  expect(screen.getAllByRole("menuitem").at(-1)).toHaveFocus();
   await app.user.keyboard("{Escape}");
   expect(trigger).toHaveFocus();
   expect(trigger).toHaveAttribute("aria-expanded", "false");

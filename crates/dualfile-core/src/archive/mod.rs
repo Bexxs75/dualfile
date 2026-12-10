@@ -15,6 +15,7 @@ pub(crate) use rar::WorkDir;
 mod sevenz;
 mod tarfmt;
 mod zipfmt;
+pub(crate) use zipfmt::local_offset_for_system;
 
 use crate::poison::MutexExt;
 pub(crate) use budget::{corrupt, map_io, BudgetSlot, ReadCtx, MSG_CORRUPT};

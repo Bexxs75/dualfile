@@ -214,6 +214,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     if !dualfile_core::exclude::ExclusionSettings::from(s.exclusions.clone()).valid() {
         return Err(bad_settings("exclusions"));
     }
+    if !s.sort.valid() {
+        return Err(bad_settings("sort"));
+    }
     if !dualfile_core::settings::valid_saved_filters(&s.saved_filters) {
         return Err(bad_settings("saved_filters"));
     }
@@ -679,6 +682,7 @@ mod tests {
         SettingsDto {
             exclusions: Default::default(),
             saved_filters: vec![],
+            sort: Default::default(),
             sidebar_mode: "full".into(),
             sidebar_width: 210,
             sidebar_collapsed: vec![],

@@ -6,8 +6,8 @@ import { rowHeights } from "../../themes/tokens";
 import { rowWindow } from "../FileList";
 import { PlanPreviewPane } from "./PlanPreviewPane";
 
-const filters: PlanFilter[] = ["all", "selected", "conflicts", "deselected"];
-const symbols = { makeDir: "+", copy: "+", replace: "⚠", trash: "✕", rename: "→", keep: "✓" };
+const defaultFilters: PlanFilter[] = ["all", "selected", "conflicts", "deselected"];
+const symbols = { makeDir: "+", copy: "+", replace: "⚠", trash: "✕", rename: "→", move: "→", keep: "✓" };
 const columns = ["select", "action", "source", "target", "size", "status"] as const;
 interface ReviewProps {
   rows: readonly PlanRow[];
@@ -20,6 +20,7 @@ interface ReviewProps {
   onKeeper?: (id: string) => void;
   onExclude?: (id: string) => void;
   gridLabel?: string;
+  filters?: readonly PlanFilter[];
 }
 
 const ReviewRow = memo(function ReviewRow({
@@ -36,12 +37,13 @@ const ReviewRow = memo(function ReviewRow({
 }) {
   const tr = useT();
   const language = useLanguage();
-  const action = tr(row.action === "rename" || row.action === "keep" ? `plan.action.${row.action}` : `sync.kind.${row.action}`);
+  const action = tr(row.action === "rename" || row.action === "keep" || row.action === "move" ? `plan.action.${row.action}` : `sync.kind.${row.action}`);
   const size = row.size === undefined ? "" : formatBytes(row.size, language);
   const conflict = row.blocked ? row.blocked.detail ?? tr(`plan.conflict.${row.blocked.code}`) : null;
-  const status = conflict ? tr("plan.status.blocked", { reason: conflict })
+  const stateText = conflict ? tr("plan.status.blocked", { reason: conflict })
     : row.required ? tr("sync.needed") : row.changed ? tr("plan.status.changed")
     : row.informational && row.action === "rename" ? tr("plan.status.unchanged") : "";
+  const status = [stateText, row.note].filter(Boolean).join(" · ");
   return (
     <div role="row" id={id} aria-rowindex={index + 2} aria-selected={selectable(row) ? checked : undefined}
       aria-label={tr("plan.row.label", { action, source: row.source ?? row.label, target: row.target ?? "", size, status, selection: selectable(row) ? tr(checked ? "plan.filter.selected" : "plan.filter.deselected") : "" })}
@@ -56,7 +58,7 @@ const ReviewRow = memo(function ReviewRow({
       <div role="gridcell" title={row.target}>{row.target}</div>
       <div role="gridcell">{size}</div>
       <div role="gridcell" title={status}>
-        {conflict ? <span className="field-error"><span aria-hidden="true">⚠ </span>{status}</span> : status}
+        {conflict ? <span className="field-error"><span aria-hidden="true">⚠ </span>{status}</span> : row.unassigned ? <span><span aria-hidden="true">– </span>{status}</span> : status}
         {row.changed && reset ? <button type="button" tabIndex={-1} className="tb small" onClick={() => reset(row.id)}>{tr("plan.row.reset")}</button> : null}
         {row.keeperEligible && keeper ? <button type="button" tabIndex={-1} className="tb small" onClick={() => keeper(row.id)}>{tr("plan.keeper.make")}</button> : null}
         {row.blocked?.code === "nameDuplicate" && exclude && !deselected ? <button type="button" tabIndex={-1} className="tb small" onClick={() => exclude(row.id)}>{tr("plan.row.exclude")}</button> : null}
@@ -66,7 +68,7 @@ const ReviewRow = memo(function ReviewRow({
 });
 
 export function PlanReviewBody(props: ReviewProps) {
-  const { rows, deselected, onCurrent, onSelection, onKeeper, onEdit } = props;
+  const { rows, deselected, onCurrent, onSelection, onKeeper, onEdit, filters = defaultFilters } = props;
   const tr = useT();
   const prefix = useId();
   const grid = useRef<HTMLDivElement>(null);

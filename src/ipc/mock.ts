@@ -1,5 +1,7 @@
+import { sortMatcher, validSortSettings } from "./sortMock";
+import type { SortPlan, SortRow } from "./types";
 import { classify as classifyKind, decodeHead } from "./fileKindMock";
-import { extensionOnlyReason } from "../state/paths";
+import { extensionOnlyReason, isTrashPath } from "../state/paths";
 import { checkExclusionPattern, compileExclusions, defaultExclusions, validPlace, builtinRules } from "../settings/exclusions";
 import { ignoreHit, includePaths, readIgnore, type IgnoreFile } from "./exclusionMock";
 import { createTerminalMock } from "./terminalMock";
@@ -153,6 +155,7 @@ interface Node {
   /** Inhaltsstand einer Datei (Standard 0): gleiche Größe, aber anderer Stand = anderer Inhalt. */
   version?: number;
   ignoreText?: string;
+  exifOriginal?: string;
 }
 
 /**
@@ -734,13 +737,13 @@ function sampleTree(home: string, now: number, samples = false, compareDemo = fa
       file("Bericht 2026-02.txt", 3_100),
       file("Bericht 2026-10.txt", 3_400),
     ]),
-    dir("Bilder", [file("urlaub-2026.jpg", 4_200_000), file("familie.png", 2_200_000), file("Größenvergleich.png", 510_000)]),
+    dir("Bilder", [{ ...file("urlaub-2026.jpg", 4_200_000), exifOriginal: "2026:08:19 15:32:11" }, file("familie.png", 2_200_000), file("Größenvergleich.png", 510_000)]),
     dir("Downloads", [
       file("Datei1.txt", 12),
       file("Datei2.txt", 21),
       file("Datei10.txt", 105),
-      file("foto-0412.jpg", 3_400_000),
-      file("foto-0413.jpg", 3_100_000),
+      { ...file("foto-0412.jpg", 3_400_000), exifOriginal: "2024:03:05 10:00:00" },
+      { ...file("foto-0413.jpg", 3_100_000), exifOriginal: "2024:04:13 14:25:00" },
       file("anleitung.pdf", 980_000),
       demoArchive("rezept-paket.tar.gz", 730_000, now),
       file("setup.AppImage", 129_000_000),
@@ -1014,6 +1017,7 @@ function cloneNode(node: Node, name: string): Node {
   if (node.archive) copy.archive = cloneNode(node.archive, "");
   if (node.version) copy.version = node.version;
   if (node.ignoreText !== undefined) copy.ignoreText = node.ignoreText;
+  if (node.exifOriginal !== undefined) copy.exifOriginal = node.exifOriginal;
   return copy;
 }
 
@@ -1061,6 +1065,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const handlers = new Set<(event: CoreEvent) => void>();
   const statuses = new Map<number, JobStatus>();
   const jobs = new Map<number, Job>();
+  const sortPlans = new Map<string, { plan: SortPlan; identities: Map<string, Node> }>();
+  let nextSortToken = 1;
   const trashed = new Map<string, { originalPath: string; node: Node }>();
   const deletePlans = new Map<string, { paths: string[]; connectionId: string | null; profileId: string | null }>();
   let settings: Settings | null = options.initialSettings ? structuredClone(options.initialSettings) : null;
@@ -3215,7 +3221,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       pendingErrors.get(id)?.("abort"); pendingErrors.delete(id);
       job.gate?.();
       const warning = job.inFlight?.commit() ?? null; // fortsetzbare Teildatei samt Hinweis
-      publish(id, {
+      if (statusOf(id).title?.kind !== "sort") publish(id, {
         state: "cancelled",
         bytesPerSecond: 0,
         ...(warning ? { warnings: [...statusOf(id).warnings, warning] } : {}),
@@ -3243,7 +3249,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
-          version: 8,
+          version: 9,
           exclusions: defaultExclusions,
           verifyPolicy: "auto",
           theme: "schiefer",
@@ -3254,6 +3260,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           fontWeight: "normal",
           language: "auto",
           savedFilters: [],
+          sort: { rules: [] },
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
         };
@@ -3263,6 +3270,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
 
     async saveSettings(next): Promise<void> {
+      if (next.sort && !validSortSettings(next.sort)) throw new CoreError("Invalid sort settings", "invalidSettings");
       const exclusions = next.exclusions ?? defaultExclusions;
       const ids = [...exclusions.rules, ...exclusions.builtin].map(rule => rule.id);
       if (exclusions.rules.length > 150 || exclusions.builtin.length > 40 || new Set(ids).size !== ids.length
@@ -3529,6 +3537,179 @@ export function createMockApi(options: MockOptions = {}): MockApi {
 
     async searchClose(id): Promise<void> {
       if (!searches.delete(id)) throw searchGone();
+    },
+
+    async sortPlan(rawSource, rawTarget, names) {
+      const place = (path: string) => {
+        if (!path.startsWith("/") || path === "/" || isArchivePath(path) || isTrashPath(path)) throw new CoreError("unsupportedPlace", "unsupported");
+        return resolvePath(path);
+      };
+      const source = place(rawSource);
+      const targetRoot = place(rawTarget);
+      const from = needDir(source).children!;
+      const to = needDir(targetRoot).children!;
+      const rules = settings?.sort?.rules ?? [];
+      const match = sortMatcher(rules, new Date(clock()));
+      const ruleSettings = settings?.exclusions ?? defaultExclusions;
+      const exclusions = compileExclusions(ruleSettings, [source, targetRoot]);
+      const marker = exclusions.marker(source, [...from.keys()]);
+      if (marker && "marker" in marker.kind) throw new CoreError("projectFolder", "projectFolder", marker.kind.marker.label);
+      if (exclusions.marker(targetRoot, [...to.keys()]) || exclusions.entry(targetRoot, basename(targetRoot), true)) {
+        throw new CoreError("targetExcluded", "targetExcluded");
+      }
+      const ignore = ruleSettings.useGitignore ? readIgnore(source, ignoreText(source), exclusions.tally, { used: 0 }) : null;
+      const ignoreUnverified = ruleSettings.useGitignore && (exclusions.tally.gitignoreTruncated || (from.has(".gitignore") && !ignore));
+      const rows: SortRow[] = [];
+      const identities = new Map<string, Node>();
+      const skipped = { folders: 0, links: 0, special: 0, hidden: 0, excluded: 0, unrepresentable: 0 };
+      const profile = nameProfile(targetRoot);
+      const key = (value: string) => profile === "compatible" ? value.toLowerCase() : value;
+      const reserved = new Set<string>();
+      const counts = { move: 0, unassigned: 0, blocked: 0 };
+      let truncated: SortPlan["truncated"] = null;
+      const namesToCheck = names === null ? [...from.keys()] : [...new Set(names)];
+      const compareBytes = (a: string, b: string) => {
+        const left = encoder.encode(a), right = encoder.encode(b);
+        for (let index = 0; index < Math.min(left.length, right.length); index++) {
+          if (left[index] !== right[index]) return left[index]! - right[index]!;
+        }
+        return left.length - right.length;
+      };
+      if (!ignoreUnverified) for (const name of namesToCheck.sort(compareBytes)) {
+        const node = from.get(name);
+        if (!node) { skipped.special++; continue; }
+        if (name.startsWith(".")) { skipped.hidden++; continue; }
+        if (node.entry.kind === "dir") { skipped.folders++; continue; }
+        if (node.entry.kind === "symlink") { skipped.links++; continue; }
+        if (node.entry.kind !== "file") { skipped.special++; continue; }
+        if (exclusions.entry(join(source, name), name, false) || (ignore && ignoreHit([ignore], join(source, name), false))) { skipped.excluded++; continue; }
+        const readable = !extensionOnlyReason(source) && !places.networkMounts.some(mount =>
+          mount.mountedAt && (source === mount.mountedAt || source.startsWith(mount.mountedAt + "/")));
+        const row = match({ ...node.entry, exif: node.exifOriginal, readable });
+        row.previewAllowed = readable;
+        const mountPath = (path: string) => [
+          ...places.drives.filter(drive => drive.mounted !== false).map(drive => drive.path),
+          ...places.networkMounts.flatMap(mount => mount.mountedAt ? [mount.mountedAt] : []),
+        ].filter(root => path === root || path.startsWith(root.replace(/\/$/, "") + "/")).sort((a, b) => b.length - a.length)[0] ?? "/";
+        if (row.targetDir) {
+          const destination = join(targetRoot, row.targetDir);
+          if (destination === source) {
+            Object.assign(row, { outcome: "unassigned", targetDir: null, reason: "alreadyInPlace" });
+          } else if (mockNameIssue(name, profile)) {
+            Object.assign(row, { outcome: "blocked", reason: "targetNameInvalid" });
+          } else if (mountPath(source) !== mountPath(destination)) {
+            Object.assign(row, { outcome: "blocked", reason: "differentDrive" });
+          } else if (row.targetDir.split("/").some(part => mockNameIssue(part, profile))) {
+            Object.assign(row, { outcome: "unassigned", targetDir: null, reason: "templateInvalid" });
+          } else {
+            let path = targetRoot;
+            for (const part of row.targetDir.split("/")) {
+              path = join(path, part);
+              const child = find(path);
+              if (child && child.entry.kind !== "dir") {
+                Object.assign(row, { outcome: "blocked", reason: child.entry.kind === "symlink" ? "targetSymlink" : "targetNotFolder" });
+                break;
+              }
+            }
+            const destinationNode = find(destination);
+            row.targetDirExists = !!destinationNode?.children;
+            const reservation = key(join(destination, name));
+            if (row.outcome === "move") {
+              if ([...(destinationNode?.children?.keys() ?? [])].some(value => key(value) === key(name))) {
+                Object.assign(row, { outcome: "blocked", reason: "targetExists" });
+              } else if (reserved.has(reservation)) {
+                Object.assign(row, { outcome: "blocked", reason: "duplicateTarget" });
+              }
+            }
+            if (row.outcome === "move") reserved.add(reservation);
+          }
+        }
+        rows.push(row);
+        counts[row.outcome]++;
+        identities.set(name, node);
+        if (rows.length >= 20_000) { truncated = "rows"; break; }
+      }
+      const token = `sort-${nextSortToken++}`;
+      const plan: SortPlan = { token, source, targetRoot, rows, counts, skipped, truncated, total: rows.length, ignoreUnverified, notes: [] };
+      sortPlans.set(token, { plan, identities });
+      if (sortPlans.size > 8) sortPlans.delete(sortPlans.keys().next().value!);
+      return structuredClone({ ...plan, rows: rows.slice(0, 200) });
+    },
+
+    async sortPlanPage(token, offset, limit) {
+      checkRange(offset, limit);
+      const stored = sortPlans.get(token);
+      if (!stored) throw planGone();
+      return { rows: structuredClone(stored.plan.rows.slice(offset, offset + Math.min(Math.max(1, limit), 1_000))) };
+    },
+
+    async sortRun(token, names) {
+      const stored = sortPlans.get(token);
+      if (!stored) throw planGone();
+      const { plan, identities } = stored;
+      const selected = new Set(names);
+      const rows = plan.rows.filter(row => row.outcome === "move" && selected.has(row.name));
+      if (!rows.length || rows.length !== names.length || selected.size !== names.length) throw new CoreError("sortSelection", "invalidInput");
+      sortPlans.delete(token);
+      const job = newJob(`Einsortieren: ${basename(plan.source)}`, 0, null, { kind: "sort", first: basename(plan.source), more: 0 });
+      void (async () => {
+        const skipped: string[] = [];
+        const warnings: JobStatus["warnings"] = [];
+        const failed: JobStatus["failed"] = [];
+        const pairs: [string, string][] = [];
+        const directories: [string, Node][] = [];
+        let state: JobStatus["state"] = "done";
+        const skip = (path: string, message: string) => { skipped.push(path); warnings.push({ path, message }); };
+        try {
+          for (const row of rows) {
+            await checkpoint(job);
+            await pause(job);
+            await checkpoint(job);
+            const source = join(plan.source, row.name);
+            const node = find(source);
+            if (!node) { skip(source, "sourceMissing"); continue; }
+            if (node !== identities.get(row.name) || node.entry.kind !== "file" || node.entry.size !== row.size || node.entry.modified !== row.modified) {
+              skip(source, "sourceChanged");
+              continue;
+            }
+            let directory = plan.targetRoot;
+            let blocked = false;
+            for (const part of row.targetDir!.split("/")) {
+              const next = join(directory, part);
+              const existing = find(next);
+              if (existing && existing.entry.kind !== "dir") { skip(source, existing.entry.kind === "symlink" ? "targetSymlink" : "targetNotFolder"); blocked = true; break; }
+              if (!existing) {
+                const child: Node = { entry: makeEntry(part, "dir", 0, clock()), children: new Map() };
+                needDir(directory).children!.set(part, child);
+                directories.push([next, child]);
+                changed(directory);
+              }
+              directory = next;
+            }
+            if (blocked) continue;
+            const destination = needDir(directory).children!;
+            if ([...destination.keys()].some(name => nameProfile(directory) === "compatible" ? name.toLowerCase() === row.name.toLowerCase() : name === row.name)) {
+              skip(source, "targetExists");
+              continue;
+            }
+            needDir(plan.source).children!.delete(row.name);
+            destination.set(row.name, node);
+            pairs.push([source, join(directory, row.name)]);
+            changed(plan.source);
+            changed(directory);
+          }
+        } catch (error) {
+          state = error instanceof CancelledSignal ? "cancelled" : "failed";
+          if (state === "failed") failed.push({ path: plan.source, message: "moveFailed" });
+        }
+        if (pairs.length) {
+          const previous = history.length;
+          recordUndo("move", pairs, directories);
+          if (history.length > previous || history[0]?.items[0]?.original === pairs[0]?.[0]) warnings.push({ path: plan.source, message: "undoRecorded" });
+        }
+        publish(job.id, { state, filesDone: pairs.length, donePaths: pairs.map(([source]) => source), skipped, warnings, failed });
+      })();
+      return job.id;
     },
 
     async planSync(compareId, mode, options, selection, baseToken): Promise<SyncPlan> {

@@ -2112,3 +2112,183 @@ fn copy_job_does_not_expose_review_done_paths() {
         .get("donePaths")
         .is_none());
 }
+
+fn saved_sort_rule() -> dualfile_core::sort::SortRule {
+    use dualfile_core::sort::{DateSource, SortRule, SortWhen};
+    SortRule {
+        id: "pictures".into(),
+        name: "Pictures".into(),
+        enabled: true,
+        when: SortWhen {
+            extensions: vec!["jpg".into()],
+            ..Default::default()
+        },
+        date: DateSource::Modified,
+        target: "sorted".into(),
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_plan_token_is_single_use_and_run_does_not_replan() {
+    let f = fixture();
+    f.file("source/a.jpg", "a");
+    f.file("source/b.jpg", "b");
+    let source = f.p("source");
+    let target = f.dir("target");
+    let mut settings = f.state.load_settings().settings;
+    settings.sort.rules.push(saved_sort_rule());
+    f.state.save_settings(&settings).unwrap();
+    let plan = serde_json::to_value(f.state.sort_plan(&source, &target, None).unwrap()).unwrap();
+    let token = plan["token"].as_str().unwrap();
+    f.file("source/new.jpg", "new");
+    fs::remove_file(f.p("source/b.jpg")).unwrap();
+    assert_eq!(
+        f.state
+            .sort_run("missing", vec!["a.jpg".into()])
+            .unwrap_err()
+            .kind,
+        "invalidToken"
+    );
+    assert_eq!(
+        f.state
+            .sort_run(token, vec!["new.jpg".into()])
+            .unwrap_err()
+            .kind,
+        "invalidInput"
+    );
+    assert!(f.state.sort_plan_page(token, 0, 1000).is_ok());
+    let id = f
+        .state
+        .sort_run(token, vec!["a.jpg".into(), "b.jpg".into()])
+        .unwrap();
+    f.finish(id);
+    assert_eq!(
+        f.state
+            .sort_run(token, vec!["a.jpg".into()])
+            .unwrap_err()
+            .kind,
+        "invalidToken"
+    );
+    assert_eq!(f.read("target/sorted/a.jpg"), "a");
+    assert_eq!(f.read("source/new.jpg"), "new");
+    assert!(!std::path::Path::new(&f.p("target/sorted/new.jpg")).exists());
+    let status = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+    assert_eq!(status.done_paths, [f.p("source/a.jpg")]);
+    assert!(status
+        .warnings
+        .iter()
+        .any(|message| message.message == "sourceMissing"));
+    assert!(status
+        .warnings
+        .iter()
+        .any(|message| message.message == "undoRecorded"));
+    assert!(f.drain().iter().any(
+        |event| matches!(event, CoreEventDto::DirChanged { path } if path == &f.p("target/sorted"))
+    ));
+    let history = f.state.undo_list();
+    assert_eq!(history.len(), 1);
+    let restored = f.state.undo_run(history[0].id);
+    assert!(restored.errors.is_empty());
+    assert_eq!(f.read("source/a.jpg"), "a");
+    assert!(!std::path::Path::new(&f.p("target/sorted")).exists());
+}
+
+#[test]
+fn sort_commands_refuse_archive_remote_and_trash() {
+    let f = fixture();
+    let local = f.dir("local");
+    let paths = [
+        format!("archive:{}!/", f.p("archive.zip")),
+        "sftp:missing!/".into(),
+        "trash:/".into(),
+        "/".into(),
+    ];
+    for invalid in paths {
+        for (source, target) in [(&invalid, &local), (&local, &invalid)] {
+            let error = f.state.sort_plan(source, target, None).err().unwrap();
+            assert!(
+                matches!(error.kind.as_str(), "unsupported" | "invalidInput"),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sort_plan_reads_rules_from_saved_settings() {
+    let f = fixture();
+    f.file("source/a.jpg", "a");
+    let target = f.dir("target");
+    let mut settings = f.state.load_settings().settings;
+    let empty =
+        serde_json::to_value(f.state.sort_plan(&f.p("source"), &target, None).unwrap()).unwrap();
+    assert_eq!(empty["counts"]["unassigned"], 1);
+    settings.sort.rules.push(saved_sort_rule());
+    f.state.save_settings(&settings).unwrap();
+    let assigned =
+        serde_json::to_value(f.state.sort_plan(&f.p("source"), &target, None).unwrap()).unwrap();
+    assert_eq!(assigned["rows"][0]["targetDir"], "sorted");
+    settings.sort.rules[0].when = Default::default();
+    assert!(f.state.save_settings(&settings).is_err());
+    let retained = f.state.load_settings().settings;
+    assert_eq!(retained.sort.rules, [saved_sort_rule()]);
+    f.file("source/.git", "");
+    let problem = f
+        .state
+        .sort_plan(&f.p("source"), &target, None)
+        .err()
+        .unwrap();
+    assert_eq!(problem.kind, "projectFolder");
+    assert_eq!(problem.label.as_deref(), Some("exclude.builtin.git.label"));
+}
+
+#[test]
+fn job_status_reports_all_rows_for_sort() {
+    let f = fixture();
+    let report = ops::OpReport {
+        done: (0..20_000)
+            .map(|id| VPath::local(f.p(&format!("done/{id}"))).unwrap())
+            .collect(),
+        skipped: (0..20_000)
+            .map(|id| VPath::local(f.p(&format!("skipped/{id}"))).unwrap())
+            .collect(),
+        warnings: (0..20_000)
+            .map(|id| {
+                (
+                    VPath::local(f.p(&format!("skipped/{id}"))).unwrap(),
+                    "sourceChanged".into(),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+    lock(&f.state.shared.metas).insert(
+        1,
+        JobMeta {
+            name: "Sort".into(),
+            title: Some(JobTitleDto::new("sort", "source", 0)),
+            dirs: vec![],
+            undo: false,
+        },
+    );
+    let dto = f.state.shared.status_dto(
+        1,
+        &JobStatus {
+            state: JobState::Done,
+            files_done: 0,
+            name_scan_entries: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            bytes_per_second: 0.0,
+            report: Some(Arc::new(report)),
+            eta_seconds: None,
+            queue_position: None,
+            lane: None,
+        },
+    );
+    assert_eq!(
+        (dto.done_paths.len(), dto.skipped.len(), dto.warnings.len()),
+        (20_000, 20_000, 20_000)
+    );
+}

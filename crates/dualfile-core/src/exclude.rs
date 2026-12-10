@@ -513,6 +513,21 @@ impl Glob {
     }
 }
 
+pub(crate) struct NameGlob(Glob);
+
+impl NameGlob {
+    pub(crate) fn new(pattern: &str, ignore_case: bool) -> Result<Self, GlobIssue> {
+        if let Some(issue) = check_pattern(pattern, true) {
+            return Err(issue);
+        }
+        Glob::new(pattern, ignore_case, 128).map(Self)
+    }
+
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        self.0.matches(name, name)
+    }
+}
+
 pub fn check_pattern(pattern: &str, marker: bool) -> Option<GlobIssue> {
     if marker && pattern.len() > 128 {
         return Some(GlobIssue::TooLong);

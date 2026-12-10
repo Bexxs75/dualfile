@@ -21,9 +21,10 @@ static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
 /// version 4 the SSH transport (old profiles default to Builtin), version 5 checksum policy, version 6 system mount profiles (optional system_url).
 /// Version 7 added the thumbnail settings (`thumb_*`).
 /// Version 8 added the exclusion rules.
+/// Version 9 added the sort rules.
 /// Older files load unchanged with empty lists and are rewritten as the current version on
 /// the next save.
-pub const SETTINGS_VERSION: u32 = 8;
+pub const SETTINGS_VERSION: u32 = 9;
 /// Choices for `thumb_size` (small, medium, large).
 pub const THUMB_SIZES: [&str; 3] = ["s", "m", "l"];
 /// Allowed values of `thumb_max_file_mb`: the largest image file read for a thumbnail.
@@ -182,6 +183,7 @@ pub struct Settings {
     pub font_weight: String,
     pub language: String,
     pub exclusions: crate::exclude::ExclusionSettings,
+    pub sort: crate::sort::SortSettings,
     pub saved_filters: Vec<SavedFilter>,
     pub bookmarks: Vec<Bookmark>,
     pub session: Session,
@@ -260,6 +262,7 @@ impl Default for Settings {
             font_weight: "normal".into(),
             language: "auto".into(),
             exclusions: Default::default(),
+            sort: Default::default(),
             saved_filters: vec![],
             bookmarks: vec![],
             session: Session::default(),
@@ -662,6 +665,13 @@ pub fn load_with_diagnostics(
                 }
                 settings
             }),
+        sort: obj.remove("sort").map_or_else(Default::default, |value| {
+            let (sort, repaired) = crate::sort::SortSettings::repair(value);
+            if repaired {
+                fixes.push("sort".into());
+            }
+            sort
+        }),
         saved_filters: load_saved_filters(&mut obj, &mut fixes),
         bookmarks: field(&mut obj, "bookmarks", d.bookmarks.clone(), &mut fixes),
         session: field(&mut obj, "session", d.session.clone(), &mut fixes),
@@ -1084,10 +1094,19 @@ mod tests {
     }
 
     #[test]
+    fn settings_v8_migrates_with_empty_sort_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
+        let (settings, outcome) = load(dir.path());
+        assert!(matches!(outcome, LoadOutcome::Migrated { from: 8, to: 9 }));
+        assert!(settings.sort.rules.is_empty());
+    }
+
+    #[test]
     fn saved_filters_default_roundtrip_and_repairs() {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":8}"#);
+        write(dir.path(), r#"{"version":9}"#);
         let (settings, outcome) = load(dir.path());
         assert!(settings.saved_filters.is_empty());
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -1190,7 +1209,7 @@ mod tests {
         let legacy: Settings = serde_json::from_str("{}").unwrap();
         assert!(legacy.spring_load);
         assert_eq!(legacy.spring_load_delay_ms, 1250);
-        write(dir.path(), r#"{"version":8}"#);
+        write(dir.path(), r#"{"version":9}"#);
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(settings.spring_load);
@@ -1235,7 +1254,7 @@ mod tests {
     #[test]
     fn parent_entry_defaults_and_roundtrips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":8}"#);
+        write(dir.path(), r#"{"version":9}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(settings.show_parent_entry);
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -1336,7 +1355,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), r#"{"version":7,"theme":"papier"}"#);
         let (mut settings, outcome) = load(dir.path());
-        assert_eq!(outcome, LoadOutcome::Migrated { from: 7, to: 8 });
+        assert_eq!(
+            outcome,
+            LoadOutcome::Migrated {
+                from: 7,
+                to: SETTINGS_VERSION
+            }
+        );
         assert_eq!(settings.theme, "papier");
         assert_eq!(settings.exclusions, Default::default());
         let good = serde_json::json!({
@@ -1639,7 +1664,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r##"{"version":8,"theme":"papier","future_flag":{"a":1},
+            r##"{"version":9,"theme":"papier","future_flag":{"a":1},
                 "bookmarks":[{"name":"x","path":"/x","color":"#112233","order":0,"icon":"star"}],
                 "session":{"windows":[{"tabs":[{"path":"/a","pinned":true}],"zoom":2}],"extra":1}}"##,
         );
@@ -1655,7 +1680,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r#"{"version":8,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
+            r#"{"version":9,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
         );
         let (s, o) = load(dir.path());
         assert_eq!(o, LoadOutcome::Loaded);
@@ -1685,7 +1710,7 @@ mod tests {
         }
         // Gültige Großschreibung bleibt unverändert.
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r##"{"version":8,"accent":"#AbCdEf"}"##);
+        write(dir.path(), r##"{"version":9,"accent":"#AbCdEf"}"##);
         let (s, o) = load(dir.path());
         assert_eq!((s.accent.as_str(), o), ("#AbCdEf", LoadOutcome::Loaded));
     }
@@ -2269,7 +2294,7 @@ mod sidebar_tests {
     fn discovery_is_opt_in_and_round_trips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!Settings::default().sidebar_discovery);
-        fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":9}"#).unwrap();
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(!settings.sidebar_discovery);
@@ -2291,7 +2316,7 @@ mod sidebar_tests {
     #[test]
     fn old_files_default_silently_and_bad_fields_repair() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":9}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.sidebar_mode, "full");
@@ -2325,7 +2350,7 @@ mod sidebar_tests {
     fn settings_window_size_defaults_and_repairs() {
         let dir = tempfile::tempdir().unwrap();
         // An older file without the fields loads silently with the defaults.
-        fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":9}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.settings_window_size_mode, "ask");
@@ -2333,7 +2358,7 @@ mod sidebar_tests {
         // A valid remembered size and mode round-trip.
         fs::write(
             dir.path().join("settings.json"),
-            r#"{"version":8,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
+            r#"{"version":9,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
         )
         .unwrap();
         let (s, outcome) = load(dir.path());

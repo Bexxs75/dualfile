@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppState, useController, useT } from "../../app/context";
 import { isFinished } from "../../state/operations";
-import { executableRows, type PlanRow, type PlanSelection } from "../../state/planReview";
+import { executableRows, type PlanFilter, type PlanRow, type PlanSelection } from "../../state/planReview";
 import { Modal } from "../Modal";
 import { useDialogFocus } from "../dialogs/useDialogFocus";
 import { PlanReport, type RowResult } from "./PlanReport";
@@ -14,10 +14,11 @@ interface PlanAttempt {
 }
 
 interface Props {
-  kind: "rename" | "trash";
+  kind: "rename" | "trash" | "sort";
   rows: readonly PlanRow[];
   deselected: PlanSelection;
   onSelection: (selection: Set<string>) => void;
+  onBack?: () => void;
   onClose: (completed: boolean) => void;
   onRun: (rows: readonly PlanRow[], attempt: PlanAttempt) => Promise<RowResult[] | null>;
   onEdit?: (id: string, value: string) => void;
@@ -25,11 +26,15 @@ interface Props {
   onExclude?: (id: string) => void;
   onKeeper?: (id: string) => void;
   limit?: boolean;
+  limitTime?: boolean;
+  notice?: string;
+  filters?: readonly PlanFilter[];
+  undo?: boolean;
   loading?: string;
   error?: string | null;
 }
 
-export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose, onRun, limit, loading, error, ...actions }: Props) {
+export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose, onBack, onRun, limit, limitTime, notice, undo = true, loading, error, ...actions }: Props) {
   const tr = useT();
   const controller = useController();
   const [current, setCurrent] = useState<string | null>(null);
@@ -89,17 +94,19 @@ export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose,
         onClick={() => writing && jobId !== undefined ? void controller.api.cancelJob(jobId).catch(error => setSubmitError(controller.describeError(error))) : close()}>
         {results ? tr("action.close") : tr("action.cancel")}
       </button>
-      {kind === "rename" && !results && !busy ? <button type="button" className="tb" onClick={close}>{tr("action.back")}</button> : null}
+      {kind !== "trash" && !results && !busy ? <button type="button" className="tb" onClick={onBack ?? close}>{tr("action.back")}</button> : null}
       {!results && !busy ? <button type="button" className={kind === "trash" ? "tb warn" : "tb"}
         disabled={!!loading || !!error || executable.length === 0} onClick={() => void submit()}>
         {tr(`plan.confirm.${kind}`, { count: executable.length })}
       </button> : null}
     </>}>
     <div ref={anchor}>
+      {notice ? <p>{notice}</p> : null}
+      {limitTime ? <p className="muted">{tr("plan.limit.time", { count: rows.length })}</p> : null}
       {limit ? <p className="muted">{tr("plan.limit", { count: rows.length })}</p> : null}
       {loading ? <p role="status">{loading}</p> : null}
       {error || submitError ? <p className="field-error" role="alert">{error ?? submitError}</p> : null}
-      {results ? <PlanReport results={results} undo /> : busy ? <progress aria-label={tr("sync.running")}
+      {results ? <PlanReport results={results} undo={undo} /> : busy ? <progress aria-label={tr("sync.running")}
         max={status?.bytesTotal || undefined} value={status?.bytesTotal ? status.bytesDone : undefined} /> : <>
         {kind === "trash" && executable.length > 0 ? <p className="sync-danger"><span aria-hidden="true">⚠ </span>{tr("sync.warn.destructive")}</p> : null}
         <PlanReviewBody rows={rows} deselected={deselected} current={current} onCurrent={setCurrent} onSelection={onSelection} {...actions} />

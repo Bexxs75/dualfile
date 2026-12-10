@@ -1186,3 +1186,32 @@ pub async fn places_save_connection(
     job_main_window(window.label())?;
     run(state, move |s| s.places_save_connection(&key)).await
 }
+
+#[tauri::command]
+pub async fn sort_plan(
+    state: Shared<'_>,
+    source: String,
+    target_root: String,
+    names: Option<Vec<String>>,
+) -> Result<crate::sort::SortPlanDto, UiError> {
+    run(state, move |s| s.sort_plan(&source, &target_root, names)).await
+}
+
+#[tauri::command]
+pub async fn sort_plan_page(
+    state: Shared<'_>,
+    token: String,
+    offset: u64,
+    limit: u64,
+) -> Result<crate::sort::SortPlanPageDto, UiError> {
+    run(state, move |s| s.sort_plan_page(&token, offset, limit)).await
+}
+
+#[tauri::command]
+pub async fn sort_run(
+    state: Shared<'_>,
+    token: String,
+    names: Vec<String>,
+) -> Result<u64, UiError> {
+    run(state, move |s| s.sort_run(&token, names)).await
+}

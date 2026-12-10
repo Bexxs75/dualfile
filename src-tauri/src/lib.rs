@@ -37,6 +37,7 @@ mod regex_tools;
 mod search;
 mod settings_window;
 mod similar_space;
+mod sort;
 mod space;
 #[cfg(unix)]
 mod ssh_prompt;
@@ -425,6 +426,9 @@ pub fn run() {
             commands::plan_sync,
             commands::sync_plan_page,
             commands::run_sync,
+            commands::sort_plan,
+            commands::sort_plan_page,
+            commands::sort_run,
             commands::diff_files,
             commands::search_start,
             commands::search_page,

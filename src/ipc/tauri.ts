@@ -17,7 +17,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export function toCoreError(error: unknown): CoreError {
   if (error instanceof CoreError) return error;
   if (isRecord(error) && typeof error.message === "string") {
-    return new CoreError(error.message, typeof error.kind === "string" ? error.kind : "io");
+    return new CoreError(error.message, typeof error.kind === "string" ? error.kind : "io", typeof error.label === "string" ? error.label : undefined);
   }
   if (typeof error === "string" && error !== "") return new CoreError(error, "io");
   return new CoreError("Unbekannter Fehler", "io");
@@ -242,6 +242,9 @@ export function createTauriApi(): DualfileApi {
     planSync: (compareId, mode, options, selection, baseToken) =>
       call("plan_sync", { compareId, mode, options, selection: selection ?? null, ...(baseToken ? { baseToken } : {}) }),
     syncPlanPage: (token, offset, limit) => call("sync_plan_page", { token, offset, limit }),
+    sortPlan: (source, targetRoot, names) => call("sort_plan", { source, targetRoot, names }),
+    sortPlanPage: (token, offset, limit) => call("sort_plan_page", { token, offset, limit }),
+    sortRun: (token, names) => call("sort_run", { token, names }),
     runSync: (token) => call("run_sync", { token }),
     diffFiles: (left, right, options) => call("diff_files", { left, right, options }),
     searchStart: (root, options) => call("search_start", { root, options }),

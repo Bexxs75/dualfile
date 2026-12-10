@@ -7,6 +7,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Added
 
+- Sort files into folders by rules (extension, name pattern, file type, date, size) with a review before anything moves; unclear files stay unassigned and are never guessed (#87).
+- Template ‘Photos by year/month’ sorts photos by their EXIF capture date (#87).
+- Sorting uses same-mount moves on Linux. A concurrently substituted entry can become briefly visible at the destination before validation and rollback. Rollback has its own race and can fail, for example when the original name has been occupied again. The report identifies failed rollbacks (#87).
+
 - Multi-rename, folder sync and duplicate cleanup now show a review dialog before anything changes: one row per item with source and target, rows can be deselected, conflicts are marked and a file preview is always visible (#86).
 - Rename targets can be corrected in the review (#86).
 - In duplicate cleanup, a file can be kept in addition to the chosen one (#86).

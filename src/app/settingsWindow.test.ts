@@ -345,3 +345,16 @@ test.each(["C:/work", "D:\\work"])("active exclusion place accepts Windows drive
   activeTabOf(state, state.active).path = path;
   expect(activeExclusionPlace(state)).toBe(path);
 });
+
+test("settings_window_save_keeps_sort_rules", async () => {
+  const { emptySortWhen } = await import("../ipc/sortMock");
+  const b = await bridge();
+  const sort = { rules: [{ id: "sort", enabled: true, name: "Images", when: { ...emptySortWhen(), kinds: ["image"] }, date: "exif" as const, target: "{YYYY}/{MM}" }] };
+  b.runtime.controller.updateSettings(settings => ({ ...settings, sort }));
+  b.receive({ session: "s1", seq: 1, kind: "patch", patch: { fontSize: 18 } });
+  await tick();
+  await b.runtime.controller.saveNow();
+  expect((await b.api.loadSettings()).settings.sort).toEqual(sort);
+  expect(b.push.mock.lastCall?.[0].settings).not.toHaveProperty("sort");
+  b.stop();
+});

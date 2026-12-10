@@ -506,6 +506,7 @@ export interface ExclusionSummary extends ExclusionStatus {
 export interface Settings {
   exclusions: ExclusionSettings;
   savedFilters?: SavedFilter[];
+  sort?: SortSettings;
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
   sidebarCollapsed?: string[];
@@ -900,4 +901,55 @@ export interface FileKindsAnswer {
   reason?: "network" | "remote" | "archive" | "trash" | "unknown" | null;
   kinds: ({ kind: FileKindId; source: "content" | "extension" } | null)[];
   budgetExceeded: boolean;
+}
+
+export interface SortWhen {
+  extensions: string[];
+  namePattern: string | null;
+  ignoreCase: boolean;
+  kinds: string[];
+  sizeMin: number | null;
+  sizeMax: number | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+}
+export interface SortRule {
+  id: string;
+  enabled: boolean;
+  name: string;
+  when: SortWhen;
+  date: "exif" | "modified";
+  target: string;
+}
+export interface SortSettings { rules: SortRule[] }
+export type SortReason = "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
+  "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
+  "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |
+  "sourceChanged" | "sourceMissing" | "rolledBack" | "rollbackFailed" | "moveFailed" | "cleanupFailed" | "unsupportedPlace";
+export interface SortRow {
+  name: string;
+  size: number;
+  modified: number | null;
+  outcome: "move" | "unassigned" | "blocked";
+  ruleId: string | null;
+  ruleName: string | null;
+  targetDir: string | null;
+  targetDirExists: boolean | null;
+  reason: SortReason | null;
+  dateText: string | null;
+  previewAllowed?: boolean;
+}
+export interface SortPlan {
+  token: string;
+  source: string;
+  targetRoot: string;
+  resolvedSource?: string;
+  resolvedTargetRoot?: string;
+  total: number;
+  truncated: "rows" | "time" | null;
+  counts: { move: number; unassigned: number; blocked: number };
+  skipped: { folders: number; links: number; special: number; hidden: number; excluded: number; unrepresentable: number };
+  notes: { ruleName: string; reason: "invalidRule" }[];
+  ignoreUnverified: boolean;
+  rows: SortRow[];
 }

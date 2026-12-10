@@ -63,3 +63,13 @@ test("blocked_sync_copy_does_not_reenable_a_deselected_parent", async () => {
   expect(rows[0]?.required).toBe(false);
   expect(executableRows(rows, unchecked)).toEqual([]);
 });
+
+test("unassigned_rows_are_never_executable", () => {
+  const row: PlanRow = { id: "unclear", label: "unclear", action: "move", kind: "file", required: false, danger: false, editable: false, blocked: null, informational: true, unassigned: true };
+  expect(executableRows([row], new Set())).toEqual([]);
+});
+
+test("filter_unassigned_lists_only_informational_rows", () => {
+  const row: PlanRow = { id: "unclear", label: "unclear", action: "move", kind: "file", required: false, danger: false, editable: false, blocked: null, informational: true, unassigned: true };
+  expect(filterRows([row, { ...row, id: "move", unassigned: false, informational: false }], new Set(), "unassigned")).toEqual([row]);
+});

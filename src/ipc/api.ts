@@ -41,6 +41,8 @@ import type {
   SyncOptions,
   SyncPlan,
   SyncPlanPage,
+  SortPlan,
+  SortRow,
   TrustDecision,
 } from "./types";
 
@@ -57,6 +59,7 @@ export class CoreError extends Error {
   constructor(
     message: string,
     public readonly kind: string = "io",
+    public readonly label?: string,
   ) {
     super(message);
   }
@@ -277,6 +280,9 @@ export interface DualfileApi extends SystemApi {
    * wird das Ziel neu geprüft: Abweichung = übersprungen (`skipped`, Hinweis in `warnings`). Ein
    * geplantes Überschreiben fragt über die Konfliktbrücke (`conflict`-Ereignis, `answerConflict`).
    */
+  sortPlan(source: string, targetRoot: string, names: readonly string[] | null): Promise<SortPlan>;
+  sortPlanPage(token: string, offset: number, limit: number): Promise<{ rows: SortRow[] }>;
+  sortRun(token: string, names: string[]): Promise<number>;
   runSync(token: string): Promise<number>;
   /**
    * Zeilenweiser Vergleich zweier Textdateien (Antwort begrenzt auf `DIFF_MAX_BYTES` und

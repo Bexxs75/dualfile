@@ -904,7 +904,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   type PaneTargets = { w: WinIdx; path: string; tabIdentity: symbol; marked: boolean; focused: boolean; paths: string[] };
-  type TargetDialog = Extract<Dialog, { kind: "trashConfirm" | "delete" | "transfer" | "rename" | "multiRename" | "pack" }>;
+  type TargetDialog = Extract<Dialog, { kind: "trashConfirm" | "delete" | "transfer" | "rename" | "multiRename" | "pack" | "sort" }>;
   const capturedTargets = new WeakMap<TargetDialog, PaneTargets | null>();
 
   function captureTargets(w: WinIdx, paths: string[], focused = false): PaneTargets {
@@ -939,6 +939,19 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   function confirmTargets(dialog: TargetDialog): boolean {
+    if (dialog.kind === "sort") {
+      const captured = capturedTargets.get(dialog);
+      if (captured) {
+        const tab = activeTabOf(get(), captured.w);
+        const marks = tab.selection.selected;
+        const names = dialog.names ?? [];
+        if (tab.identity === captured.tabIdentity && tab.path === captured.path
+          && marks.size === names.length && names.every(name => marks.has(name))) return true;
+      }
+      dispatch({ type: "dialog", dialog: null });
+      toast(tr("filters.selectionChanged"), "error");
+      return false;
+    }
     const captured = capturedTargets.get(dialog);
     if (captured === null || (captured && stillTargets(captured, dialog.kind === "multiRename"))) return true;
     dispatch({ type: "dialog", dialog: null });
@@ -1106,6 +1119,43 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const dir = activeTabOf(get(), w).path;
     openTargetConfirmation({ kind: "multiRename", w, dir, sources, existing: get().listings[w].entries.map(e => e.name) },
       captureTargets(w, sources.map(({ name }) => joinPath(dir, name))));
+  }
+
+  type SortDialog = Extract<Dialog, { kind: "sort" }>;
+  const sortOtherTarget = new WeakMap<SortDialog, PaneTargets>();
+
+  function canSort(w: WinIdx = get().active): boolean {
+    const dir = activeTabOf(get(), w).path;
+    return dir.startsWith("/") && dir !== "/" && !isArchivePath(dir) && !isTrashPath(dir)
+      && !readOnlyPlace(dir) && !get().listings[w].loading && !get().listings[w].error;
+  }
+
+  function openSort(w: WinIdx = get().active): void {
+    if (!canSort(w)) { toast(tr("sort.error.unsupportedPlace"), "error"); return; }
+    const tab = activeTabOf(get(), w);
+    const names = [...tab.selection.selected];
+    const other = otherWindow(w);
+    const otherCapture = canSort(other) ? captureTargets(other, []) : null;
+    const dialog: SortDialog = { kind: "sort", w, dir: tab.path, names: names.length ? names : null, other: otherCapture?.path ?? null };
+    if (otherCapture) sortOtherTarget.set(dialog, otherCapture);
+    openTargetConfirmation(dialog, captureTargets(w, names.map(name => joinPath(tab.path, name))));
+  }
+
+  function confirmSortTargets(dialog: SortDialog, target: string): boolean {
+    if (get().dialog !== dialog || !confirmTargets(dialog)) return false;
+    if (target === dialog.dir) return canSort(dialog.w);
+    const other = sortOtherTarget.get(dialog);
+    if (other && target === other.path && stillTargets(other) && canSort(other.w)) return true;
+    dispatch({ type: "dialog", dialog: null });
+    toast(tr("filters.selectionChanged"), "error");
+    return false;
+  }
+
+  async function prepareSort(dialog: SortDialog, target: string, rules: NonNullable<Settings["sort"]>, signal: AbortSignal) {
+    if (signal.aborted || !confirmSortTargets(dialog, target)) return null;
+    await saveNow(true);
+    if (signal.aborted || get().settings.sort !== rules || !confirmSortTargets(dialog, target)) return null;
+    return api.sortPlan(dialog.dir, target, dialog.names);
   }
 
   function confirmMultiRenameTargets(dialog: Extract<Dialog, { kind: "multiRename" }>): boolean {
@@ -1417,6 +1467,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return void goUp(w);
       case "rename":
         return openRename();
+      case "sortRules":
+        return openSort(w);
       case "multiRename":
         return openMultiRename();
       case "pack":
@@ -2173,6 +2225,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     extractArchiveFile,
     submitPack,
     inArchive,
+    canSort,
+    openSort,
+    prepareSort,
+    confirmSortTargets,
+    waitForJob,
+    reloadMatching,
     confirmMultiRenameTargets,
     submitMultiRename,
     finishMultiRename,

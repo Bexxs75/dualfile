@@ -26,7 +26,7 @@ export function PlanPreviewPane({ row }: { row: PlanRow | undefined }) {
   const [results, setResults] = useState<{ items: typeof items; values: Map<string, ThumbState> }>();
 
   useEffect(() => {
-    const candidates = items.filter(item => row?.kind === "file" && local(item.path) && supported(item.path))
+    const candidates = items.filter(item => row?.previewAllowed !== false && row?.kind === "file" && local(item.path) && supported(item.path))
       .map(item => ({ key: item.side, path: item.path, size: item.size ?? 0 }));
     if (!candidates.length) return;
     let closed = false;
@@ -53,15 +53,16 @@ export function PlanPreviewPane({ row }: { row: PlanRow | undefined }) {
       unsubscribe();
       loader.dispose();
     };
-  }, [api, items, maxMb, row?.kind]);
+  }, [api, items, maxMb, row?.kind, row?.previewAllowed]);
 
   return (
     <aside className="plan-preview" aria-label={tr("plan.preview.title")}>
       <strong>{tr("plan.preview.title")}</strong>
-      {row?.action === "rename" && row.target ? <p>{row.source} → {row.target}</p> : null}
+      {row?.note ? <p>{row.note}</p> : null}
+      {(row?.action === "rename" || row?.action === "move") && row.target ? <p>{row.source} → {row.target}</p> : null}
       {items.map(item => {
         const result = results?.items === items ? results.values.get(item.side) : undefined;
-        const status = !local(item.path) ? "remote_off" : !supported(item.path) || row?.kind !== "file" ? "unsupported" : result?.kind ?? "loading";
+        const status = row?.previewAllowed === false || !local(item.path) ? "remote_off" : !supported(item.path) || row?.kind !== "file" ? "unsupported" : result?.kind ?? "loading";
         const group = row?.kind === "dir" ? "folder" : groupsByExtension.get(extension(item.path));
         return (
           <section key={item.side}>

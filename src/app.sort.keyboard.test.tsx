@@ -1,0 +1,36 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { expect, test } from "vitest";
+import { emptySortWhen } from "./ipc/sortMock";
+import type { SortRule } from "./ipc/types";
+import { DOCS, setupApp } from "./test-utils";
+
+test("sort_has_accessible_names_and_roles", async () => {
+  const first: SortRule = { id: "first", enabled: true, name: "Erste", when: { ...emptySortWhen(), extensions: ["txt"] }, date: "modified", target: "Sorted" };
+  const last = { ...first, id: "last", name: "Letzte" };
+  const app = await setupApp({ left: DOCS, settings: { sort: { rules: [first, last] } } });
+  await app.user.click(screen.getByRole("button", { name: "Werkzeuge" }));
+  await app.user.click(screen.getByRole("menuitem", { name: "Einsortieren nach Regeln …" }));
+  const dialog = screen.getByRole("dialog", { name: /Einsortieren in/ });
+  expect(within(dialog).getByRole("button", { name: "Abbrechen" })).toHaveFocus();
+  const lastGroup = within(dialog).getByRole("group", { name: "Letzte" });
+  const up = within(lastGroup).getByRole("button", { name: "Regel Letzte nach oben" });
+  await app.user.click(up);
+  await waitFor(() => expect(up).toHaveFocus());
+  expect(up).toHaveAttribute("aria-disabled", "true");
+  expect(await within(dialog).findByText("Regel Letzte, Position 1")).toHaveAttribute("role", "status");
+  await app.user.click(within(lastGroup).getByRole("button", { name: "Regel Letzte entfernen" }));
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Regel Erste entfernen" })).toHaveFocus());
+  await app.user.click(within(dialog).getByRole("button", { name: "Plan prüfen …" }));
+  const plan = await screen.findByRole("alertdialog", { name: "Einsortierplan prüfen" });
+  await app.user.click(within(plan).getByRole("row", { name: /notizen.txt/ }));
+  const grid = within(plan).getByRole("grid");
+  expect(grid).toHaveFocus();
+  await app.user.keyboard("{End}{Home}{PageDown}{PageUp}{ArrowDown}{ArrowUp}");
+  const confirm = () => within(plan).getByRole("button", { name: /^Einsortieren: / });
+  await app.user.keyboard("{Control>}{Shift>}a{/Shift}{/Control}");
+  expect(confirm()).toBeDisabled();
+  await app.user.keyboard("{Control>}a{/Control}");
+  expect(confirm()).toBeEnabled();
+  await app.user.keyboard("{Enter}");
+  expect(confirm()).toBeEnabled();
+});
