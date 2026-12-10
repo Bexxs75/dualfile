@@ -354,6 +354,8 @@ input[type="checkbox"], input[type="range"], progress { accent-color: var(--acce
 .space-path, .space-root input, .dupe-entry span { overflow-wrap: anywhere; min-width: 0; }
 .space-dialog nav { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 10px; }
 .space-bars { display: grid; gap: 4px; }
+.space-kinds { padding: 0; list-style: none; }
+.space-kinds .space-row { cursor: default; }
 .space-row { position: relative; display: grid; grid-template-columns: minmax(100px, 1fr) auto auto auto; gap: 12px; padding: 10px; cursor: pointer; overflow: hidden; border: 1px solid var(--line); }
 .space-row > span:not(.space-bar) { z-index: 1; overflow-wrap: anywhere; }
 .space-row[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }

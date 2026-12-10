@@ -202,6 +202,7 @@ fn device_boundary_comparison_and_options() {
         let opts = UsageOptions::default();
         let job = JobHandle::silent();
         let mut w = Walker {
+            kinds: KindTotals::default(),
             exclusions: LocalWalk::new(None, &[]),
             opts: &opts,
             job: &job,
@@ -352,4 +353,68 @@ fn excluded_children_are_absent_from_nodes_and_aggregate() {
         },
     );
     assert_eq!(unfiltered.root.totals.size, 130);
+}
+
+#[test]
+fn kinds_sum_equals_file_totals_even_when_compacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("a.png", FileKind::Image),
+        ("b.mp4", FileKind::Video),
+        ("c.ts", FileKind::Code),
+        ("d.ttf", FileKind::Font),
+        ("e.stl", FileKind::Model3d),
+        ("f.zip", FileKind::Archive),
+        ("g", FileKind::Other),
+    ];
+    for (index, (name, _)) in cases.iter().enumerate() {
+        file(&dir.path().join(name), index + 1);
+    }
+    let result = measure(
+        dir.path(),
+        &UsageOptions {
+            max_entries: 2,
+            ..Default::default()
+        },
+    );
+    assert!(result.root.other.is_some());
+    for (index, (_, kind)) in cases.iter().enumerate() {
+        assert_eq!(result.kinds.get(*kind).size, (index + 1) as u64);
+        assert_eq!(result.kinds.get(*kind).files, 1);
+    }
+    let mut total = UsageTotals::default();
+    for kind in FileKind::ALL {
+        total.add(result.kinds.get(kind));
+    }
+    assert_eq!(
+        total,
+        UsageTotals {
+            directories: 0,
+            ..result.root.totals
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn kinds_respect_exclusions_hardlinks_and_links() {
+    use crate::exclude::{ExclusionSet, ExclusionSettings, ScanRoot};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::create_dir(path.join("node_modules")).unwrap();
+    file(&path.join("node_modules/ignored.mp4"), 30);
+    file(&path.join("a.mp4"), 20);
+    fs::hard_link(path.join("a.mp4"), path.join("b.mp4")).unwrap();
+    std::os::unix::fs::symlink(path.join("a.mp4"), path.join("c.mp4")).unwrap();
+    let (set, _) = ExclusionSet::compile(&ExclusionSettings::default(), &[ScanRoot::local(path)]);
+    let result = measure(
+        path,
+        &UsageOptions {
+            exclusions: Some(std::sync::Arc::new(set)),
+            ..Default::default()
+        },
+    );
+    assert_eq!(result.kinds.get(FileKind::Video).files, 1);
+    assert_eq!(result.kinds.get(FileKind::Other).files, 1);
+    assert_eq!(result.exclusions.skipped, 1);
 }

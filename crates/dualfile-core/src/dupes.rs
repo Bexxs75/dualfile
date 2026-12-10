@@ -4,6 +4,7 @@
 use crate::{
     error::{Error, Result},
     exclude::{ExclusionSet, ExclusionTally, LocalWalk},
+    filekind::{self, ContentRead, FileKind, MountTable},
     ops::JobHandle,
     scan_fs::{self, Meta},
     usage::{issue, ScanIssue},
@@ -13,7 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Debug)]
@@ -23,6 +24,7 @@ pub struct DupeOptions {
     pub exclusions: Option<std::sync::Arc<ExclusionSet>>,
     pub include_projects: Vec<PathBuf>,
     pub min_size: u64,
+    pub kinds: Vec<FileKind>,
     /// All visited paths, including aliases/directories. Exhaustion marks incomplete.
     pub max_entries: usize,
     pub max_depth: usize,
@@ -34,6 +36,7 @@ impl Default for DupeOptions {
             exclusions: None,
             include_projects: Vec::new(),
             min_size: 1,
+            kinds: Vec::new(),
             max_entries: 100_000,
             max_depth: 128,
         }
@@ -55,7 +58,15 @@ pub struct DupeGroup {
     pub reclaimable_bytes: u64,
 }
 #[derive(Clone, Debug, Default)]
+pub struct KindFilterTally {
+    pub kinds: Vec<FileKind>,
+    pub skipped: u64,
+    pub sniffed: u64,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct DupeResult {
+    pub kind_filter: KindFilterTally,
     pub exclusions: ExclusionTally,
     pub groups: Vec<DupeGroup>,
     pub skipped: Vec<(String, ScanIssue)>,
@@ -91,6 +102,8 @@ struct Scan<'a> {
     result: DupeResult,
     candidates: Vec<Candidate>,
     paths: HashSet<PathBuf>,
+    rejected_kinds: HashSet<PathBuf>,
+    mounts: Option<MountTable>,
     identities: HashMap<(u64, u64), usize>,
     stopped: bool,
 }
@@ -131,6 +144,37 @@ impl Scan<'_> {
                 .skip(&path, m.dir, || self.job.is_cancelled())
         }) {
             return;
+        }
+        if !self.options.kinds.is_empty()
+            && meta
+                .as_ref()
+                .is_ok_and(|m| m.file && m.len >= self.options.min_size.max(1))
+        {
+            if self.rejected_kinds.contains(&path) {
+                return;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            let kind = if filekind::is_ambiguous(name) {
+                let (classified, status) = filekind::classify_path_with_table(
+                    &path,
+                    self.mounts.as_ref(),
+                    Instant::now() + Duration::from_millis(200),
+                );
+                if matches!(status, ContentRead::Matched(_) | ContentRead::NoSignature) {
+                    self.result.kind_filter.sniffed += 1;
+                }
+                classified.kind
+            } else {
+                filekind::kind_by_extension(name).unwrap_or(FileKind::Other)
+            };
+            if !self.options.kinds.contains(&kind) {
+                self.result.kind_filter.skipped += 1;
+                self.rejected_kinds.insert(path);
+                return;
+            }
         }
         if !visited {
             if self.paths.len() >= self.options.max_entries {
@@ -276,7 +320,17 @@ pub fn find_duplicates(
         options,
         job,
         progress,
-        result: DupeResult::default(),
+        result: DupeResult {
+            kind_filter: KindFilterTally {
+                kinds: options.kinds.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        rejected_kinds: HashSet::new(),
+        mounts: (!options.kinds.is_empty())
+            .then(MountTable::current)
+            .flatten(),
         candidates: Vec::new(),
         paths: HashSet::new(),
         identities: HashMap::new(),

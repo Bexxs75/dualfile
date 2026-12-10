@@ -101,6 +101,8 @@ pub struct UsageOptionsDto {
 #[serde(rename_all = "camelCase")]
 pub struct DupesOptionsDto {
     #[serde(default)]
+    pub kinds: Vec<String>,
+    #[serde(default)]
     pub include_projects: Vec<String>,
     pub min_size: u64,
 }
@@ -131,6 +133,7 @@ pub struct UsageEntryDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePageDto {
+    pub kinds: Vec<KindTotalsDto>,
     pub exclusions: crate::exclusions::ExclusionSummaryDto,
     pub ready: bool,
     pub progress: ScanProgress,
@@ -155,6 +158,7 @@ pub fn usage_page(slot: &Slot<UsageResult>, path: Option<&Path>) -> Result<Usage
         return Err(e.clone());
     }
     let mut page = UsagePageDto {
+        kinds: vec![],
         exclusions: Default::default(),
         ready: false,
         progress: slot.progress.clone(),
@@ -176,6 +180,22 @@ pub fn usage_page(slot: &Slot<UsageResult>, path: Option<&Path>) -> Result<Usage
         page.ready = true;
         page.path = n.path.to_string_lossy().into_owned();
         page.totals = Some(n.totals.into());
+        page.kinds = dualfile_core::filekind::FileKind::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let totals = r.kinds.get(kind);
+                (totals.files > 0).then(|| KindTotalsDto {
+                    kind: kind.id(),
+                    totals: totals.into(),
+                })
+            })
+            .collect();
+        page.kinds.sort_by(|a, b| {
+            b.totals
+                .allocated
+                .cmp(&a.totals.allocated)
+                .then_with(|| a.kind.cmp(b.kind))
+        });
         page.other = n.other.map(Into::into);
         page.children = n
             .children
@@ -234,6 +254,8 @@ pub struct DupeGroupDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupesPageDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind_filter: Option<KindFilterDto>,
     pub exclusions: crate::exclusions::ExclusionSummaryDto,
     pub ready: bool,
     pub progress: ScanProgress,
@@ -253,6 +275,7 @@ pub fn dupes_page(
         return Err(e.clone());
     }
     let mut page = DupesPageDto {
+        kind_filter: None,
         exclusions: Default::default(),
         ready: false,
         progress: slot.progress.clone(),
@@ -267,6 +290,14 @@ pub fn dupes_page(
         page.exclusions = (&r.exclusions).into();
         page.ready = true;
         page.total = r.groups.len();
+        let filter = &r.kind_filter;
+        if !filter.kinds.is_empty() {
+            page.kind_filter = Some(KindFilterDto {
+                kinds: filter.kinds.iter().map(|kind| kind.id()).collect(),
+                skipped: filter.skipped,
+                sniffed: filter.sniffed,
+            });
+        }
         page.reclaimable_bytes = r.groups.iter().map(|g| g.reclaimable_bytes).sum();
         page.incomplete = r.incomplete;
         page.cancelled = r.cancelled;
@@ -450,6 +481,19 @@ pub(crate) fn current_links(path: &Path) -> u64 {
     }
 }
 
+#[derive(Serialize)]
+pub struct KindTotalsDto {
+    pub kind: &'static str,
+    pub totals: TotalsDto,
+}
+
+#[derive(Serialize)]
+pub struct KindFilterDto {
+    pub kinds: Vec<&'static str>,
+    pub skipped: u64,
+    pub sniffed: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +656,7 @@ mod tests {
             .is_empty());
         let usage = Slot {
             result: Some(UsageResult {
+                kinds: Default::default(),
                 exclusions: Default::default(),
                 root: UsageNode {
                     path: "/chosen".into(),
@@ -627,5 +672,32 @@ mod tests {
             ..Default::default()
         };
         assert!(usage_page(&usage, Some(Path::new("/outside"))).is_err());
+    }
+    #[test]
+    fn usage_page_carries_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("a.png"), b"a").unwrap();
+        std::fs::write(dir.path().join("b.ts"), b"b").unwrap();
+        let result = dualfile_core::usage::measure_usage(
+            dir.path(),
+            &Default::default(),
+            &dualfile_core::ops::JobHandle::silent(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let slot = Slot {
+            result: Some(result),
+            ..Default::default()
+        };
+        for path in [None, Some(sub.as_path())] {
+            let page = usage_page(&slot, path).unwrap();
+            assert_eq!(
+                page.kinds.iter().map(|row| row.kind).collect::<Vec<_>>(),
+                ["code", "image"]
+            );
+            assert!(page.kinds.iter().all(|row| row.totals.files == 1));
+        }
     }
 }

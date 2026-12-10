@@ -58,10 +58,11 @@ pub struct FilterChips {
 }
 impl FilterChips {
     pub fn is_valid(&self) -> bool {
-        self.groups.len() <= 8
+        self.groups.len() <= 12
             && self.groups.iter().all(|v| {
                 [
                     "folder", "image", "audio", "video", "document", "archive", "code", "other",
+                    "font", "model3d", "data", "program",
                 ]
                 .contains(&v.as_str())
             })
@@ -1090,7 +1091,7 @@ mod tests {
         let (settings, outcome) = load(dir.path());
         assert!(settings.saved_filters.is_empty());
         assert_eq!(outcome, LoadOutcome::Loaded);
-        let good = json!({"id":"a", "name":"Pictures", "text":"photo", "chips":{"groups":["image"], "size":"small", "modified":"today", "extensions":["JPG"]}});
+        let good = json!({"id":"a", "name":"Pictures", "text":"photo", "chips":{"groups":["image","font","model3d","data","program"], "size":"small", "modified":"today", "extensions":["JPG"]}});
         let mut bad = good.clone();
         bad["id"] = json!("b");
         bad["chips"]["size"] = json!("huge");
@@ -1113,6 +1114,7 @@ mod tests {
         assert_eq!(load(dir.path()).0.saved_filters, settings.saved_filters);
         for chips in [
             json!({"groups":["unknown"]}),
+            json!({"groups":vec!["image";13]}),
             json!({"modified":"tomorrow"}),
             json!({"extensions":["a.b"]}),
             json!({"extensions":["abcdefghijklmnopq"]}),

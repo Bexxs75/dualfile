@@ -351,11 +351,13 @@ describe("Umbenennen und Rückgängig", () => {
 
   test("Kern lehnt ab (Kollision entsteht von außen): Auftrag failed, nichts im Rückgängig-Stapel, Meldung", async () => {
     const app = await setupApp({ left: DOCS });
-    await openAll(app);
+    await app.user.click(app.row(0, "Bericht 2026-01.txt"));
+    await app.user.keyboard("{Control>}m{/Control}");
+    await screen.findByRole("dialog", { name: /Mehrfach-Umbenennen/ });
     setField("Suchen", "Bericht 2026-01");
     setField("Ersetzen durch", "Zusammen");
-    // Nach dem Öffnen entsteht der Zielname von außen.
-    await app.base.rename(`${DOCS}/notizen.txt`, "Zusammen.txt");
+    // A file outside the captured selection takes the new name after the dialog opens.
+    await act(() => app.base.rename(`${DOCS}/notizen.txt`, "Zusammen.txt"));
     await waitFor(() => expect(renameButton()).toBeEnabled());
     await app.user.click(renameButton());
     await app.runJobs();

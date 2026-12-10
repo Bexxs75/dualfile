@@ -106,6 +106,17 @@ pub async fn check_names(
 }
 
 #[tauri::command]
+pub async fn detect_file_kinds(
+    window: tauri::Window,
+    state: Shared<'_>,
+    dir: String,
+    names: Vec<String>,
+) -> Result<crate::convert::FileKindsDto, UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| s.detect_file_kinds(&dir, &names)).await
+}
+
+#[tauri::command]
 pub async fn copy(
     state: Shared<'_>,
     sources: Vec<String>,

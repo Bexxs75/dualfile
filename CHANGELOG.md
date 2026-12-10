@@ -7,6 +7,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Added
 
+- The file-type filter recognizes fonts, 3D models, data files, and programs. In local folders it checks the extension and the first bytes of a file. On network drives and servers it uses the extension only (#78).
+- Disk usage groups sizes by file type (#78).
+- Duplicate searches can be limited to one file type (#78).
+
 - Rename, create, pack, and extract dialogs check names as you type. FAT, exFAT, NTFS, SMB, and WebDAV destinations use stricter rules. Transfers to these destinations stop before writing if a name is rejected and list the affected names (#85).
 
 - Shared exclusion rules in Settings let you skip files, folders and project roots in duplicates, disk usage, similar images and folder comparisons. Results show what was skipped and let you include project folders for the current dialog. The native settings window has separate size budgets for current and baseline exclusion rules (#76, #84).

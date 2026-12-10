@@ -1,3 +1,5 @@
+import { FILE_GROUPS } from "../../state/fileGroup";
+import type { FileKindId } from "../../ipc/types";
 import { ExclusionLine } from "./ExclusionLine";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../../app/context";
@@ -153,6 +155,29 @@ export function Confirmation({
         size: formatBytes(size, language)
       })}</p>{names && <ul>{names.slice(0, 20).map(path => <li key={path}>{path}</li>)}{names.length > 20 && <li>{tr("dialog.trash.more", { count: names.length - 20 })}</li>}</ul>}<p>{tr("space.undoHint")}</p></div></Modal>;
 }
+const kindLabel = (kind: FileKindId): TranslationKey => kind === "other" ? "filters.group.otherFiles" : `filters.group.${kind}`;
+const fileKinds = FILE_GROUPS.filter(kind => kind !== "folder");
+
+function UsageKinds({ kinds, language }: { kinds: NonNullable<UsagePage["kinds"]>; language: ReturnType<typeof useLanguage> }) {
+  const tr = useT();
+  const allocated = kinds.reduce((total, row) => total + row.totals.allocated, 0);
+  return <details open>
+    <summary>{tr("space.byKind")} <span className="muted">· {tr("space.wholeFolder")}</span></summary>
+    <ul className="space-bars space-kinds" aria-label={tr("space.byKind")}>
+      {kinds.map(({ kind, totals }) => {
+        const fraction = allocated ? totals.allocated / allocated : 0;
+        return <li key={kind} className="space-row">
+          <span>{tr(kindLabel(kind))}</span>
+          <span>{formatBytes(totals.allocated, language)}</span>
+          <span>{allocated ? fraction.toLocaleString(language, { style: "percent", maximumFractionDigits: 1 }) : "–"}</span>
+          <span>{tr("space.files", { count: totals.files })}</span>
+          <span aria-hidden="true" className="space-bar" style={{ width: `${100 * fraction}%` }} />
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
 export function UsageDialog({
   root,
   onClose
@@ -250,6 +275,7 @@ export function UsageDialog({
                 maximumFractionDigits: 1
               })
             })}</p>
+      {page.kinds && <UsageKinds kinds={page.kinds} language={language} />}
       <nav aria-label={tr("space.breadcrumb")}><button className="tb" disabled={!trail.length} onClick={back}>{tr("space.back")}</button><button className="tb" onClick={() => {
               setTrail([]);
               setSelected(null);
@@ -311,6 +337,7 @@ export function DupesDialog({
     anchor = useRef<HTMLDivElement>(null);
   const [roots, setRoots] = useState([root]),
     [minSize, setMin] = useState(1),
+    [kind, setKind] = useState<FileKindId | "">(""),
     [page, setPage] = useState<DupesPage | null>(null),
     [choices, setChoices] = useState<KeepSuggestion[]>([]),
     [rule, setRule] = useState<KeepRule>("oldest"),
@@ -329,6 +356,7 @@ export function DupesDialog({
     setChoices([]);
     return scan.start(() => api.dupesStart(roots, {
       ...(includeProjects.length ? { includeProjects } : {}),
+      ...(kind ? { kinds: [kind] } : {}),
       minSize
     }));
   };
@@ -424,10 +452,17 @@ export function DupesDialog({
         })}</span><button className="tb danger" disabled={!page?.ready || !excessCount || !confirmedChoices.length || busy || scan.running} onClick={() => setConfirm(true)}>{tr("dupes.trash")}</button></>}><div ref={anchor}>
     <p>{tr("dupes.local")}</p><fieldset disabled={scan.running || busy}><legend>{tr("dupes.roots")}</legend>{roots.map((r, i) => <div className="space-root" key={i}><input aria-label={tr("dupes.root", {
               count: i + 1
-            })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label><button className="tb" data-autofocus onClick={() => void start()}>{tr("dupes.start")}</button></fieldset>
+            })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label>
+    <label>{tr("dupes.fileKind")}<select aria-label={tr("dupes.fileKind")} value={kind} onChange={e => setKind(e.target.value as FileKindId | "")}>
+      <option value="">{tr("dupes.allKinds")}</option>
+      {fileKinds.map(kind => <option key={kind} value={kind}>{tr(kindLabel(kind))}</option>)}
+    </select></label><p className="muted">{tr("dupes.kindHint")}</p><button className="tb" data-autofocus onClick={() => void start()}>{tr("dupes.start")}</button></fieldset>
     <ExclusionLine roots={roots} summary={page?.ready ? page.exclusions : undefined} include={busy || scan.running ? undefined : paths => void start(paths)} />
     {scan.running && <Progress progress={page?.progress} cancel={() => void scan.cancel()} />}{scan.error && <p role="alert" className="field-error">{scan.error}</p>}
-    {page?.ready && <><p>{tr("dupes.summary", {
+    {page?.ready && <>{page.kindFilter && <p role="status" className="muted">{tr("dupes.kindSkipped", {
+      kind: page.kindFilter.kinds.map(kind => tr(kindLabel(kind))).join(", "),
+      count: page.kindFilter.skipped
+    })}</p>}<p>{tr("dupes.summary", {
               count: page.total,
               size: formatBytes(page.reclaimableBytes, language)
             })}</p><label>{tr("dupes.keep")}<select disabled={busy} value={rule} onChange={e => void applyRule((e.target.value as KeepRule))}>{(["oldest", "newest", "shortestPath", "inFolder"] as const).map(r => <option key={r} value={r}>{tr(`dupes.rule.${r}`)}</option>)}</select></label>

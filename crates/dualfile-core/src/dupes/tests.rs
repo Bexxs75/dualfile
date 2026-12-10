@@ -688,3 +688,133 @@ fn gitignore_negation_cannot_reinclude_a_child_of_pruned_folder() {
     assert_eq!(result.exclusions.by_rule["gitignore"], 1);
     assert!(result.groups.is_empty());
 }
+
+#[test]
+fn kind_filter_limits_candidates_without_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, data) in [
+        ("a.mp4", b"video"),
+        ("b.mp4", b"video"),
+        ("a.txt", b"other"),
+        ("b.txt", b"other"),
+    ] {
+        put(&dir.path().join(name), data);
+    }
+    assert_eq!(run(dir.path()).groups.len(), 2);
+    let options = DupeOptions {
+        kinds: vec![FileKind::Video],
+        max_entries: 3,
+        ..Default::default()
+    };
+    let roots = [dir.path().to_path_buf()];
+    let scan = || find_duplicates(&roots, &options, &JobHandle::silent(), &mut |_| {}).unwrap();
+    let result = scan();
+    assert!(!result.incomplete);
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.kind_filter.skipped, 2);
+    assert_eq!(result.kind_filter.sniffed, 0);
+    fs::remove_file(dir.path().join("b.mp4")).unwrap();
+    put(&dir.path().join("a.txt"), b"video");
+    assert!(scan().groups.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kind_filter_sniffs_only_ambiguous_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("child");
+    fs::create_dir(&child).unwrap();
+    let mut transport = [0; 380];
+    for start in [0, 188, 376] {
+        transport[start..start + 4].copy_from_slice(&[0x47, 0, 0, 0x10]);
+    }
+    put(&child.join("a.ts"), &transport);
+    put(&child.join("b.mp4"), &transport);
+    put(&child.join("c.ts"), b"import a");
+    put(&child.join("empty.ts"), b"");
+    let result = find_duplicates(
+        &[dir.path().to_path_buf(), child],
+        &DupeOptions {
+            kinds: vec![FileKind::Video],
+            min_size: 0,
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.kind_filter.sniffed, 2);
+    assert_eq!(result.kind_filter.skipped, 1);
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.groups[0].entries.len(), 2);
+}
+
+#[test]
+fn kind_filter_uses_extension_on_nested_network_mounts_and_network_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    let mut transport = [0; 380];
+    for start in [0, 188, 376] {
+        transport[start..start + 4].copy_from_slice(&[0x47, 0, 0, 0x10]);
+    }
+    put(&nested.join("a.ts"), &transport);
+    for root in [dir.path(), nested.as_path()] {
+        let table = MountTable::parse(&format!(
+            "1 0 0:1 / / rw - ext4 root rw\n2 1 0:2 / {} rw - nfs server rw\n",
+            nested.display()
+        ));
+        let options = DupeOptions {
+            kinds: vec![FileKind::Video],
+            ..Default::default()
+        };
+        let job = JobHandle::silent();
+        let mut scan = Scan {
+            exclusions: LocalWalk::new(None, &[]),
+            options: &options,
+            job: &job,
+            progress: &mut |_| {},
+            result: DupeResult::default(),
+            candidates: Vec::new(),
+            paths: HashSet::new(),
+            rejected_kinds: HashSet::new(),
+            mounts: table,
+            identities: HashMap::new(),
+            stopped: false,
+        };
+        scan.walk(root.to_path_buf(), 0);
+        assert!(scan.candidates.is_empty());
+        assert_eq!(scan.result.kind_filter.skipped, 1);
+        assert_eq!(scan.result.kind_filter.sniffed, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn kind_filter_does_not_count_unreadable_or_nonregular_ts() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let unreadable = dir.path().join("unreadable.ts");
+    put(&unreadable, b"typescript");
+    symlink(&unreadable, dir.path().join("link.ts")).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = find_duplicates(
+        &[dir.path().to_path_buf()],
+        &DupeOptions {
+            kinds: vec![FileKind::Video],
+            ..Default::default()
+        },
+        &JobHandle::silent(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(!result.incomplete);
+    assert_eq!(result.kind_filter.skipped, 1);
+    // Root can read the regular file despite its mode. A symlink never counts.
+    assert_eq!(
+        result.kind_filter.sniffed,
+        u64::from(rustix::process::geteuid().as_raw() == 0)
+    );
+}

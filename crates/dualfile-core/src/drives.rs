@@ -271,7 +271,7 @@ const LOCAL_FUSE: &[&str] = &[
 /// A mount whose files may come over the network: network file systems, automount
 /// triggers (they may become one) and FUSE bridges (SSHFS, GVfs, rclone ...) unless the
 /// FUSE driver is known to serve a local disk.
-fn network_mount_type(fs: &str) -> bool {
+pub(crate) fn network_mount_type(fs: &str) -> bool {
     network_type(fs)
         || fs == "autofs"
         || ((fs == "fuse" || fs.starts_with("fuse.")) && !LOCAL_FUSE.contains(&fs))

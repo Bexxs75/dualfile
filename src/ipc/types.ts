@@ -774,12 +774,12 @@ export interface SshResolvedHost {
 export interface ScanProgress { stage: "scan" | "hash" | "group" | "size" | "partialHash" | "fullHash" | ""; entries: number; bytes: number; total: number | null }
 export interface UsageTotals { size: number; allocated: number; files: number; directories: number }
 export interface UsageEntry { path: string; totals: UsageTotals }
-export interface UsagePage { exclusions?: ExclusionSummary; ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
+export interface UsagePage { kinds?: { kind: FileKindId; totals: UsageTotals }[]; exclusions?: ExclusionSummary; ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "inFolder";
 export interface KeepChoice { groupIndex: number; keepPath: string }
 export interface DupeEntry { path: string; modified: number | null; protected: boolean }
 export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
-export interface DupesPage { exclusions?: ExclusionSummary; cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
+export interface DupesPage { kindFilter?: { kinds: FileKindId[]; skipped: number; sniffed: number } | null; exclusions?: ExclusionSummary; cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
 export interface DupesTrashResult { jobId: number; skipped: { path: string; reason: string }[] }
 
 export interface KeepSuggestion extends KeepChoice { confirmed: boolean; redundantCount: number; redundantBytes: number }
@@ -886,4 +886,12 @@ export interface TrashList {
   entries: TrashEntry[];
   /** More items exist than the cap; only the newest are listed. */
   truncated: boolean;
+}
+
+export type FileKindId = Exclude<import("../state/fileGroup").FileGroup, "folder">;
+export interface FileKindsAnswer {
+  mode: "content" | "extensionOnly";
+  reason?: "network" | "remote" | "archive" | "trash" | "unknown" | null;
+  kinds: ({ kind: FileKindId; source: "content" | "extension" } | null)[];
+  budgetExceeded: boolean;
 }

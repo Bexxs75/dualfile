@@ -1,3 +1,5 @@
+import { classify as classifyKind, decodeHead } from "./fileKindMock";
+import { extensionOnlyReason } from "../state/paths";
 import { checkExclusionPattern, compileExclusions, defaultExclusions, validPlace, builtinRules } from "../settings/exclusions";
 import { ignoreHit, includePaths, readIgnore, type IgnoreFile } from "./exclusionMock";
 import { createTerminalMock } from "./terminalMock";
@@ -94,6 +96,7 @@ export interface MockScheduler {
 }
 
 export interface MockOptions {
+  heads?: Record<string, string>;
   itemError?: boolean;
   /** Simulate destination corruption after a verified write. */
   verifyFailure?: boolean;
@@ -2479,6 +2482,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     releaseOpen: async () => {},
     ...createSpaceMock({
       exclusions: () => settings?.exclusions, ignoreText,
+      head: path => options.heads?.[path],
       resolve: resolvePath, entry: (path) => need(path).entry,
       list: (path) => [...(needDir(path).children?.values() ?? [])].map(n => n.entry),
       version: (path) => need(path).version ?? 0,
@@ -2723,6 +2727,23 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       });
       const { rulesActive, rulesInvalid } = compileExclusions(settings?.exclusions ?? defaultExclusions, paths).tally;
       return { rulesActive, rulesInvalid };
+    },
+    async detectFileKinds(dir, names) {
+      if (names.length > 200 || names.some(name => !name || name === "." || name === ".." ||
+        /[\/\0]/u.test(name) || new TextEncoder().encode(name).length > 255)) {
+        throw new CoreError("Invalid input", "invalidInput");
+      }
+      const reason = extensionOnlyReason(dir);
+      if (reason) return { mode: "extensionOnly", reason, kinds: names.map(() => null), budgetExceeded: false };
+      return { mode: "content", kinds: names.map(name => {
+        const path = resolvePath(dir.replace(/\/$/, "") + "/" + name);
+        try {
+          if (need(path).entry.kind !== "file" || need(path).entry.error) return null;
+        } catch { return null; }
+        const hex = options.heads?.[path];
+        return { kind: classifyKind(name, hex === undefined ? undefined : decodeHead(hex)).kind,
+          source: hex === undefined ? "extension" : "content" };
+      }), budgetExceeded: false };
     },
     async checkNames(parent, names) {
       if (names.length > 100_000) throw new CoreError("Zu viele Einträge", "invalidInput");

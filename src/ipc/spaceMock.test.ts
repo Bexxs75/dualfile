@@ -176,3 +176,38 @@ test.each(localExclusionCases)("shared fixture counts for dupes and usage: $patt
   expect((await api.usageNode(usage)).exclusions).toMatchObject(counters);
   expect((await api.dupesPage(dupes, 0, 100)).exclusions).toMatchObject(counters);
 });
+
+test("mock scan kinds use the shared fixture and deduplicate overlapping roots", async () => {
+  const fixture = await import("../../tests/fixtures/file-kinds.json");
+  const transport = fixture.cases.find(row => row.name === "a.ts" && row.kind === "video")!;
+  const { createSpaceMock } = await import("./spaceMock");
+  const root = "/test";
+  const child = "/test/sub";
+  const entries = new Map<string, import("./types").Entry>();
+  for (const [path, kind, size] of [
+    [root, "dir", 0], [child, "dir", 0], [child+"/a.ts", "file", 380], [child+"/b.mp4", "file", 380],
+    [child+"/c.ts", "file", 9], [child+"/empty.ts", "file", 0], [root+"/art.png", "file", 20],
+  ] as const) {
+    entries.set(path, { name: path.split("/").at(-1)!, kind, size, mode: null, modified: null,
+      hidden: false, linkTarget: null, brokenLink: false, error: null });
+  }
+  let id = 0;
+  let task: Promise<void>;
+  const api = createSpaceMock({
+    resolve: path => path, entry: path => entries.get(path)!,
+    list: dir => [...entries].filter(([path]) => path.slice(0, path.lastIndexOf("/")) === dir).map(([, e]) => e),
+    version: () => 1, head: path => path.endsWith("/a.ts") ? transport.head! :
+      path.endsWith("/c.ts") ? fixture.cases.find(row => row.id === "ts-typescript")!.head! : undefined,
+    start: (_name, _kind, run) => { const next = ++id; task = Promise.resolve().then(() => run(next)); return next; },
+    checkpoint: async () => {}, report: () => {}, cancel: () => {}, trash: async () => 0,
+  });
+  const usage = await api.usageStart(root, { oneFileSystem: true });
+  await task!;
+  expect((await api.usageNode(usage, child)).kinds?.map(({ kind, totals }) => [kind, totals.files, totals.allocated]))
+    .toEqual([["code", 3, 389], ["video", 1, 380], ["image", 1, 20]]);
+  const scan = await api.dupesStart([root, child], { minSize: 0, kinds: ["video"] });
+  await task!;
+  const page = await api.dupesPage(scan, 0, 10);
+  expect(page.kindFilter).toEqual({ kinds: ["video"], skipped: 2, sniffed: 2 });
+  expect(page.groups[0]?.entries.map(entry => entry.path)).toEqual([child+"/a.ts", child+"/b.mp4"]);
+});

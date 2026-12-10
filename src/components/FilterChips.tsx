@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useAppState, useController, useT } from "../app/context";
-import { activeTabOf, type WinIdx } from "../app/state";
+import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
 import type { FilterChips as Chips, SavedFilter } from "../ipc/types";
 import { FILE_GROUPS } from "../state/fileGroup";
 import { hasChips, parseExtensions, validExtensions } from "../state/filter";
@@ -64,10 +64,23 @@ function Extensions({ value, onChange }: { value: string[]; onChange: (value: st
 export function FilterControls({ w, children }: { w: WinIdx; children: ReactNode }) {
   const tr = useT(), controller = useController();
   const tab = useAppState(s => activeTabOf(s, w));
+  const detected = useAppState(s => s.contentKinds[w]);
+  const visible = useAppState(s => visibleEntries(s, w));
   const savedCount = useAppState(s => s.settings.savedFilters?.length ?? 0);
   const [saving, setSaving] = useState(false);
   const chips = tab.chips ?? {};
   const active = hasChips(chips) || !!tab.filter;
+  const groupLabel = chips.groups?.map(g => tr(g === "other" ? "filters.group.otherFiles" : `filters.group.${g}`)).join(", ");
+  const params = { checked: detected.checked, total: detected.total };
+  const status = detected.mode === "extensionOnly"
+    ? tr(detected.reason === "remote" || detected.reason === "network" ? "filters.kindStatus.networkOnly"
+      : detected.reason === "archive" ? "filters.kindStatus.archiveOnly"
+        : detected.reason === "trash" ? "filters.kindStatus.trashOnly" : "filters.kindStatus.unknownOnly")
+    : !detected.total ? ""
+      : detected.mode === "checking" ? tr("filters.kindStatus.checking", params)
+      : detected.mode === "content" ? tr(detected.partial ? "filters.kindStatus.partial" : "filters.kindStatus.content", params) : "";
+  const visibleMarks = visible.reduce((count, entry) => count + Number(tab.selection.selected.has(entry.name)), 0);
+  const hiddenMarks = tab.selection.selected.size - visibleMarks;
   const change = (patch: Partial<Chips>) => controller.setChips(w, { ...chips, ...patch });
   const remove = (key: keyof Chips) => change({ [key]: undefined });
   const size = ["small", "medium", "large"] as const, modified = ["today", "week", "month", "year"] as const;
@@ -77,6 +90,7 @@ export function FilterControls({ w, children }: { w: WinIdx; children: ReactNode
     <div className="filter-tools">{children}
       <FilterPopover label={tr("filters.groups")}>
         {FILE_GROUPS.map(group => <label key={group}><input type="checkbox" checked={chips.groups?.includes(group) ?? false} onChange={e => change({ groups: e.target.checked ? [...(chips.groups ?? []), group] : chips.groups?.filter(g => g !== group) })} />{tr(group === "other" ? "filters.group.otherFiles" : `filters.group.${group}`)}</label>)}
+        {status && <p role="status" aria-live="polite" className="muted">{status}</p>}
       </FilterPopover>
       <FilterPopover label={tr("filters.size")}>{size.map(value => <button key={value} aria-pressed={chips.size === value} onClick={() => change({ size: chips.size === value ? undefined : value })}>{tr(`filters.size.${value}`)}</button>)}</FilterPopover>
       <FilterPopover label={tr("filters.modified")}>{modified.map(value => <button key={value} aria-pressed={chips.modified === value} onClick={() => change({ modified: chips.modified === value ? undefined : value })}>{tr(`filters.modified.${value}`)}</button>)}</FilterPopover>
@@ -84,7 +98,11 @@ export function FilterControls({ w, children }: { w: WinIdx; children: ReactNode
       <button disabled={!active || savedCount >= 50} title={savedCount >= 50 ? tr("filters.limit") : undefined} onClick={() => setSaving(true)}>{tr("filters.save")}</button>
     </div>
     {active && <div className="filter-active" aria-label={tr("filters.active")}>
-      {!!chips.groups?.length && <button onClick={() => remove("groups")}>{tr("filters.groups")}: {chips.groups.map(g => tr(g === "other" ? "filters.group.otherFiles" : `filters.group.${g}`)).join(", ")} ×</button>}
+      {!!chips.groups?.length && <button onClick={() => remove("groups")}
+        aria-label={[tr("filters.removeKind", { groups: groupLabel ?? "" }), status].filter(Boolean).join(" · ")}>
+        {tr("filters.groups")}: {groupLabel} ×{detected.mode === "extensionOnly" && ` · ${tr("filters.kindStatus.short")}`}
+      </button>}
+      {hiddenMarks > 0 && <span role="status" className="muted">{tr("filters.hiddenMarked", { count: hiddenMarks })}</span>}
       {chips.size && <button onClick={() => remove("size")}>{tr("filters.size")}: {tr(`filters.size.${chips.size}`)} ×</button>}
       {chips.modified && <button onClick={() => remove("modified")}>{tr("filters.modified")}: {tr(`filters.modified.${chips.modified}`)} ×</button>}
       {!!chips.extensions?.length && <button onClick={() => remove("extensions")}>{tr("filters.extensions")}: {chips.extensions.join(", ")} ×</button>}

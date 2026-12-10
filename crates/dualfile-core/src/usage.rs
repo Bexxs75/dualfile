@@ -1,6 +1,7 @@
 //! Local, read-only disk usage. Symlinks contribute their own metadata size. Unix
 //! hardlinks are counted once; other platforms use len and do not deduplicate inodes.
 //! Directory metadata bytes are excluded; directories themselves count (including root).
+use crate::filekind::{self, FileKind};
 use crate::{
     error::{from_io, Error, Result},
     exclude::{ExclusionSet, ExclusionTally, LocalWalk},
@@ -92,8 +93,17 @@ pub enum ScanIssue {
     FileSystemBoundary,
     Changed,
 }
+#[derive(Clone, Debug, Default)]
+pub struct KindTotals([UsageTotals; 11]);
+impl KindTotals {
+    pub fn get(&self, kind: FileKind) -> UsageTotals {
+        self.0[kind as usize]
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct UsageResult {
+    pub kinds: KindTotals,
     pub exclusions: ExclusionTally,
     pub root: UsageNode,
     pub skipped: Vec<(String, ScanIssue)>,
@@ -119,6 +129,7 @@ pub(crate) fn issue(
     }
 }
 struct Walker<'a> {
+    kinds: KindTotals,
     exclusions: LocalWalk<'a>,
     opts: &'a UsageOptions,
     job: &'a JobHandle,
@@ -188,6 +199,16 @@ impl Walker<'_> {
                 files: 1,
                 directories: 0,
             };
+            let kind = if meta.file {
+                node.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(filekind::kind_by_extension)
+                    .unwrap_or(FileKind::Other)
+            } else {
+                FileKind::Other
+            };
+            self.kinds.0[kind as usize].add(node.totals);
             self.state.bytes = self.state.bytes.saturating_add(meta.len);
         }
         if self
@@ -259,6 +280,7 @@ pub fn measure_usage(
         return Err(Error::NotADirectory(root));
     }
     let mut w = Walker {
+        kinds: KindTotals::default(),
         exclusions: LocalWalk::new(options.exclusions.as_deref(), &options.include_projects),
         opts: options,
         job,
@@ -282,6 +304,7 @@ pub fn measure_usage(
             other: None,
         });
     Ok(UsageResult {
+        kinds: w.kinds,
         exclusions: w.exclusions.tally.finish(),
         root,
         incomplete: w.skipped_count > 0 || w.cancelled,

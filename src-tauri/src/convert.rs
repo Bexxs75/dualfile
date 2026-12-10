@@ -25,6 +25,21 @@ pub struct NameCheckDto {
     pub issues: Vec<Option<&'static str>>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileKindsDto {
+    pub mode: &'static str,
+    pub reason: Option<&'static str>,
+    pub kinds: Vec<Option<FileKindDto>>,
+    pub budget_exceeded: bool,
+}
+
+#[derive(Serialize)]
+pub struct FileKindDto {
+    pub kind: &'static str,
+    pub source: &'static str,
+}
+
 // ---------------------------------------------------------------- Errors
 
 /// Error as the UI sees it: a kind (`CoreError.kind`) plus a message without internals.

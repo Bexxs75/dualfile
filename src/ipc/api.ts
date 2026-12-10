@@ -95,7 +95,7 @@ export interface DualfileApi extends SystemApi {
   thumbnailVideoAvailable(): Promise<boolean>;
   thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
   thumbnailCacheClear(): Promise<void>;
-  dupesStart(roots: string[], options: { minSize: number; includeProjects?: string[] }): Promise<number>;
+  dupesStart(roots: string[], options: { minSize: number; includeProjects?: string[]; kinds?: import("./types").FileKindId[] }): Promise<number>;
   dupesPage(id: number, offset: number, limit: number): Promise<DupesPage>;
   dupesClose(id: number): Promise<void>;
   dupesSuggest(id: number, rule: KeepRule, folder: string): Promise<KeepSuggestion[]>;
@@ -153,6 +153,7 @@ export interface DualfileApi extends SystemApi {
   homeDir(): Promise<string>;
   checkExclusionPattern(pattern: string, kind: "glob" | "marker"): Promise<GlobIssue | null>;
   exclusionStatus(roots: string[]): Promise<ExclusionStatus>;
+  detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
   copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */

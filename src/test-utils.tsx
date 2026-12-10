@@ -54,6 +54,7 @@ export interface SetupOptions {
   outcome?: "ignored";
   /** Beispieldateien für den Lister (`~/Ansicht`). */
   samples?: boolean;
+  heads?: Record<string, string>;
   /** Demo-Ordner `~/Vergleich/{links,rechts,text}` für Vergleichen/Abgleichen/Textvergleich. */
   compareDemo?: boolean;
 }
@@ -76,7 +77,7 @@ export async function setupApp(setup: SetupOptions = {}) {
     session: { windows: [tab(setup.left ?? HOME), tab(setup.right ?? DOWNLOADS)], activeWindow: 0 },
     ...setup.settings,
   };
-  const base = createMockApi({ scheduler, home: HOME, now: () => Date.UTC(2026, 10, 12, 12, 0), initialSettings, samples: setup.samples, compareDemo: setup.compareDemo });
+  const base = createMockApi({ scheduler, home: HOME, now: () => Date.UTC(2026, 10, 12, 12, 0), initialSettings, samples: setup.samples, heads: setup.heads, compareDemo: setup.compareDemo });
   const api = setup.wrap ? setup.wrap(base) : base;
   const runtime: AppRuntime = createRuntime(api, { saveDelayMs: 20, toastMs: 60_000, jobDismissMs: 60_000, ...setup.options });
   const user = userEvent.setup();

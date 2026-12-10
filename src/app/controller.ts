@@ -1,3 +1,4 @@
+import { KindSniffer } from "./kindSniffer";
 import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
 import { systemPlaceExists } from "../ipc/systemPlaces";
@@ -96,6 +97,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   let typeaheadState = createTypeahead();
   const timerHandles = new Set<unknown>();
   let unsubscribeEvents: (() => void) | null = null;
+  let kindSniffer: KindSniffer | undefined;
   let unsubscribeStore: (() => void) | null = null;
   let disposed = false;
   /** Spring-Loading: genau ein Ziel/Timer; `fired` bleibt bis zum Verlassen stehen, wenn der Wechsel nichts änderte. */
@@ -284,7 +286,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if ("block" in target) { toast(tr(target.block), "error"); return; }
     if ("trash" in target) {
       const paths = targetPaths(drag.from);
-      if (paths.length) dispatch({ type: "dialog", dialog: { kind: "trashConfirm", paths } });
+      if (paths.length) openTargetConfirmation({ kind: "trashConfirm", paths }, captureTargets(drag.from, paths));
       return;
     }
     openTransfer(shift ? "move" : "copy", drag.from, target.path);
@@ -788,7 +790,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!plan) return;
     // Beide Fenster zeigen denselben Ordner: Kopieren legt ohne Rückfrage eine Kopie mit freiem Namen an (#46).
     if (kind === "copy" && plan.sameFolder && !plan.extract) { void duplicatePaths(plan.sources); return; }
-    dispatch({ type: "dialog", dialog: { kind: "transfer", plan, from } });
+    openTargetConfirmation({ kind: "transfer", plan, from }, captureTargets(from, plan.sources));
   }
 
   /** Rechtsklick „Entpacken …“ auf eine Archivdatei: Inhalt (oberste Ebene) ins andere Fenster, mit `here` („Hier entpacken“) in den Ordner der Archivdatei; Ziel im Dialog änderbar. */
@@ -798,12 +800,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!entry || entry.kind === "dir" || !isArchiveName(entry.name)) return;
     const destination = here ? snap.path : activeTabOf(get(), otherWindow(w)).path;
     if (isArchivePath(destination) || readOnlyPlace(destination)) { toast(tr("error.readOnly"), "error"); return; }
+    const source = joinPath(snap.path, entry.name);
+    const captured = captureTargets(w, [source], true);
     try {
-      const root = archiveRootOf(joinPath(snap.path, entry.name));
+      const root = archiveRootOf(source);
       const { entries } = await api.list(root);
       const plan = planPaths("copy", entries.filter((e) => e.name !== "..").map((e) => joinPath(root, e.name)), destination);
       if (!plan) { toast(tr("extract.empty"), "info"); return; }
-      dispatch({ type: "dialog", dialog: { kind: "transfer", plan: { ...plan, extract: true, archiveName: archiveBaseName(entry.name) }, from: w } });
+      openTargetConfirmation({ kind: "transfer", plan: { ...plan, extract: true, archiveName: archiveBaseName(entry.name) }, from: w }, captured);
     } catch (error) {
       fail(error, { path: joinPath(snap.path, entry.name) });
     }
@@ -829,7 +833,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (isArchivePath(destination) || readOnlyPlace(destination)) { toast(tr("error.readOnly"), "error"); return; }
     if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
     const plan = planPaths("copy", sources, destination);
-    if (plan) dispatch({ type: "dialog", dialog: { kind: "transfer", plan, from: get().active } });
+    if (plan) openTargetConfirmation({ kind: "transfer", plan, from: get().active }, null);
   }
 
   /** Pane and (directory) row under a window position, or null outside both panes. */
@@ -859,6 +863,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
   async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = ""): Promise<void> {
+    const dialog = get().dialog;
+    if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return;
     const final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
     if (!final) return;
     // Ziel = Quellordner: Kopieren wird zur Kopie mit freiem Namen (#46), Verschieben bleibt ein No-op.
@@ -894,10 +900,49 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const paths = targetPaths(w);
     if (paths.length === 0) return;
     // Immer nachfragen (nicht abschaltbar); trashPaths läuft erst nach confirmTrash.
-    dispatch({ type: "dialog", dialog: { kind: "trashConfirm", paths } });
+    openTargetConfirmation({ kind: "trashConfirm", paths }, captureTargets(w, paths));
   }
 
-  async function trashPaths(paths: string[]): Promise<void> {
+  type PaneTargets = { w: WinIdx; path: string; tabIdentity: symbol; marked: boolean; focused: boolean; paths: string[] };
+  type TargetDialog = Extract<Dialog, { kind: "trashConfirm" | "delete" | "transfer" | "rename" | "multiRename" | "pack" }>;
+  const capturedTargets = new WeakMap<TargetDialog, PaneTargets | null>();
+
+  function captureTargets(w: WinIdx, paths: string[], focused = false): PaneTargets {
+    const tab = activeTabOf(get(), w);
+    const marked = focused
+      ? paths.some(path => tab.selection.selected.has(baseName(path)))
+      : tab.selection.selected.size > 0;
+    return { w, path: tab.path, tabIdentity: tab.identity, marked, focused, paths };
+  }
+
+  function openTargetConfirmation(dialog: TargetDialog, captured: PaneTargets | null): void {
+    capturedTargets.set(dialog, captured);
+    dispatch({ type: "dialog", dialog });
+  }
+
+  function stillTargets(captured: PaneTargets): boolean {
+    const { w, path, tabIdentity, marked, focused, paths } = captured;
+    const tab = activeTabOf(get(), w);
+    if (tab.identity !== tabIdentity || tab.path !== path) return false;
+    if (!marked && focused) {
+      const entry = entriesOf(w)[tab.selection.focus];
+      return !!entry && entry.name !== ".." && paths.every(target => target === joinPath(path, entry.name));
+    }
+    const visibleTargets = new Set(marked
+      ? entriesOf(w).filter(e => e.name !== ".." && tab.selection.selected.has(e.name)).map(e => joinPath(path, e.name))
+      : targetPaths(w));
+    return paths.every(target => visibleTargets.has(target));
+  }
+
+  function confirmTargets(dialog: TargetDialog): boolean {
+    const captured = capturedTargets.get(dialog);
+    if (captured === null || (captured && stillTargets(captured))) return true;
+    dispatch({ type: "dialog", dialog: null });
+    toast(tr("filters.selectionChanged"), "error");
+    return false;
+  }
+
+  async function trashPaths(paths: string[], captured: PaneTargets): Promise<void> {
     try {
       const id = await api.trash(paths);
       dispatch({ type: "jobKind", id, kind: "trash" });
@@ -905,15 +950,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     } catch (error) {
       if (error instanceof CoreError && NO_FALLBACK_KINDS.has(error.kind)) return fail(error, { path: paths[0] });
       // Papierkorb nicht möglich: nur mit ausdrücklicher Rückfrage endgültig löschen.
-      await planPermanentDelete(paths, "trashFailed");
+      await planPermanentDelete(captured, "trashFailed");
     }
   }
 
-  async function planPermanentDelete(paths: string[], reason: "permanent" | "trashFailed"): Promise<void> {
+  async function planPermanentDelete(captured: PaneTargets, reason: "permanent" | "trashFailed"): Promise<void> {
+    const { paths } = captured;
     if (paths.length === 0) return;
     try {
       const plan = await api.planDelete(paths);
-      dispatch({ type: "dialog", dialog: { kind: "delete", model: deleteDialogModel(plan), plan, reason } });
+      if (!stillTargets(captured)) return void toast(tr("filters.selectionChanged"), "error");
+      openTargetConfirmation({ kind: "delete", model: deleteDialogModel(plan), plan, reason }, captured);
     } catch (error) {
       fail(error, { path: paths[0] });
     }
@@ -924,7 +971,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const dialog = get().dialog;
     if (dialog?.kind !== "delete") return false;
     const valid = confirmDeleteToken(dialog.model, token);
-    if (valid === null) return false;
+    if (valid === null || !confirmTargets(dialog)) return false;
     dispatch({ type: "dialog", dialog: null });
     try {
       const id = await api.deletePermanent(dialog.plan, valid);
@@ -984,16 +1031,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
     const raw = get().listings[w].entries;
-    dispatch({
-      type: "dialog",
-      dialog: { kind: "rename", w, dir: activeTabOf(get(), w).path, name: entry.name, existing: raw.map((e) => e.name) },
-    });
+    const dir = activeTabOf(get(), w).path;
+    openTargetConfirmation({ kind: "rename", w, dir, name: entry.name, existing: raw.map(e => e.name) },
+      captureTargets(w, [joinPath(dir, entry.name)], true));
   }
 
   /** Liefert den Fehlertext zum Anzeigen im Dialog oder null bei Erfolg. */
   async function submitRename(name: string): Promise<string | null> {
     const dialog = get().dialog;
-    if (dialog?.kind !== "rename") return null;
+    if (dialog?.kind !== "rename" || !confirmTargets(dialog)) return null;
     const invalid = nameError(name, dialog.existing, dialog.name);
     if (invalid) return tr(invalid);
     if (name === dialog.name) {
@@ -1053,16 +1099,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const sources = entriesOf(w)
       .filter((entry) => names.has(entry.name))
       .map((entry) => ({ name: entry.name, kind: entry.kind, modified: entry.modified, tags: emptyTags }));
-    dispatch({
-      type: "dialog",
-      dialog: { kind: "multiRename", w, dir: activeTabOf(get(), w).path, sources, existing: get().listings[w].entries.map((e) => e.name) },
-    });
+    const dir = activeTabOf(get(), w).path;
+    openTargetConfirmation({ kind: "multiRename", w, dir, sources, existing: get().listings[w].entries.map(e => e.name) },
+      captureTargets(w, sources.map(({ name }) => joinPath(dir, name))));
   }
 
   /** Führt den Auftrag aus; liefert null und eine Meldung im Dialog, wenn der Kern den Lauf ablehnt. */
   async function submitMultiRename(items: RenameItem[]): Promise<string | null> {
     const dialog = get().dialog;
-    if (dialog?.kind !== "multiRename" || items.length === 0) return null;
+    if (dialog?.kind !== "multiRename" || items.length === 0 || !confirmTargets(dialog)) return null;
+    if (items.some(item => !dialog.sources.some(source => source.name === item.oldName))) return tr("filters.selectionChanged");
     const { dir } = dialog;
     let id: number;
     try {
@@ -1160,24 +1206,18 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const first = entriesOf(w).find((entry) => entry.name === names[0]);
     const destination = activeTabOf(get(), other).path;
     const targetListing = get().listings[other];
-    dispatch({
-      type: "dialog",
-      dialog: {
-        kind: "pack",
-        w,
-        sources: names.map((name) => joinPath(dir, name)),
-        sourceNames: names,
-        destination,
-        existing: targetListing.path === destination ? targetListing.entries.map((entry) => entry.name) : [],
-        suggestion: suggestPackBase(first?.name ?? tr("pack.defaultName"), first?.kind === "dir"),
-      },
-    });
+    const sources = names.map(name => joinPath(dir, name));
+    openTargetConfirmation({
+      kind: "pack", w, sources, sourceNames: names, destination,
+      existing: targetListing.path === destination ? targetListing.entries.map(entry => entry.name) : [],
+      suggestion: suggestPackBase(first?.name ?? tr("pack.defaultName"), first?.kind === "dir"),
+    }, captureTargets(w, sources));
   }
 
   /** Startet den Packauftrag; liefert einen Fehlertext für den Dialog (z. B. der Name ist vergeben) oder null. */
   async function submitPack(format: PackFormat, name: string): Promise<string | null> {
     const dialog = get().dialog;
-    if (dialog?.kind !== "pack") return null;
+    if (dialog?.kind !== "pack" || !confirmTargets(dialog)) return null;
     const invalid = nameError(name, dialog.existing);
     if (invalid) return tr(invalid);
     try {
@@ -1402,7 +1442,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         if (refuseInArchive(w)) return;
         const paths = targetPaths(w);
         if (paths.length === 0) return toast(tr("ui.dialog.delete.nothing"));
-        return void planPermanentDelete(paths, "permanent");
+        return void planPermanentDelete(captureTargets(w, paths), "permanent");
       }
       case "toggleSelection":
         return select(w, sel.toggleAndAdvance);
@@ -1999,6 +2039,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       lastActive = get().active;
       syncWatch();
       unsubscribeStore = store.subscribe(onStoreChange);
+      kindSniffer = new KindSniffer(api, store);
       trackFolderViews();
       if (outcome.kind === "fresh") {
         dispatch({ type: "settings", update: s => ({ ...s, lastSeenVersion: currentVersion }) });
@@ -2029,6 +2070,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     unsubscribeNativeDrop?.();
     unsubscribeLaunch?.();
     unsubscribeStore?.();
+    kindSniffer?.dispose();
     if (watchedKey !== "") api.watch([]).catch(() => undefined);
     timerHandles.forEach((handle) => timers.clear(handle));
     timerHandles.clear();
@@ -2135,9 +2177,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     nativeDropEvent,
     confirmTrash: async () => {
       const dialog = get().dialog;
-      if (dialog?.kind !== "trashConfirm") return;
+      if (dialog?.kind !== "trashConfirm" || !confirmTargets(dialog)) return;
+      const captured = capturedTargets.get(dialog)!;
       dispatch({ type: "dialog", dialog: null });
-      await trashPaths(dialog.paths);
+      await trashPaths(dialog.paths, captured);
     },
     copyPath,
     openTool(kind: "usage" | "dupes" | "similar", root = activeTabOf(get(), get().active).path) {

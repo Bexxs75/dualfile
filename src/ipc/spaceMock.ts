@@ -1,3 +1,6 @@
+import { classify, decodeHead } from "./fileKindMock";
+import { FILE_GROUPS, extension } from "../state/fileGroup";
+import type { FileKindId } from "./types";
 import { emptyExclusionSummary } from "../settings/exclusions";
 import { includePaths, prepareLocalExclusions, type IgnoreFile } from "./exclusionMock";
 import { CoreError, type DualfileApi } from "./api";
@@ -25,6 +28,7 @@ export function mockKeep(entries: DupeEntry[], rule: KeepRule, folder: string): 
 }
 type ScanApi = Pick<DualfileApi, "usageStart" | "usageNode" | "usageClose" | "dupesStart" | "dupesPage" | "dupesClose" | "dupesSuggest" | "dupesTrash">;
 export interface Hooks {
+  head?(path: string): string | undefined;
   exclusions?(): ExclusionSettings | undefined;
   ignoreText?(path: string): string | undefined;
   resolve(path: string): string;
@@ -86,6 +90,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
       pages.set("", pending);
       const id = h.start("Platzbelegung", "space", async id => {
         const began = Date.now();
+        const kindTotals = new Map<FileKindId, UsageTotals>();
         const visit = async (p: string, ignores: IgnoreFile[]): Promise<UsageTotals | null> => {
           await h.checkpoint(id);
           const e = h.entry(p),
@@ -116,6 +121,12 @@ export function createSpaceMock(h: Hooks): ScanApi {
             t.size = e.size;
             t.allocated = e.size;
             pending.progress.bytes += e.size;
+            const kind = e.kind === "file" ? classify(e.name).kind : "other";
+            const bucket = kindTotals.get(kind) ?? totals();
+            bucket.size += t.size;
+            bucket.allocated += t.allocated;
+            bucket.files++;
+            kindTotals.set(kind, bucket);
           }
           children.sort((a, b) => b.totals.allocated - a.totals.allocated || (a.path < b.path ? -1 : 1));
           pages.set(p, {
@@ -129,9 +140,12 @@ export function createSpaceMock(h: Hooks): ScanApi {
           return t;
         };
         await visit(path, []);
+        const kinds = [...kindTotals].map(([kind, totals]) => ({ kind, totals }))
+          .sort((a, b) => b.totals.allocated - a.totals.allocated || a.kind.localeCompare(b.kind));
         const summary = exclusions.summary();
         for (const page of pages.values()) {
           page.exclusions = summary;
+          page.kinds = kinds;
           page.issues=pending.issues;page.skippedCount=pending.skippedCount;page.incomplete=pending.incomplete;
         }
         pages.set("", pages.get(path)!);
@@ -152,6 +166,8 @@ export function createSpaceMock(h: Hooks): ScanApi {
     },
     async dupesStart(roots, options) {
       if (!roots.length || roots.length > 64 || !Number.isSafeInteger(options.minSize) || options.minSize < 0) throw invalid();
+      const kinds = options.kinds ?? [];
+      if (kinds.length > 11 || kinds.some(kind => !FILE_GROUPS.slice(1).includes(kind))) throw invalid();
       roots = roots.map(root);
       const exclusions = prepareLocalExclusions(h.exclusions?.(), roots, includePaths(options.includeProjects, local), h.list, h.ignoreText);
       if (dupes.size >= 2) throw invalid();
@@ -165,7 +181,9 @@ export function createSpaceMock(h: Hooks): ScanApi {
         issues: [],
         incomplete: false
       };
+      const filter = kinds.length ? { kinds, skipped: 0, sniffed: 0 } : undefined;
       const id = h.start("Duplikate finden", "dupes", async id => {
+        const rejected = new Set<string>();
         const seen = new Set<string>(),
           groups = new Map<string, {
             size: number;
@@ -177,6 +195,22 @@ export function createSpaceMock(h: Hooks): ScanApi {
           const visited = seen.has(p);
           if (visited && e.kind !== "dir") return;
           if (exclusions.skip(root, p, e.kind === "dir", ignores)) return;
+          if (filter && !e.error && e.kind === "file" && e.size >= Math.max(1, options.minSize)) {
+            if (rejected.has(p)) return;
+            let head: Uint8Array | undefined;
+            if (extension(e.name) === "ts") {
+              const hex = h.head?.(p);
+              if (hex !== undefined) {
+                head = decodeHead(hex);
+                filter.sniffed++;
+              }
+            }
+            if (!kinds.includes(classify(e.name, head).kind)) {
+              rejected.add(p);
+              filter.skipped++;
+              return;
+            }
+          }
           seen.add(p);
           if (!visited) page.progress.entries++;
           h.report(id,page.progress.entries,page.progress.bytes);
@@ -212,6 +246,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
         page.total = page.groups.length;
         page.reclaimableBytes = page.groups.reduce((n, g) => n + g.reclaimableBytes, 0);
         page.exclusions = exclusions.summary();
+        if (filter) page.kindFilter = filter;
         page.ready = true;
       });
       dupes.set(id, page);

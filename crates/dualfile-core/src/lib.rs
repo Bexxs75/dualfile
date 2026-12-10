@@ -7,6 +7,7 @@ pub mod dupes;
 pub mod error;
 pub mod exclude;
 pub mod file_digest;
+pub mod filekind;
 pub mod helpers;
 pub mod jobs;
 pub mod lister;

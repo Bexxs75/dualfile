@@ -109,9 +109,15 @@ impl AppState {
         Ok(())
     }
     pub fn dupes_start(&self, roots: &[String], options: DupesOptionsDto) -> Result<u64, UiError> {
-        if roots.is_empty() || roots.len() > 64 {
+        if roots.is_empty() || roots.len() > 64 || options.kinds.len() > 11 {
             return Err(invalid());
         }
+        let kinds = options
+            .kinds
+            .iter()
+            .map(|id| dualfile_core::filekind::FileKind::from_id(id))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid)?;
         let (logical_roots, roots): (Vec<_>, Vec<_>) = roots
             .iter()
             .map(|r| self.scan_root(r, false))
@@ -136,6 +142,7 @@ impl AppState {
                             &roots,
                             &dupes::DupeOptions {
                                 min_size: options.min_size,
+                                kinds,
                                 logical_roots,
                                 exclusions: Some(exclusions),
                                 include_projects,
@@ -290,6 +297,7 @@ mod tests {
         let state = AppState::new(Arc::new(Sink), dir.path().into(), dir.path().join("config"));
         let root = root.to_string_lossy().into_owned();
         let opts = DupesOptionsDto {
+            kinds: vec![],
             min_size: 1,
             include_projects: vec![],
         };
@@ -323,6 +331,72 @@ mod tests {
     }
 
     #[test]
+    fn dupes_never_touch_files_outside_the_kind_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        let hidden = root.join("c.txt");
+        std::fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+        for path in [root.join("a.mp4"), root.join("b.mp4"), hidden.clone()] {
+            std::fs::write(path, b"same").unwrap();
+        }
+        let mtime = std::fs::metadata(&hidden).unwrap().modified().unwrap();
+        let state = AppState::new(Arc::new(Sink), dir.path().into(), dir.path().join("config"));
+        let root = root.to_string_lossy().into_owned();
+        let opts = DupesOptionsDto {
+            kinds: vec!["video".into()],
+            min_size: 1,
+            include_projects: vec![],
+        };
+        let id = state
+            .dupes_start(std::slice::from_ref(&root), opts)
+            .unwrap();
+        state.jobs.wait(id).unwrap();
+        let page = state.dupes_page(id, 0, 100).unwrap();
+        assert_eq!(page.groups.len(), 1);
+        assert_eq!(page.groups[0].entries.len(), 2);
+        assert_eq!(page.kind_filter.unwrap().skipped, 1);
+        assert!(page
+            .groups
+            .iter()
+            .flat_map(|group| &group.entries)
+            .all(|e| !e.path.ends_with("/c.txt")));
+        let suggestions = state.dupes_suggest(id, KeepRuleDto::Oldest, &root).unwrap();
+        assert!(suggestions
+            .iter()
+            .all(|s| !s.choice.keep_path.ends_with("/c.txt") && s.redundant_count == 1));
+        let result = state
+            .dupes_trash(id, suggestions.into_iter().map(|s| s.choice).collect())
+            .unwrap();
+        let status = state.jobs.wait(result.job_id).unwrap();
+        assert_eq!(status.state, JobState::Done);
+        assert_eq!(std::fs::read(&hidden).unwrap(), b"same");
+        assert_eq!(
+            std::fs::metadata(&hidden).unwrap().modified().unwrap(),
+            mtime
+        );
+    }
+
+    #[test]
+    fn dupes_start_rejects_unknown_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(Arc::new(Sink), dir.path().into(), dir.path().join("config"));
+        let root = dir.path().to_string_lossy().into_owned();
+        for kinds in [vec!["folder".into()], vec!["video".into(); 12]] {
+            let error = state
+                .dupes_start(
+                    std::slice::from_ref(&root),
+                    DupesOptionsDto {
+                        kinds,
+                        min_size: 1,
+                        include_projects: vec![],
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(error.kind, "invalidInput");
+        }
+    }
+
+    #[test]
     fn include_projects_rejects_more_than_200_paths() {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(Arc::new(Sink), dir.path().into(), dir.path().join("config"));
@@ -331,6 +405,7 @@ mod tests {
             .dupes_start(
                 std::slice::from_ref(&root),
                 DupesOptionsDto {
+                    kinds: vec![],
                     min_size: 1,
                     include_projects: vec![root.clone(); 201],
                 },
@@ -352,6 +427,7 @@ mod tests {
             .dupes_start(
                 &[root.to_string_lossy().into_owned()],
                 DupesOptionsDto {
+                    kinds: vec![],
                     min_size: 1,
                     include_projects: vec![],
                 },

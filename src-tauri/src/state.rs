@@ -603,6 +603,7 @@ const SEARCH_TIME: Duration = Duration::from_secs(120);
 
 mod compare_impl;
 mod connection_impl;
+mod filekinds_impl;
 mod plugin_impl;
 mod search_impl;
 mod similar_impl;

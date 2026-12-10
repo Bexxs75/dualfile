@@ -135,7 +135,7 @@ test("dupes roots, progress, keep rule, radio choice, confirmation sends only gr
   }));
   expect(within(dupes()).getByRole("progressbar")).toBeInTheDocument();
   await app.runJobs();
-  const rules = await within(dupes()).findByRole("combobox");
+  const rules = await within(dupes()).findByRole("combobox", { name: "Behalten:" });
   await app.user.selectOptions(rules, "newest");
   await waitFor(() => expect(suggest).toHaveBeenCalledWith(expect.any(Number), "newest", ROOT));
   const radios = within(dupes()).getAllByRole("radio");
@@ -392,7 +392,7 @@ test.each([true, false])("dupes confirmation status gates selection and trash (%
       expect(radio).not.toBeChecked();
       await app.user.click(radio);
     }
-    await app.user.selectOptions(within(dupes()).getByRole("combobox"), "newest");
+    await app.user.selectOptions(within(dupes()).getByRole("combobox", { name: "Behalten:" }), "newest");
     expect(button).toBeDisabled();
     await app.user.click(button);
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -412,11 +412,13 @@ test("project exclusion summary restarts duplicates with a session-only override
   expect(screen.queryByRole("alertdialog")).toBeNull();
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1 });
   expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 3 Elemente übersprungen/)).toBeVisible();
   expect(within(dupes()).getByText(/projekt-demo – übersprungen, weil Git-Repo/)).toBeVisible();
+  await app.user.selectOptions(within(dupes()).getByRole("combobox", { name: "Dateiart" }), "video");
   await app.user.click(within(within(dupes()).getByText(/projekt-demo – übersprungen/).closest("li")!).getByRole("button", { name: "Trotzdem einbeziehen" }));
   await app.runJobs();
-  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, includeProjects: [`${ROOT}/projekt-demo`] });
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, kinds: ["video"], includeProjects: [`${ROOT}/projekt-demo`] });
   expect(await within(dupes()).findByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
   expect(within(dupes()).queryByText(/projekt-demo – übersprungen/)).toBeNull();
   expect(within(dupes()).getByText(/projekt-zwei – übersprungen, weil Git-Repo/)).toBeVisible();
@@ -497,4 +499,52 @@ test("a failed exclusion save prevents the usage scan and is visible", async () 
   expect(await within(usage()).findByRole("alert")).toHaveTextContent("test write denied");
   expect(start).not.toHaveBeenCalled();
   expect((await app.base.loadSettings()).settings.exclusions.rules[0]?.enabled).toBe(false);
+});
+
+test("usage_groups_sizes_by_kind with stable percentages while drilling down", async () => {
+  const app = await setup();
+  act(() => app.runtime.controller.openTool("usage", ROOT));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  await app.runJobs();
+  const kinds = await within(usage()).findByRole("list", { name: "Nach Dateiart" });
+  const result = () => within(kinds).getAllByRole("listitem").map(row => row.textContent);
+  const original = result();
+  expect(original.join(" ")).toMatch(/Dokumente.*%.*Datei/);
+  expect(within(kinds).queryByRole("option")).toBeNull();
+  const folder = within(usage()).getAllByRole("option").find(row => row.textContent?.includes("ordner-nur"))!;
+  fireEvent.doubleClick(folder);
+  await waitFor(() => expect(within(usage()).getByRole("button", { name: "ordner-nur-links" })).toBeVisible());
+  await waitFor(() => expect(within(usage()).queryByText("nur-links.txt")).toBeNull());
+  expect(result()).toEqual(original);
+});
+
+test("usage_kind_percentages_render_zero_allocated_bytes", async () => {
+  const app = await setup();
+  await app.base.makeDir(ROOT, "empty-usage");
+  const folder = `${ROOT}/empty-usage`;
+  await app.base.makeFile(folder, "empty.txt");
+  act(() => app.runtime.controller.openTool("usage", folder));
+  await app.user.click(within(usage()).getByRole("button", { name: "Messen" }));
+  await app.runJobs();
+  const kinds = await within(usage()).findByRole("list", { name: "Nach Dateiart" });
+  expect(within(kinds).getByRole("listitem")).toHaveTextContent(/Dokumente.*0 B.*–.*1 Datei/);
+  expect(kinds.querySelector(".space-bar")).toHaveStyle({ width: "0%" });
+});
+
+test("dupes_dialog_filters_by_kind and reports skipped files", async () => {
+  const start = vi.fn();
+  const app = await setup(api => ({
+    ...api, dupesStart(roots, options) {
+      start(roots, options);
+      return api.dupesStart(roots, options);
+    },
+  }));
+  act(() => app.runtime.controller.openTool("dupes", ROOT));
+  const select = within(dupes()).getByRole("combobox", { name: "Dateiart" });
+  expect(select).toHaveValue("");
+  await app.user.selectOptions(select, "video");
+  await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
+  expect(start).toHaveBeenLastCalledWith([ROOT], { minSize: 1, kinds: ["video"] });
+  await app.runJobs();
+  expect(await within(dupes()).findByText(/Nur Video: \d+ Dateien anderer Art übersprungen/)).toBeVisible();
 });

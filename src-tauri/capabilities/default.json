@@ -44,6 +44,7 @@
     "allow-home-dir",
     "allow-copy",
     "allow-check-names",
+    "allow-detect-file-kinds",
     "allow-check-exclusion-pattern",
     "allow-exclusion-status",
     "allow-duplicate",
