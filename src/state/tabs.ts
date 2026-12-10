@@ -160,6 +160,10 @@ const UNSAVED_PATH = /^(ftp|sftp|smb|webdav|plugin|trash):/;
 
 export function toSession(w: WindowState): WindowSession {
   const kept = w.tabs.filter((tab) => !UNSAVED_PATH.test(tab.path));
+  // A pane that only had unsaved tabs must still store one tab: the core repairs `tabs: []`
+  // on load and reports it as a repaired settings file. An empty path becomes the fallback
+  // path in `fromSession`; no address, host or user name is stored.
+  if (kept.length === 0) return { tabs: [{ path: "", sort: "name", filter: "" }], activeTab: 0 };
   const active = kept.indexOf(w.tabs[w.activeTab]!);
   return {
     tabs: kept.map(({ path, sort, filter, lockRoot }) => (lockRoot ? { path, sort, filter, lockRoot } : { path, sort, filter })),

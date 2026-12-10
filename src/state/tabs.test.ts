@@ -207,6 +207,16 @@ describe("Sitzung", () => {
     });
     expect(toSession({ ...w, activeTab: 1 }).activeTab).toBe(0);
   });
+  it("speichert nie eine leere Reiterliste, wenn nur nicht speicherbare Reiter offen sind (#128)", () => {
+    let w = navigate(createWindow("/a"), "trash:");
+    w = navigate(newTab(w), "sftp://otto@server/home");
+    w = navigate(newTab(w), "plugin:demo!/x");
+    w = { ...w, activeTab: 2 };
+    const session = toSession(w);
+    expect(session).toEqual({ tabs: [{ path: "", sort: "name", filter: "" }], activeTab: 0 });
+    expect(JSON.stringify(session)).not.toMatch(/otto|server|plugin|trash/);
+    expect(fromSession(session, "/home").tabs[0]?.path).toBe("/home");
+  });
   it("repariert leere Sitzung und ungültigen Aktiv-Index", () => {
     expect(toSession(fromSession({ tabs: [], activeTab: 3 }, "/home"))).toEqual({
       tabs: [{ path: "/home", sort: "name", filter: "" }],
