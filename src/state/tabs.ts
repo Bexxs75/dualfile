@@ -4,6 +4,7 @@ import { createSelection, type SelectionState } from "./selection";
 
 /** Ein Tab: persistierbarer Teil (`TabState`) plus flüchtiger Zustand (Auswahl, Verlauf). */
 export interface Tab extends TabState {
+  readonly identity: symbol;
   selection: SelectionState;
   back: readonly string[];
   forward: readonly string[];
@@ -15,7 +16,7 @@ export interface WindowState {
 }
 
 export function createTab(path: string, sort = "name", filter = "", lockRoot?: string): Tab {
-  const tab: Tab = { path: normalizePath(path), sort, filter, selection: createSelection(), back: [], forward: [] };
+  const tab: Tab = { identity: Symbol(), path: normalizePath(path), sort, filter, selection: createSelection(), back: [], forward: [] };
   if (lockRoot) tab.lockRoot = normalizePath(lockRoot);
   return tab;
 }
@@ -49,7 +50,7 @@ function replaceActive(w: WindowState, update: (tab: Tab) => Tab): WindowState {
 
 /** Strg+T: Kopie des aktiven Tabs (samt Verlauf und Auswahl), direkt daneben, wird aktiv. */
 export function newTab(w: WindowState): WindowState {
-  const copy: Tab = { ...activeTab(w) };
+  const copy: Tab = { ...activeTab(w), identity: Symbol() };
   const tabs = [...w.tabs.slice(0, w.activeTab + 1), copy, ...w.tabs.slice(w.activeTab + 1)];
   return { tabs, activeTab: w.activeTab + 1 };
 }

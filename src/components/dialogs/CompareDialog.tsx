@@ -1,3 +1,4 @@
+import { ExclusionLine } from "./ExclusionLine";
 import { useRef } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
 import { formatBytes, formatDate, type TranslationKey } from "../../i18n";
@@ -99,6 +100,8 @@ export function CompareDialog({ session }: { session: CompareSession }) {
             {session.phase === "setup" ? tr("compare.start") : tr("compare.again")}
           </button>
         </fieldset>
+
+        <ExclusionLine roots={[session.left, session.right]} summary={page?.exclusions} include={running ? undefined : paths => void controller.startCompare(paths)} />
 
         {running ? (
           <div className="cmp-run" role="status">

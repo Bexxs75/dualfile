@@ -1,13 +1,16 @@
-import { useRef } from "react";
+import { jobResults, PlanReport } from "../plan/PlanReport";
+import { PlanReviewBody } from "../plan/PlanReviewBody";
+import { PLAN_ROW_LIMIT, type PlanRow } from "../../state/planReview";
+import { ExclusionLine } from "./ExclusionLine";
+import { useMemo, useRef, useState } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
-import { formatBytes, type TranslationKey } from "../../i18n";
-import type { JobStatus, SyncActionKind, SyncMode } from "../../ipc/types";
+import { formatBytes } from "../../i18n";
+import type { JobStatus, SyncMode } from "../../ipc/types";
 import {
   allowedSyncModes,
-  isDestructive,
-  neededDirs,
+  syncReviewRows,
+  syncNoteConflictCode,
   SYNC_LOAD_LIMIT,
-  SYNC_VIEW_PAGE_SIZE,
   type CompareSession,
   type SyncSession,
 } from "../../state/compare";
@@ -15,10 +18,7 @@ import { Modal } from "../Modal";
 import { useDialogFocus } from "./useDialogFocus";
 
 const MODES: readonly SyncMode[] = ["leftToRight", "rightToLeft", "mirror"];
-const KIND_SYMBOL: Record<SyncActionKind, string> = { makeDir: "+", copy: "+", replace: "⚠", trash: "✕" };
-const kindLabel = (kind: SyncActionKind): TranslationKey => `sync.kind.${kind}`;
-
-function Report({ status }: { status: JobStatus }) {
+function Report({ status, rows }: { status: JobStatus; rows: readonly PlanRow[] }) {
   const tr = useT();
   const reasonOf = (path: string): string | null => status.warnings.find((warning) => warning.path === path)?.message ?? null;
   const skipped = status.skipped.map((path) => ({ path, reason: reasonOf(path) }));
@@ -61,6 +61,7 @@ function Report({ status }: { status: JobStatus }) {
           </ul>
         </>
       ) : null}
+      <PlanReport results={jobResults(rows, status, tr)} undo={false} details />
     </section>
   );
 }
@@ -70,28 +71,35 @@ function Preview({ session, sync }: { session: CompareSession; sync: SyncSession
   const tr = useT();
   const language = useLanguage();
   const plan = sync.effective;
-  const needed = neededDirs(sync.actions, sync.unchecked);
-  const total = sync.actions.length;
-  const from = Math.min(sync.viewOffset, Math.max(0, total - 1));
-  const visible = sync.actions.slice(from, from + SYNC_VIEW_PAGE_SIZE);
+  const [current, setCurrent] = useState<string | null>(null);
+  const rows = useMemo(() => {
+    if (!sync.base) return [];
+    const base = sync.base;
+    const actions = syncReviewRows(base, sync.actions, sync.unchecked);
+    const notes: PlanRow[] = base.notes.map((note, i) => ({
+      id: `\0note-${i}`, label: note.rel || tr("sync.notes.root"), action: "keep", kind: "file",
+      informational: true, required: false, editable: false, danger: false,
+      blocked: {
+        code: syncNoteConflictCode(note),
+        detail: note.code === "excludedFolderKept" ? tr("exclude.mirror") : note.reason,
+      },
+    }));
+    if (base.notesTotal > notes.length) notes.push({
+      id: "\0more-notes", label: tr("sync.notes.more", { count: base.notesTotal - notes.length }),
+      action: "keep", kind: "file", informational: true, required: false, editable: false, danger: false,
+      blocked: { code: "notReplaced" },
+    });
+    return actions.concat(notes.slice(0, PLAN_ROW_LIMIT - actions.length));
+  }, [sync.actions, sync.base, sync.unchecked, tr]);
   const destructive = (plan?.replaces ?? 0) + (plan?.trashes ?? 0) > 0;
   const notes = sync.base?.notes ?? [];
   const incomplete = sync.base?.incomplete ?? session.page?.summary.incomplete ?? false;
   return (
     <>
-      {sync.base ? (
-        <p className="sync-counts" role="status">
-          {plan
-            ? tr("sync.counts", {
-                copies: plan.copies,
-                replaces: plan.replaces,
-                trashes: plan.trashes,
-                dirs: plan.makeDirs,
-                size: formatBytes(plan.bytes, language),
-              })
-            : tr("sync.nothingSelected")}
-        </p>
-      ) : null}
+      {sync.base ? <p className="sync-counts">{plan
+        ? tr("sync.counts", { copies: plan.copies, replaces: plan.replaces, trashes: plan.trashes, dirs: plan.makeDirs, size: formatBytes(plan.bytes, language) })
+        : tr("sync.nothingSelected")}
+      </p> : null}
       {sync.mode === "mirror" && incomplete ? (
         <p className="field-error" role="alert">
           {tr("sync.incomplete")}
@@ -103,7 +111,7 @@ function Preview({ session, sync }: { session: CompareSession; sync: SyncSession
           <ul>
             {notes.map((note, index) => (
               <li key={`${note.rel}-${index}`}>
-                <code>{note.rel === "" ? tr("sync.notes.root") : note.rel}</code> – {note.reason}
+                <code>{note.rel === "" ? tr("sync.notes.root") : note.rel}</code> – {note.code === "excludedFolderKept" ? tr("exclude.mirror") : note.reason}
               </li>
             ))}
             {(sync.base?.notesTotal ?? 0) > notes.length ? <li>{tr("sync.notes.more", { count: (sync.base?.notesTotal ?? 0) - notes.length })}</li> : null}
@@ -116,72 +124,10 @@ function Preview({ session, sync }: { session: CompareSession; sync: SyncSession
           {tr("sync.warn.destructive")}
         </p>
       ) : null}
-      {sync.actionsPartial ? <p className="muted">{tr("sync.partial", { count: SYNC_LOAD_LIMIT })}</p> : null}
-      {total === 0 ? <p className="pane-msg">{tr("sync.nothingToDo")}</p> : null}
-      {total > 0 ? (
-        <>
-          <div className="cmp-pager">
-            <button type="button" className="tb small" disabled={sync.actionsPartial} onClick={() => controller.setSyncAll(true)}>
-              {tr("sync.checkAll")}
-            </button>
-            <button type="button" className="tb small" disabled={sync.actionsPartial} onClick={() => controller.setSyncAll(false)}>
-              {tr("sync.uncheckAll")}
-            </button>
-            <span className="sp" />
-            <button type="button" className="tb small" disabled={from === 0} onClick={() => controller.setSyncViewOffset(from - SYNC_VIEW_PAGE_SIZE)}>
-              {tr("compare.page.prev")}
-            </button>
-            <span role="status">{tr("compare.page", { from: from + 1, to: from + visible.length, total })}</span>
-            <button
-              type="button"
-              className="tb small"
-              disabled={from + visible.length >= total}
-              onClick={() => controller.setSyncViewOffset(from + SYNC_VIEW_PAGE_SIZE)}
-            >
-              {tr("compare.page.next")}
-            </button>
-          </div>
-          <div className="cmp-scroll">
-            <table className="tbl sync-table" aria-label={tr("sync.table")}>
-              <thead>
-                <tr>
-                  <th scope="col">{tr("sync.col.select")}</th>
-                  <th scope="col">{tr("sync.col.action")}</th>
-                  <th scope="col">{tr("sync.col.path")}</th>
-                  <th scope="col">{tr("sync.col.size")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((action) => {
-                  const required = action.kind === "makeDir" && needed.has(action.rel);
-                  const checked = required || !sync.unchecked.has(action.rel);
-                  return (
-                    <tr key={`${action.kind}-${action.rel}`} className={isDestructive(action) ? `danger ${action.kind}` : action.kind} data-kind={action.kind}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={required || sync.actionsPartial}
-                          aria-label={tr("sync.row.select", { path: action.rel })}
-                          onChange={() => controller.toggleSyncAction(action.rel)}
-                        />
-                      </td>
-                      <td className="act">
-                        <span aria-hidden="true">{KIND_SYMBOL[action.kind]}</span> {tr(kindLabel(action.kind))}
-                        {required ? <span className="muted"> ({tr("sync.needed")})</span> : null}
-                      </td>
-                      <td>
-                        <code>{action.rel}</code>
-                      </td>
-                      <td className="num">{action.kind === "copy" || action.kind === "replace" ? formatBytes(action.size, language) : ""}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </>
-      ) : null}
+      {sync.actionsPartial ? <p className="muted">{tr("plan.limit", { count: SYNC_LOAD_LIMIT })}</p> : null}
+      {rows.length === 0 ? <p className="pane-msg">{tr("sync.nothingToDo")}</p> : null}
+      <PlanReviewBody rows={rows} deselected={sync.unchecked} current={current} onCurrent={setCurrent}
+        onSelection={controller.setSyncSelection} gridLabel={tr("sync.table")} />
     </>
   );
 }
@@ -222,6 +168,8 @@ export function SyncDialog({ session, sync }: { session: CompareSession; sync: S
       role="alertdialog"
       title={tr("sync.title")}
       className="cmp"
+      full
+      closeDisabled={sync.phase === "running"}
       onClose={() => controller.closeSync()}
       footer={
         <>
@@ -252,6 +200,7 @@ export function SyncDialog({ session, sync }: { session: CompareSession; sync: S
       }
     >
       <div ref={anchor} className="sync-body">
+        <ExclusionLine roots={[session.left, session.right]} summary={session.page?.exclusions} include={busy ? undefined : paths => void controller.startCompare(paths)} />
         {sync.phase !== "finished" ? (
           <>
             <fieldset className="sync-mode" disabled={busy}>
@@ -293,7 +242,7 @@ export function SyncDialog({ session, sync }: { session: CompareSession; sync: S
             <span>{tr("sync.running")}</span>
           </div>
         ) : null}
-        {sync.phase === "finished" && status ? <Report status={status} /> : null}
+        {sync.phase === "finished" && status ? <Report status={status} rows={sync.confirmedRows} /> : null}
       </div>
     </Modal>
   );

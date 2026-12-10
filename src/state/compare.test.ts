@@ -1,10 +1,11 @@
+import { executableRows } from "./planReview";
 import { describe, expect, test } from "vitest";
 import type { DiffHunk, SyncAction } from "../ipc/types";
 import {
   allowedSyncModes,
   buildDiffRows,
   canDiffEntry,
-  checkedRels,
+  syncReviewRows,
   differenceHunks,
   isDestructive,
   neededDirs,
@@ -68,8 +69,14 @@ describe("Sync-Auswahl", () => {
     expect([...neededDirs(actions, new Set(["d/a"]))]).toEqual(["d"]);
     expect([...neededDirs(actions, new Set(["d/a", "d/b"]))]).toEqual([]);
   });
-  test("checkedRels lässt Abgewähltes weg", () => {
-    expect(checkedRels(actions, new Set(["d", "x"]))).toEqual(["d/a", "d/b", "r"]);
+  test("review selection includes required parents and omits deselected removals", () => {
+    const unchecked = new Set(["d", "x"]);
+    const rows = syncReviewRows({
+      token: "base", mode: "mirror", source: "/left", target: "/right", actions, totalActions: actions.length,
+      copies: 2, makeDirs: 1, replaces: 1, trashes: 1, bytes: 0, incomplete: false,
+      actionsTruncated: false, notes: [], notesTotal: 0,
+    }, actions, unchecked);
+    expect(executableRows(rows, unchecked).map(row => row.id)).toEqual(["d", "d/a", "d/b", "r"]);
   });
 });
 

@@ -533,3 +533,26 @@ describe("diffBytes (Zeilenvergleich wie der Kern)", () => {
     expect(uni.hunks[1]).toMatchObject({ kind: "replace", left: ["ÄÖÜ"], right: ["äöü"] });
   });
 });
+
+test("mirror preserves all ancestors of a nested excluded mock item", async () => {
+  const s = setup();
+  const left = await s.api.makeDir(LEFT, "source");
+  const dest = await s.api.makeDir(RIGHT, "dest");
+  const old = await s.api.makeDir(dest, "alt");
+  const nested = await s.api.makeDir(old, "unterordner");
+  const excluded = await s.api.makeDir(nested, "node_modules");
+  await s.api.makeFile(excluded, "keep.txt");
+  await s.api.makeFile(left, "copy.txt");
+  const id = await compare(s, left, dest);
+  const page = await s.api.comparePage(id, 0, 100);
+  expect(page.exclusions).toMatchObject({ skipped: 1, byRule: [{ id: "builtin.node-modules", count: 1 }] });
+  expect(page.entries.filter(e => e.rel.startsWith("alt")).map(e => e.hasExcluded)).toEqual([true, true]);
+  const plan = await s.api.planSync(id, "mirror", { replaceNewer: false });
+  expect(plan.trashes).toBe(0);
+  expect(plan.notes.map(({ rel, code }) => [rel, code])).toEqual([["alt/unterordner", "excludedFolderKept"], ["alt", "excludedFolderKept"]]);
+  const job = await s.api.runSync(plan.token);
+  await s.scheduler.runAll();
+  expect((await jobOf(s.api, job)).state).toBe("done");
+  expect(await names(s.api, excluded)).toEqual(["keep.txt"]);
+  expect(await names(s.api, dest)).toContain("copy.txt");
+});

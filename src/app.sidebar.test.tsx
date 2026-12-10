@@ -529,8 +529,14 @@ test("remote transfer destinations are never classified as unmounted local drive
 test.each(["de", "en"] as const)("trash confirmation caps displayed paths without changing the operation (%s)", async language => {
   const trash = vi.fn(async () => 999);
   const app = await setupApp({ settings: { language }, wrap: api => ({ ...api, trash }) });
-  const paths = Array.from({ length: 25 }, (_, i) => `${HOME}/selected-${i}`);
-  act(() => app.runtime.store.dispatch({ type: "dialog", dialog: { kind: "trashConfirm", paths } }));
+  const folder = `${HOME}/selected`;
+  await app.base.makeDir(HOME, "selected");
+  const names = Array.from({ length: 25 }, (_, i) => `file-${String(i).padStart(2, "0")}`);
+  for (const name of names) await app.base.makeFile(folder, name);
+  await act(() => app.runtime.controller.navigateTo(0, folder));
+  act(() => app.runtime.controller.command("selectAll"));
+  await act(() => app.runtime.controller.trashSelection());
+  const paths = names.map(name => `${folder}/${name}`);
   const dialog = screen.getByRole("alertdialog");
   expect(within(dialog).getAllByRole("listitem")).toHaveLength(21);
   expect(within(dialog).getByText(paths[19]!)).toBeVisible();

@@ -200,13 +200,14 @@ impl SettingsRelay {
     }
 }
 
-const SETTINGS_TABS: [&str; 11] = [
+const SETTINGS_TABS: [&str; 12] = [
     "allgemein",
     "darstellung",
     "dateiliste",
     "seitenleiste",
     "terminal",
     "kopieren",
+    "ausschluss",
     "tastatur",
     "info",
     "appearance",
@@ -293,6 +294,8 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     keybindings: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    exclusions: Option<crate::exclusions::ExclusionSettingsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_width: Option<u16>,
@@ -372,6 +375,8 @@ pub struct SettingsPatch {
     check_updates_on_start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keybindings: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exclusions: Option<crate::exclusions::ExclusionSettingsDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,6 +506,9 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.keybindings {
             settings.keybindings = value.clone();
+        }
+        if let Some(value) = &self.exclusions {
+            settings.exclusions = value.clone();
         }
         crate::validate::validate_settings(&settings)
     }
@@ -696,21 +704,51 @@ fn validate_projection(value: &Value) -> Result<(), UiError> {
     let _: SettingsProjection = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
     Ok(())
 }
+/// Keep the existing limit for ordinary settings. Each rule list has its own budget
+/// for bounded fields at their worst JSON escaping, including the startup baseline.
+/// The combined snapshot can exceed 256 KiB when the separately bounded lists are present.
+fn validate_snapshot(snapshot: &mut Value) -> Result<(), UiError> {
+    const BASE_LIMIT: usize = 256 * 1024;
+    const RULES_LIMIT: usize = 2 * 1024 * 1024;
+    let mut list = Vec::new();
+    for pointer in ["/settings", "/base/changed"] {
+        if let Some(fields) = snapshot.pointer_mut(pointer).and_then(Value::as_object_mut) {
+            if let Some(value) = fields.remove("exclusions") {
+                if serde_json::to_vec(&value).map_err(|_| invalid())?.len() > RULES_LIMIT {
+                    return Err(invalid());
+                }
+                let rules: crate::exclusions::ExclusionSettingsDto =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+                if !dualfile_core::exclude::ExclusionSettings::from(rules).valid() {
+                    return Err(invalid());
+                }
+                list.push((pointer, value));
+            }
+        }
+    }
+    if serde_json::to_vec(snapshot).map_err(|_| invalid())?.len() > BASE_LIMIT {
+        return Err(invalid());
+    }
+    for (pointer, value) in list {
+        if let Some(fields) = snapshot.pointer_mut(pointer).and_then(Value::as_object_mut) {
+            fields.insert("exclusions".into(), value);
+        }
+    }
+    validate_projection(&snapshot["settings"])
+}
+
 #[tauri::command]
 pub fn settings_window_push(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     relay: tauri::State<'_, Arc<SettingsRelay>>,
-    snapshot: Value,
+    mut snapshot: Value,
     title: String,
     close: bool,
     control: Option<PushControl>,
 ) -> Result<bool, UiError> {
     only_label(window.label(), "main")?;
-    if serde_json::to_vec(&snapshot).map_err(|_| invalid())?.len() > 256 * 1024 {
-        return Err(invalid());
-    }
-    validate_projection(&snapshot["settings"])?;
+    validate_snapshot(&mut snapshot)?;
     let control = control.unwrap_or_default();
     if control.cancel_close || control.error.is_some() {
         let mut state = relay.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -975,6 +1013,73 @@ mod tests {
         assert_eq!(acks.last(), Some(&101));
     }
     #[test]
+    fn native_relay_delivers_maximum_lists_and_baseline() {
+        let rule = |index: usize, note: &str| {
+            json!({
+                "id": format!("{index:0128}"),
+                "scope": {"place": format!("/{}", "x".repeat(511))},
+                "enabled": true, "note": note.repeat(120),
+                "kind": {"marker": {
+                    "names": vec!["x".repeat(128); 8], "strength": "strong", "label": "🧪".repeat(60)
+                }}
+            })
+        };
+        let overrides: Vec<_> = dualfile_core::exclude::builtin_rules().into_iter()
+            .map(|r| json!({"id": r.id, "enabled": false, "scope": {"place": format!("/{}", "x".repeat(511))}}))
+            .collect();
+        let exclusions = |note| {
+            json!({
+                "rules": (0..150).map(|i| rule(i, note)).collect::<Vec<_>>(),
+                "builtin": overrides, "useGitignore": true
+            })
+        };
+        let mut settings = serde_json::to_value(SettingsProjection::default()).unwrap();
+        settings["exclusions"] = exclusions("🧪");
+        settings["sidebarHidden"] = json!(vec!["x".repeat(256); 500]);
+        let mut snapshot = json!({
+            "settings": settings, "base": {"changed": {"exclusions": exclusions("🦊")}},
+            "activePlace": "/active"
+        });
+        assert!(serde_json::to_vec(&snapshot).unwrap().len() > 256 * 1024);
+        assert!(validate_snapshot(&mut snapshot).is_ok());
+        assert_eq!(
+            snapshot["settings"]["exclusions"]["rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            150
+        );
+        let relay = SettingsRelay::default();
+        let (send, received) = sink();
+        let session = relay.attach(send);
+        snapshot["session"] = json!(session);
+        relay.push(snapshot.clone());
+        let messages = received.lock().unwrap();
+        let delivery = &messages[1];
+        assert_eq!(delivery["kind"], "snapshot");
+        assert_eq!(delivery["snapshot"], snapshot);
+        let projection: SettingsProjection =
+            serde_json::from_value(delivery["snapshot"]["settings"].clone()).unwrap();
+        let rules = projection.exclusions.unwrap();
+        assert_eq!(rules.rules.len(), 150);
+        // Only registered, distinct IDs can be overridden. Forty is an upper
+        // bound for future presets, not the current number of registered IDs.
+        assert_eq!(
+            rules.builtin.len(),
+            dualfile_core::exclude::builtin_rules().len()
+        );
+        assert!(rules.builtin.len() < 40);
+        let overrides = snapshot["settings"]["exclusions"]["builtin"]
+            .as_array_mut()
+            .unwrap();
+        overrides.resize(40, overrides[0].clone());
+        assert!(validate_snapshot(&mut snapshot.clone()).is_err());
+        snapshot["settings"]["exclusions"] = exclusions("🧪");
+        snapshot["padding"] = json!("x".repeat(256 * 1024));
+        assert!(validate_snapshot(&mut snapshot).is_err());
+    }
+
+    #[test]
     fn capabilities_and_command_gates() {
         let settings: Value =
             serde_json::from_str(include_str!("../capabilities/settings-window.json")).unwrap();
@@ -992,6 +1097,7 @@ mod tests {
                 "allow-thumbnail-cache-info",
                 "allow-thumbnail-cache-clear",
                 "allow-log-info",
+                "allow-check-exclusion-pattern",
                 "allow-log-read",
                 "allow-log-save",
                 "allow-log-open-folder",
@@ -1202,6 +1308,7 @@ mod tests {
             "settingsWindowSizeMode",
             "settingsWindowSize",
             "keybindings",
+            "exclusions",
         ];
         let mut projection = json!({});
         for key in keys {

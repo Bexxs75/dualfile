@@ -1,5 +1,10 @@
+import { classify, decodeHead } from "./fileKindMock";
+import { FILE_GROUPS, extension } from "../state/fileGroup";
+import type { FileKindId } from "./types";
+import { emptyExclusionSummary } from "../settings/exclusions";
+import { includePaths, prepareLocalExclusions, type IgnoreFile } from "./exclusionMock";
 import { CoreError, type DualfileApi } from "./api";
-import type { DupeEntry, DupesPage, Entry, KeepRule, UsagePage, UsageTotals } from "./types";
+import type { DupeEntry, DupesPage, Entry, ExclusionSettings, KeepRule, UsagePage, UsageTotals } from "./types";
 
 /** Mock's native paths are UTF-8 on Linux. Do not use locale collation for ties. */
 export function mockKeep(entries: DupeEntry[], rule: KeepRule, folder: string): DupeEntry | undefined {
@@ -23,6 +28,9 @@ export function mockKeep(entries: DupeEntry[], rule: KeepRule, folder: string): 
 }
 type ScanApi = Pick<DualfileApi, "usageStart" | "usageNode" | "usageClose" | "dupesStart" | "dupesPage" | "dupesClose" | "dupesSuggest" | "dupesTrash">;
 export interface Hooks {
+  head?(path: string): string | undefined;
+  exclusions?(): ExclusionSettings | undefined;
+  ignoreText?(path: string): string | undefined;
   resolve(path: string): string;
   list(path: string): Entry[];
   entry(path: string): Entry;
@@ -37,7 +45,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
   const usage = new Map<number, Map<string, UsagePage>>(),
     dupes = new Map<number, DupesPage>();
   const local = (p: string) => {
-    if (/^(archive|ftp|sftp|smb|conn|plugin):/.test(p)) throw new CoreError("Nur lokale Ordner", "invalidInput");
+    if (/^(archive|ftp|sftp|smb|nfs|webdav|conn|plugin):/.test(p)) throw new CoreError("Nur lokale Ordner", "invalidInput");
     return h.resolve(p);
   };
   const root = (p: string) => {
@@ -60,6 +68,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
     directories: 0
   });
   const emptyUsage = (): UsagePage => ({
+    exclusions: emptyExclusionSummary(),
     ready: false,
     progress: progress(),
     seconds: 0,
@@ -72,18 +81,21 @@ export function createSpaceMock(h: Hooks): ScanApi {
     incomplete: false
   });
   return {
-    async usageStart(path) {
+    async usageStart(path, options) {
       path = root(path);
+      const exclusions = prepareLocalExclusions(h.exclusions?.(), [path], includePaths(options.includeProjects, local), h.list, h.ignoreText);
       if (usage.size >= 2) throw invalid();
       const pages = new Map<string, UsagePage>();
       const pending = emptyUsage();
       pages.set("", pending);
       const id = h.start("Platzbelegung", "space", async id => {
         const began = Date.now();
-        const visit = async (p: string): Promise<UsageTotals> => {
+        const kindTotals = new Map<FileKindId, UsageTotals>();
+        const visit = async (p: string, ignores: IgnoreFile[]): Promise<UsageTotals | null> => {
           await h.checkpoint(id);
           const e = h.entry(p),
             t = totals();
+          if (exclusions.skip(path, p, e.kind === "dir", ignores)) return null;
           pending.progress.entries++;
           if (e.error) {
             pending.issues.push([p, "io"]);pending.skippedCount++;pending.incomplete=true;
@@ -93,9 +105,11 @@ export function createSpaceMock(h: Hooks): ScanApi {
           const children = [];
           if (e.kind === "dir") {
             t.directories++;
+            const childrenIgnores = exclusions.enter(p, ignores);
             for (const child of h.list(p)) {
               const cp = p.replace(/\/$/, "") + "/" + child.name,
-                ct = await visit(cp);
+                ct = await visit(cp, childrenIgnores);
+              if (!ct) continue;
               children.push({
                 path: cp,
                 totals: ct
@@ -107,6 +121,12 @@ export function createSpaceMock(h: Hooks): ScanApi {
             t.size = e.size;
             t.allocated = e.size;
             pending.progress.bytes += e.size;
+            const kind = e.kind === "file" ? classify(e.name).kind : "other";
+            const bucket = kindTotals.get(kind) ?? totals();
+            bucket.size += t.size;
+            bucket.allocated += t.allocated;
+            bucket.files++;
+            kindTotals.set(kind, bucket);
           }
           children.sort((a, b) => b.totals.allocated - a.totals.allocated || (a.path < b.path ? -1 : 1));
           pages.set(p, {
@@ -119,8 +139,13 @@ export function createSpaceMock(h: Hooks): ScanApi {
           });
           return t;
         };
-        await visit(path);
+        await visit(path, []);
+        const kinds = [...kindTotals].map(([kind, totals]) => ({ kind, totals }))
+          .sort((a, b) => b.totals.allocated - a.totals.allocated || a.kind.localeCompare(b.kind));
+        const summary = exclusions.summary();
         for (const page of pages.values()) {
+          page.exclusions = summary;
+          page.kinds = kinds;
           page.issues=pending.issues;page.skippedCount=pending.skippedCount;page.incomplete=pending.incomplete;
         }
         pages.set("", pages.get(path)!);
@@ -141,9 +166,13 @@ export function createSpaceMock(h: Hooks): ScanApi {
     },
     async dupesStart(roots, options) {
       if (!roots.length || roots.length > 64 || !Number.isSafeInteger(options.minSize) || options.minSize < 0) throw invalid();
+      const kinds = options.kinds ?? [];
+      if (kinds.length > 11 || kinds.some(kind => !FILE_GROUPS.slice(1).includes(kind))) throw invalid();
       roots = roots.map(root);
+      const exclusions = prepareLocalExclusions(h.exclusions?.(), roots, includePaths(options.includeProjects, local), h.list, h.ignoreText);
       if (dupes.size >= 2) throw invalid();
       const page: DupesPage = {
+        exclusions: emptyExclusionSummary(),
         ready: false,
         progress: progress(),
         total: 0,
@@ -152,22 +181,43 @@ export function createSpaceMock(h: Hooks): ScanApi {
         issues: [],
         incomplete: false
       };
+      const filter = kinds.length ? { kinds, skipped: 0, sniffed: 0 } : undefined;
       const id = h.start("Duplikate finden", "dupes", async id => {
+        const rejected = new Set<string>();
         const seen = new Set<string>(),
           groups = new Map<string, {
             size: number;
             entries: DupeEntry[];
           }>();
-        const walk = async (p: string): Promise<void> => {
+        const walk = async (root: string, p: string, ignores: IgnoreFile[]): Promise<void> => {
           await h.checkpoint(id);
-          if (seen.has(p)) return;
-          seen.add(p);
-          page.progress.entries++;
           const e = h.entry(p);
+          const visited = seen.has(p);
+          if (visited && e.kind !== "dir") return;
+          if (exclusions.skip(root, p, e.kind === "dir", ignores)) return;
+          if (filter && !e.error && e.kind === "file" && e.size >= Math.max(1, options.minSize)) {
+            if (rejected.has(p)) return;
+            let head: Uint8Array | undefined;
+            if (extension(e.name) === "ts") {
+              const hex = h.head?.(p);
+              if (hex !== undefined) {
+                head = decodeHead(hex);
+                filter.sniffed++;
+              }
+            }
+            if (!kinds.includes(classify(e.name, head).kind)) {
+              rejected.add(p);
+              filter.skipped++;
+              return;
+            }
+          }
+          seen.add(p);
+          if (!visited) page.progress.entries++;
           h.report(id,page.progress.entries,page.progress.bytes);
           if(e.error) {page.issues.push([p,"io"]);page.incomplete=true;return;}
           if (e.kind === "dir") {
-            for (const c of h.list(p)) await walk(p.replace(/\/$/, "") + "/" + c.name);
+            const childrenIgnores = exclusions.enter(p, ignores);
+            for (const c of h.list(p)) await walk(root, p.replace(/\/$/, "") + "/" + c.name, childrenIgnores);
           } else if (e.kind === "file" && e.size >= Math.max(1, options.minSize)) {
             const key = `${e.size}:${h.version(p)}`;
             const group = groups.get(key) ?? {
@@ -182,7 +232,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
             groups.set(key, group);
           }
         };
-        for (const p of roots) await walk(p);
+        for (const p of roots) await walk(p, p, []);
         page.progress.stage = "partialHash";
         await h.checkpoint(id);
         page.progress.stage = "fullHash";
@@ -195,19 +245,37 @@ export function createSpaceMock(h: Hooks): ScanApi {
         }));
         page.total = page.groups.length;
         page.reclaimableBytes = page.groups.reduce((n, g) => n + g.reclaimableBytes, 0);
+        page.exclusions = exclusions.summary();
+        if (filter) page.kindFilter = filter;
         page.ready = true;
       });
       dupes.set(id, page);
       return id;
     },
-    async dupesPage(id, offset, limit) {
+    async dupesPage(id, offset, limit, review) {
       const page = dupes.get(id);
       if (!page) throw gone();
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) throw invalid();
-      return structuredClone({
-        ...page,
-        groups: page.groups.slice(offset, offset + Math.min(limit, 100))
-      });
+      const groups = page.groups.slice(offset, offset + Math.min(limit, 100));
+      if (!review) return structuredClone({ ...page, groups });
+      let remaining = Math.min(review.rowLimit, 20_000);
+      let nextOffset = offset;
+      const slice = [];
+      for (const [index, group] of groups.entries()) {
+        const keeper = group.entries.find(entry => entry.path === review.keepPaths?.[index]);
+        if (review.keepPaths && !keeper) {
+          nextOffset = offset + index + 1;
+          continue;
+        }
+        if (remaining < 3) break;
+        nextOffset = offset + index + 1;
+        const start = index === 0 ? review.memberOffset ?? 0 : 0;
+        const entries = group.entries.slice(start, start + remaining - 1);
+        if (start === 0 && keeper && entries.length < group.entries.length && !entries.includes(keeper)) entries[entries.length - 1] = keeper;
+        slice.push({ ...group, entries, entriesTotal: group.entries.length });
+        remaining -= entries.length + 1;
+      }
+      return structuredClone({ ...page, groups: slice, nextOffset });
     },
     async dupesClose(id) {
       if (!dupes.delete(id)) throw gone();
@@ -238,6 +306,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
           path: string;
           reason: string;
         }[] = [];
+      const retained = new Set(choices.flatMap(choice => [choice.keepPath, ...(choice.alsoKeep ?? [])]));
       for (const c of choices) {
         const g = p.groups[c.groupIndex];
         if (!g || !g.confirmed || seen.has(c.groupIndex) || !g.entries.some(e => e.path === c.keepPath)) throw invalid();
@@ -251,8 +320,13 @@ export function createSpaceMock(h: Hooks): ScanApi {
           }
         };
         const keeper = g.entries.find(e => e.path === c.keepPath)!;
+        const members = new Map(g.entries.map(entry => [entry.path, entry]));
+        const alsoKeep = new Set(c.alsoKeep);
+        if (alsoKeep.size !== (c.alsoKeep?.length ?? 0) || alsoKeep.has(c.keepPath) || [...alsoKeep].some(path => !members.has(path))) throw invalid();
+        const wanted = c.trashPaths ? new Set(c.trashPaths) : null;
+        if (wanted && (wanted.size !== c.trashPaths?.length || [...wanted].some(path => retained.has(path) || !members.has(path)))) throw invalid();
         for (const e of g.entries) {
-          if (e.path === c.keepPath) continue;
+          if (retained.has(e.path) || (wanted && !wanted.has(e.path))) continue;
           const reason = !valid(keeper) ? "keeperChanged" : e.protected ? "hardlink" : !valid(e) ? "changed" : null;
           if (reason) skipped.push({
             path: e.path,

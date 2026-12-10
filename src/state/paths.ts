@@ -194,3 +194,10 @@ export function conflictDisplayPath(path: string, destination?: string): string 
   const prefix = `${destination.replace(/\/+$/, "")}/`;
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
+
+export function extensionOnlyReason(path: string): "remote" | "archive" | "trash" | "unknown" | undefined {
+  if (isArchivePath(path)) return "archive";
+  if (isTrashPath(path)) return "trash";
+  if (parseRemotePath(path)) return "remote";
+  if (!path.startsWith("/")) return "unknown";
+}

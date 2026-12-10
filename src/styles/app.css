@@ -354,6 +354,8 @@ input[type="checkbox"], input[type="range"], progress { accent-color: var(--acce
 .space-path, .space-root input, .dupe-entry span { overflow-wrap: anywhere; min-width: 0; }
 .space-dialog nav { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 10px; }
 .space-bars { display: grid; gap: 4px; }
+.space-kinds { padding: 0; list-style: none; }
+.space-kinds .space-row { cursor: default; }
 .space-row { position: relative; display: grid; grid-template-columns: minmax(100px, 1fr) auto auto auto; gap: 12px; padding: 10px; cursor: pointer; overflow: hidden; border: 1px solid var(--line); }
 .space-row > span:not(.space-bar) { z-index: 1; overflow-wrap: anywhere; }
 .space-row[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -852,3 +854,20 @@ html.editor-window-root body { padding: 0; }
 @media (prefers-reduced-motion: reduce) { .row.spring-loading, .tile.spring-loading, .crumb button.spring-loading, .sidebar-entry.spring-loading { animation: none; } }
 .drag-hint .drag-items { display: flex; flex-direction: column; margin-bottom: 3px; padding-bottom: 3px; border-bottom: 1px solid var(--line); }
 .drag-hint .drag-name { color: var(--fg); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.plan-layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 360px); gap: 1rem; }
+.plan-body { container-type: inline-size; }
+.plan-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .5rem; }
+.plan-grid { overflow: auto; height: min(45vh, 36rem); border: 1px solid var(--line); }
+.plan-header, .plan-row { display: grid; grid-template-columns: 2rem 1fr 1.4fr 1.4fr .7fr 1.5fr; align-items: center; gap: .4rem; padding-inline: .5rem; min-width: 34rem; }
+.plan-header { position: sticky; top: 0; z-index: 1; background: var(--raised); }
+.plan-row { position: absolute; inset-inline: 0; border-bottom: 1px solid var(--line-soft); }
+.plan-row > *, .plan-header > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plan-row[data-active="true"] { background: var(--accent-soft); }
+.plan-window { position: relative; }
+.plan-preview { padding: .8rem; border: 1px solid var(--line); overflow-wrap: anywhere; }
+.plan-preview p { margin-block: .4rem; }
+.plan-preview img { display: block; max-width: 100%; max-height: 10rem; }
+@container (width < 720px) { .plan-layout { grid-template-columns: minmax(0, 1fr); } }
+.plan-row.danger { box-shadow: inset 4px 0 0 var(--warn); }
+.plan-row.danger [role="gridcell"]:nth-child(2) { color: var(--warn); font-weight: 700; }

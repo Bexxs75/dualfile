@@ -1,0 +1,1733 @@
+{
+  "extensions": {
+    "image": [
+      "jpg",
+      "jpeg",
+      "png",
+      "gif",
+      "webp",
+      "svg",
+      "heic",
+      "heif",
+      "avif",
+      "bmp",
+      "tif",
+      "tiff",
+      "ico",
+      "raw",
+      "cr2",
+      "cr3",
+      "nef",
+      "arw",
+      "dng",
+      "orf",
+      "rw2",
+      "jxl",
+      "svgz",
+      "crw",
+      "nrw",
+      "raf",
+      "pef",
+      "psd",
+      "xcf",
+      "jfif"
+    ],
+    "video": [
+      "mp4",
+      "mkv",
+      "webm",
+      "mov",
+      "avi",
+      "m4v",
+      "mpeg",
+      "mpg",
+      "wmv",
+      "flv",
+      "ogv",
+      "3gp",
+      "3g2",
+      "mts",
+      "m2ts",
+      "vob",
+      "divx"
+    ],
+    "audio": [
+      "mp3",
+      "flac",
+      "ogg",
+      "opus",
+      "wav",
+      "aac",
+      "m4a",
+      "wma",
+      "aiff",
+      "wv",
+      "ape",
+      "mid",
+      "midi",
+      "mka",
+      "oga",
+      "amr"
+    ],
+    "document": [
+      "pdf",
+      "doc",
+      "docx",
+      "odt",
+      "txt",
+      "md",
+      "xls",
+      "xlsx",
+      "ods",
+      "ppt",
+      "pptx",
+      "odp",
+      "rtf",
+      "csv",
+      "epub",
+      "docm",
+      "xlsm",
+      "pptm",
+      "odg",
+      "mobi",
+      "azw3",
+      "fb2",
+      "djvu",
+      "ps",
+      "xps",
+      "pages",
+      "numbers",
+      "key"
+    ],
+    "archive": [
+      "zip",
+      "7z",
+      "tar",
+      "gz",
+      "bz2",
+      "xz",
+      "rar",
+      "zst",
+      "tgz",
+      "lz",
+      "lzma",
+      "lz4",
+      "cab",
+      "iso",
+      "cpio"
+    ],
+    "code": [
+      "rs",
+      "ts",
+      "tsx",
+      "js",
+      "jsx",
+      "py",
+      "c",
+      "h",
+      "cpp",
+      "hpp",
+      "cs",
+      "go",
+      "java",
+      "rb",
+      "php",
+      "json",
+      "toml",
+      "yaml",
+      "yml",
+      "html",
+      "htm",
+      "css",
+      "scss",
+      "sh",
+      "bash",
+      "sql",
+      "xml",
+      "vue",
+      "svelte",
+      "kt",
+      "swift",
+      "lua",
+      "pl",
+      "dart",
+      "scala",
+      "ex",
+      "exs",
+      "erl",
+      "hs",
+      "clj",
+      "zig",
+      "asm",
+      "bat",
+      "cmd",
+      "ps1",
+      "fish",
+      "zsh",
+      "ini",
+      "cfg",
+      "conf",
+      "mjs",
+      "cjs",
+      "jsonc",
+      "less",
+      "sass",
+      "proto",
+      "graphql",
+      "tf",
+      "ipynb"
+    ],
+    "font": [
+      "ttf",
+      "otf",
+      "woff",
+      "woff2",
+      "ttc",
+      "eot",
+      "pfb"
+    ],
+    "model3d": [
+      "stl",
+      "3mf",
+      "step",
+      "stp",
+      "iges",
+      "igs",
+      "obj",
+      "fbx",
+      "gltf",
+      "glb",
+      "ply",
+      "dae",
+      "blend",
+      "3ds",
+      "x3d",
+      "amf",
+      "scad",
+      "dwg",
+      "dxf",
+      "skp",
+      "f3d",
+      "sldprt",
+      "sldasm",
+      "ifc",
+      "3dm",
+      "usdz"
+    ],
+    "data": [
+      "db",
+      "sqlite",
+      "sqlite3",
+      "db3",
+      "mdb",
+      "accdb",
+      "parquet",
+      "avro",
+      "feather",
+      "arrow",
+      "h5",
+      "hdf5",
+      "npy",
+      "npz",
+      "pkl",
+      "pickle",
+      "dat",
+      "bin"
+    ],
+    "program": [
+      "exe",
+      "msi",
+      "dll",
+      "so",
+      "dylib",
+      "apk",
+      "aab",
+      "ipa",
+      "deb",
+      "rpm",
+      "appimage",
+      "dmg",
+      "pkg",
+      "jar",
+      "war",
+      "snap"
+    ]
+  },
+  "cases": [
+    {
+      "id": "image-0",
+      "name": "a.png",
+      "head": "89504e470d0a1a0a",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-1",
+      "name": "a.png",
+      "head": "09504e470d0a1a0a",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-2",
+      "name": "a.jpg",
+      "head": "ffd8ff",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-3",
+      "name": "a.jpg",
+      "head": "7fd8ff",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-4",
+      "name": "a.gif",
+      "head": "474946383761",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-5",
+      "name": "a.gif",
+      "head": "c74946383761",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-6",
+      "name": "a.gif",
+      "head": "474946383961",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-7",
+      "name": "a.gif",
+      "head": "c74946383961",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-8",
+      "name": "a.tif",
+      "head": "49492a00",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-9",
+      "name": "a.tif",
+      "head": "c9492a00",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-10",
+      "name": "a.tif",
+      "head": "4d4d002a",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-11",
+      "name": "a.tif",
+      "head": "cd4d002a",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-12",
+      "name": "a.psd",
+      "head": "38425053",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-13",
+      "name": "a.psd",
+      "head": "b8425053",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-14",
+      "name": "a.webp",
+      "head": "524946460000000057454250",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-15",
+      "name": "a.webp",
+      "head": "d24946460000000057454250",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-16",
+      "name": "a.bmp",
+      "head": "424d00000000000000000000000028000000",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-17",
+      "name": "a.bmp",
+      "head": "c24d00000000000000000000000028000000",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-18",
+      "name": "a.ico",
+      "head": "00000100",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-19",
+      "name": "a.ico",
+      "head": "80000100",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-20",
+      "name": "cursor",
+      "head": "00000200",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-21",
+      "name": "cursor",
+      "head": "80000200",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "image-22",
+      "name": "a.jxl",
+      "head": "ff0a",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-23",
+      "name": "a.jxl",
+      "head": "7f0a",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-24",
+      "name": "a.jxl",
+      "head": "0000000c4a584c200d0a870a",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-25",
+      "name": "a.jxl",
+      "head": "8000000c4a584c200d0a870a",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-26",
+      "name": "a.avif",
+      "head": "000000006674797068656963",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-27",
+      "name": "a.avif",
+      "head": "00000000e674797068656963",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-28",
+      "name": "a.avif",
+      "head": "000000006674797068656978",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-29",
+      "name": "a.avif",
+      "head": "00000000e674797068656978",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-30",
+      "name": "a.avif",
+      "head": "000000006674797068657663",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-31",
+      "name": "a.avif",
+      "head": "00000000e674797068657663",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-32",
+      "name": "a.avif",
+      "head": "000000006674797068657678",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-33",
+      "name": "a.avif",
+      "head": "00000000e674797068657678",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-34",
+      "name": "a.avif",
+      "head": "00000000667479706d696631",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-35",
+      "name": "a.avif",
+      "head": "00000000e67479706d696631",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-36",
+      "name": "a.avif",
+      "head": "00000000667479706d736631",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-37",
+      "name": "a.avif",
+      "head": "00000000e67479706d736631",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-38",
+      "name": "a.avif",
+      "head": "000000006674797061766966",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-39",
+      "name": "a.avif",
+      "head": "00000000e674797061766966",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "image-40",
+      "name": "a.avif",
+      "head": "000000006674797061766973",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "broken-41",
+      "name": "a.avif",
+      "head": "00000000e674797061766973",
+      "kind": "image",
+      "byContent": false
+    },
+    {
+      "id": "audio-42",
+      "name": "a.m4a",
+      "head": "00000000667479704d344120",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-43",
+      "name": "a.m4a",
+      "head": "00000000e67479704d344120",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-44",
+      "name": "a.m4a",
+      "head": "00000000667479704d344220",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-45",
+      "name": "a.m4a",
+      "head": "00000000e67479704d344220",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-46",
+      "name": "a.m4a",
+      "head": "00000000667479704d345020",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-47",
+      "name": "a.m4a",
+      "head": "00000000e67479704d345020",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-48",
+      "name": "a.m4a",
+      "head": "000000006674797046344120",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-49",
+      "name": "a.m4a",
+      "head": "00000000e674797046344120",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "video-50",
+      "name": "a.mp4",
+      "head": "000000006674797069736f6d",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-51",
+      "name": "a.mp4",
+      "head": "00000000e674797069736f6d",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "video-52",
+      "name": "a.mkv",
+      "head": "1a45dfa3",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-53",
+      "name": "a.mkv",
+      "head": "9a45dfa3",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "video-54",
+      "name": "a.avi",
+      "head": "524946460000000041564920",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-55",
+      "name": "a.avi",
+      "head": "d24946460000000041564920",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "video-56",
+      "name": "a.mpg",
+      "head": "000001ba",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-57",
+      "name": "a.mpg",
+      "head": "800001ba",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "video-58",
+      "name": "a.flv",
+      "head": "464c5601",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-59",
+      "name": "a.flv",
+      "head": "c64c5601",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "video-60",
+      "name": "a.wmv",
+      "head": "3026b2758e66cf11",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-61",
+      "name": "a.wmv",
+      "head": "b026b2758e66cf11",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "audio-62",
+      "name": "a.ogg",
+      "head": "4f676753",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-63",
+      "name": "a.ogg",
+      "head": "cf676753",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "video-64",
+      "name": "a.ts",
+      "head": "4700001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-65",
+      "name": "a.ts",
+      "head": "c700001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010",
+      "kind": "code",
+      "byContent": false
+    },
+    {
+      "id": "ts-short-188",
+      "name": "a.ts",
+      "head": "47000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004700001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000",
+      "kind": "code",
+      "byContent": false
+    },
+    {
+      "id": "ts-third-invalid-188",
+      "name": "a.ts",
+      "head": "4700001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000000",
+      "kind": "code",
+      "byContent": false
+    },
+    {
+      "id": "video-68",
+      "name": "a.m2ts",
+      "head": "0000000047000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010",
+      "kind": "video",
+      "byContent": true
+    },
+    {
+      "id": "broken-69",
+      "name": "a.m2ts",
+      "head": "00000000c7000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "ts-short-192",
+      "name": "a.m2ts",
+      "head": "00000000470000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "ts-third-invalid-192",
+      "name": "a.m2ts",
+      "head": "0000000047000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000000",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "audio-72",
+      "name": "a.mp3",
+      "head": "494433",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-73",
+      "name": "a.mp3",
+      "head": "c94433",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-74",
+      "name": "a.flac",
+      "head": "664c6143",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-75",
+      "name": "a.flac",
+      "head": "e64c6143",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-76",
+      "name": "a.mid",
+      "head": "4d546864",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-77",
+      "name": "a.mid",
+      "head": "cd546864",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-78",
+      "name": "a.ape",
+      "head": "4d414320",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-79",
+      "name": "a.ape",
+      "head": "cd414320",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-80",
+      "name": "a.wv",
+      "head": "7776706b",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-81",
+      "name": "a.wv",
+      "head": "f776706b",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-82",
+      "name": "a.wav",
+      "head": "524946460000000057415645",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-83",
+      "name": "a.wav",
+      "head": "d24946460000000057415645",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-84",
+      "name": "a.aiff",
+      "head": "464f524d0000000041494646",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-85",
+      "name": "a.aiff",
+      "head": "c64f524d0000000041494646",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "audio-86",
+      "name": "a.aiff",
+      "head": "464f524d0000000041494643",
+      "kind": "audio",
+      "byContent": true
+    },
+    {
+      "id": "broken-87",
+      "name": "a.aiff",
+      "head": "c64f524d0000000041494643",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "archive-88",
+      "name": "a.zip",
+      "head": "504b0304",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-89",
+      "name": "a.zip",
+      "head": "d04b0304",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-90",
+      "name": "a.zip",
+      "head": "504b0506",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-91",
+      "name": "a.zip",
+      "head": "d04b0506",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-92",
+      "name": "a.zip",
+      "head": "504b0708",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-93",
+      "name": "a.zip",
+      "head": "d04b0708",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-94",
+      "name": "a.7z",
+      "head": "377abcaf271c",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-95",
+      "name": "a.7z",
+      "head": "b77abcaf271c",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-96",
+      "name": "a.rar",
+      "head": "526172211a07",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-97",
+      "name": "a.rar",
+      "head": "d26172211a07",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-98",
+      "name": "a.bz2",
+      "head": "425a68",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-99",
+      "name": "a.bz2",
+      "head": "c25a68",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-100",
+      "name": "a.xz",
+      "head": "fd377a585a00",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-101",
+      "name": "a.xz",
+      "head": "7d377a585a00",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-102",
+      "name": "a.zst",
+      "head": "28b52ffd",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-103",
+      "name": "a.zst",
+      "head": "a8b52ffd",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-104",
+      "name": "a.lz4",
+      "head": "04224d18",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-105",
+      "name": "a.lz4",
+      "head": "84224d18",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-106",
+      "name": "a.cab",
+      "head": "4d534346",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-107",
+      "name": "a.cab",
+      "head": "cd534346",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-108",
+      "name": "a.gz",
+      "head": "1f8b",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-109",
+      "name": "a.gz",
+      "head": "9f8b",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-110",
+      "name": "a.tar",
+      "head": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007573746172",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "broken-111",
+      "name": "a.tar",
+      "head": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f573746172",
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "archive-112",
+      "name": "a.deb",
+      "head": "213c617263683e0a",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "broken-113",
+      "name": "a.deb",
+      "head": "a13c617263683e0a",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "document-114",
+      "name": "a.pdf",
+      "head": "255044462d",
+      "kind": "document",
+      "byContent": true
+    },
+    {
+      "id": "broken-115",
+      "name": "a.pdf",
+      "head": "a55044462d",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "document-116",
+      "name": "a.rtf",
+      "head": "7b5c727466",
+      "kind": "document",
+      "byContent": true
+    },
+    {
+      "id": "broken-117",
+      "name": "a.rtf",
+      "head": "fb5c727466",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "document-118",
+      "name": "a.ps",
+      "head": "25215053",
+      "kind": "document",
+      "byContent": true
+    },
+    {
+      "id": "broken-119",
+      "name": "a.ps",
+      "head": "a5215053",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "document-120",
+      "name": "a.djvu",
+      "head": "41542654464f524d",
+      "kind": "document",
+      "byContent": true
+    },
+    {
+      "id": "broken-121",
+      "name": "a.djvu",
+      "head": "c1542654464f524d",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "document-122",
+      "name": "a.doc",
+      "head": "d0cf11e0a1b11ae1",
+      "kind": "document",
+      "byContent": true
+    },
+    {
+      "id": "broken-123",
+      "name": "a.doc",
+      "head": "50cf11e0a1b11ae1",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "data-124",
+      "name": "a.mdb",
+      "head": "000100005374616e64617264204a6574204442",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-125",
+      "name": "a.mdb",
+      "head": "800100005374616e64617264204a6574204442",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "font-126",
+      "name": "a.ttf",
+      "head": "000100000001",
+      "kind": "font",
+      "byContent": true
+    },
+    {
+      "id": "broken-127",
+      "name": "a.ttf",
+      "head": "800100000001",
+      "kind": "font",
+      "byContent": false
+    },
+    {
+      "id": "font-128",
+      "name": "a.ttf",
+      "head": "74727565",
+      "kind": "font",
+      "byContent": true
+    },
+    {
+      "id": "broken-129",
+      "name": "a.ttf",
+      "head": "f4727565",
+      "kind": "font",
+      "byContent": false
+    },
+    {
+      "id": "font-130",
+      "name": "a.otf",
+      "head": "4f54544f",
+      "kind": "font",
+      "byContent": true
+    },
+    {
+      "id": "broken-131",
+      "name": "a.otf",
+      "head": "cf54544f",
+      "kind": "font",
+      "byContent": false
+    },
+    {
+      "id": "font-132",
+      "name": "a.ttc",
+      "head": "74746366",
+      "kind": "font",
+      "byContent": true
+    },
+    {
+      "id": "broken-133",
+      "name": "a.ttc",
+      "head": "f4746366",
+      "kind": "font",
+      "byContent": false
+    },
+    {
+      "id": "font-134",
+      "name": "a.woff",
+      "head": "774f4646",
+      "kind": "font",
+      "byContent": true
+    },
+    {
+      "id": "broken-135",
+      "name": "a.woff",
+      "head": "f74f4646",
+      "kind": "font",
+      "byContent": false
+    },
+    {
+      "id": "font-136",
+      "name": "a.woff2",
+      "head": "774f4632",
+      "kind": "font",
+      "byContent": true
+    },
+    {
+      "id": "broken-137",
+      "name": "a.woff2",
+      "head": "f74f4632",
+      "kind": "font",
+      "byContent": false
+    },
+    {
+      "id": "data-138",
+      "name": "a.sqlite",
+      "head": "53514c69746520666f726d6174203300",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-139",
+      "name": "a.sqlite",
+      "head": "d3514c69746520666f726d6174203300",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "data-140",
+      "name": "a.parquet",
+      "head": "50415231",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-141",
+      "name": "a.parquet",
+      "head": "d0415231",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "data-142",
+      "name": "a.h5",
+      "head": "894844460d0a1a0a",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-143",
+      "name": "a.h5",
+      "head": "094844460d0a1a0a",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "data-144",
+      "name": "a.npy",
+      "head": "934e554d5059",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-145",
+      "name": "a.npy",
+      "head": "134e554d5059",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "data-146",
+      "name": "a.avro",
+      "head": "4f626a01",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-147",
+      "name": "a.avro",
+      "head": "cf626a01",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "data-148",
+      "name": "a.arrow",
+      "head": "4152524f5731",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "broken-149",
+      "name": "a.arrow",
+      "head": "c152524f5731",
+      "kind": "data",
+      "byContent": false
+    },
+    {
+      "id": "model3d-150",
+      "name": "a.step",
+      "head": "49534f2d31303330332d32313b",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-151",
+      "name": "a.step",
+      "head": "c9534f2d31303330332d32313b",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-152",
+      "name": "a.glb",
+      "head": "676c5446",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-153",
+      "name": "a.glb",
+      "head": "e76c5446",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-154",
+      "name": "a.fbx",
+      "head": "4b617964617261204642582042696e617279202000",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-155",
+      "name": "a.fbx",
+      "head": "cb617964617261204642582042696e617279202000",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-156",
+      "name": "a.ply",
+      "head": "706c790a",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-157",
+      "name": "a.ply",
+      "head": "f06c790a",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-158",
+      "name": "a.ply",
+      "head": "706c790d0a",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-159",
+      "name": "a.ply",
+      "head": "f06c790d0a",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-160",
+      "name": "a.blend",
+      "head": "424c454e444552",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-161",
+      "name": "a.blend",
+      "head": "c24c454e444552",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-162",
+      "name": "a.stl",
+      "head": "736f6c6964206661636574",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-163",
+      "name": "a.stl",
+      "head": "f36f6c6964206661636574",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "model3d-164",
+      "name": "a.dwg",
+      "head": "414331303237",
+      "kind": "model3d",
+      "byContent": true
+    },
+    {
+      "id": "broken-165",
+      "name": "a.dwg",
+      "head": "c14331303237",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "program-166",
+      "name": "tool",
+      "head": "7f454c46",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-167",
+      "name": "tool",
+      "head": "ff454c46",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "program-168",
+      "name": "a.rpm",
+      "head": "edabeedb",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-169",
+      "name": "a.rpm",
+      "head": "6dabeedb",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "program-170",
+      "name": "tool",
+      "head": "feedface",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-171",
+      "name": "tool",
+      "head": "7eedface",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "program-172",
+      "name": "tool",
+      "head": "feedfacf",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-173",
+      "name": "tool",
+      "head": "7eedfacf",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "program-174",
+      "name": "tool",
+      "head": "cefaedfe",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-175",
+      "name": "tool",
+      "head": "4efaedfe",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "program-176",
+      "name": "tool",
+      "head": "cffaedfe",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-177",
+      "name": "tool",
+      "head": "4ffaedfe",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "program-178",
+      "name": "a.exe",
+      "head": "4d5a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000",
+      "kind": "program",
+      "byContent": true
+    },
+    {
+      "id": "broken-179",
+      "name": "a.exe",
+      "head": "cd5a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "code-180",
+      "name": "script",
+      "head": "2321",
+      "kind": "code",
+      "byContent": true
+    },
+    {
+      "id": "broken-181",
+      "name": "script",
+      "head": "a321",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "code-182",
+      "name": "script",
+      "head": "3c3f706870",
+      "kind": "code",
+      "byContent": true
+    },
+    {
+      "id": "broken-183",
+      "name": "script",
+      "head": "bc3f706870",
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "ts-typescript",
+      "name": "a.ts",
+      "head": "696d706f7274",
+      "kind": "code",
+      "byContent": false
+    },
+    {
+      "id": "ts-one",
+      "name": "a.ts",
+      "head": "47",
+      "kind": "code",
+      "byContent": false
+    },
+    {
+      "id": "ts-scope",
+      "name": "a.txt",
+      "head": "4700001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000470000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047000010",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "mp3-zip",
+      "name": "a.mp3",
+      "head": "504b0304",
+      "kind": "archive",
+      "byContent": true
+    },
+    {
+      "id": "jpg-png",
+      "name": "a.jpg",
+      "head": "89504e470d0a1a0a",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "a.docx",
+      "name": "a.docx",
+      "head": "504b0304",
+      "kind": "document",
+      "byContent": false
+    },
+    {
+      "id": "a.3mf",
+      "name": "a.3mf",
+      "head": "504b0304",
+      "kind": "model3d",
+      "byContent": false
+    },
+    {
+      "id": "a.jar",
+      "name": "a.jar",
+      "head": "504b0304",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "msi-ole",
+      "name": "a.msi",
+      "head": "d0cf11e0a1b11ae1",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "mka-ebml",
+      "name": "a.mka",
+      "head": "1a45dfa3",
+      "kind": "audio",
+      "byContent": false
+    },
+    {
+      "id": "ogv-ogg",
+      "name": "a.ogv",
+      "head": "4f676753",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "txt-png",
+      "name": "a.txt",
+      "head": "89504e470d0a1a0a",
+      "kind": "image",
+      "byContent": true
+    },
+    {
+      "id": "mz-invalid",
+      "name": "a.exe",
+      "head": "4d5a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "kind": "program",
+      "byContent": false
+    },
+    {
+      "id": "bin-sqlite",
+      "name": "a.bin",
+      "head": "53514c69746520666f726d6174203300",
+      "kind": "data",
+      "byContent": true
+    },
+    {
+      "id": "empty",
+      "name": "a.mp4",
+      "head": "",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "none",
+      "name": "a.mp4",
+      "head": null,
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": "zeros",
+      "name": "a.mp4",
+      "head": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "kind": "video",
+      "byContent": false
+    },
+    {
+      "id": ".bashrc",
+      "name": ".bashrc",
+      "head": null,
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "Makefile",
+      "name": "Makefile",
+      "head": null,
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": "a.",
+      "name": "a.",
+      "head": null,
+      "kind": "other",
+      "byContent": false
+    },
+    {
+      "id": ".tar.gz",
+      "name": ".tar.gz",
+      "head": null,
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "ARCHIV.ZIP",
+      "name": "ARCHIV.ZIP",
+      "head": null,
+      "kind": "archive",
+      "byContent": false
+    },
+    {
+      "id": "clip.ts",
+      "name": "clip.ts",
+      "head": null,
+      "kind": "code",
+      "byContent": false
+    }
+  ],
+  "extensionOnly": [
+    {
+      "name": ".bashrc",
+      "kind": "other"
+    },
+    {
+      "name": "Makefile",
+      "kind": "other"
+    },
+    {
+      "name": "a.",
+      "kind": "other"
+    },
+    {
+      "name": ".tar.gz",
+      "kind": "archive"
+    },
+    {
+      "name": "ARCHIV.ZIP",
+      "kind": "archive"
+    },
+    {
+      "name": "clip.ts",
+      "kind": "code"
+    }
+  ]
+}

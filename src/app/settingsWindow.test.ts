@@ -1,8 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { createMockApi } from "../ipc/mock";
 import { createRuntime } from "./runtime";
-import { applyBaseDelta, baseDelta, createSettingsWindowClient } from "./settingsWindow";
-import { defaultSettings } from "./state";
+import { activeExclusionPlace, applyBaseDelta, baseDelta, createSettingsWindowClient } from "./settingsWindow";
+import { activeTabOf, defaultSettings, initialState } from "./state";
 import type { SettingsWindowDelivery, SettingsWindowMessage } from "../ipc/types";
 import { testSnapshot } from "./settingsWindow.fixture";
 
@@ -306,5 +306,55 @@ test("bridge applies explicit folder integration and relays errors", async () =>
   set.mockRejectedValueOnce(new Error("Permission denied"));
   b.receive({ session: "s1", seq: 2, kind: "setFolderIntegration", enabled: false });
   await vi.waitFor(() => expect(b.push.mock.lastCall![0]).toMatchObject({ ack: 2, errors: [{ seq: 2, message: "Permission denied" }] }));
+  b.stop();
+});
+
+test("maximum native exclusion snapshot reaches the settings window state", async () => {
+  const { builtinRules } = await import("../settings/exclusions");
+  const b = await bridge();
+  const api = createMockApi(), rt = createRuntime(api);
+  let deliver!: (message: SettingsWindowDelivery) => void;
+  api.settingsWindowAttach = async handler => { deliver = handler; };
+  const client = createSettingsWindowClient(api, rt);
+  await client.attach();
+  deliver({ kind: "session", session: "s1" });
+  b.push.mockImplementation(async snapshot => {
+    deliver(JSON.parse(JSON.stringify({ kind: "snapshot", snapshot })) as SettingsWindowDelivery);
+    return true;
+  });
+  const place = "/" + "x".repeat(511);
+  const exclusions: typeof defaultSettings.exclusions = {
+    rules: Array.from({ length: 150 }, (_, i) => ({
+      id: String(i).padStart(128, "0"), enabled: true, scope: { place }, note: "🧪".repeat(120),
+      kind: { marker: { names: Array(8).fill("a".repeat(128)), strength: "strong", label: "🧪".repeat(60) } },
+    })),
+    // Every distinct registered preset, with the largest allowed place.
+    builtin: builtinRules.map(rule => ({ id: rule.id, enabled: !rule.enabled, scope: { place } })),
+    useGitignore: true,
+  };
+  b.receive({ session: "s1", seq: 1, kind: "patch", patch: { exclusions } });
+  await tick();
+  await vi.waitFor(() => expect(rt.store.getState().settings.exclusions).toEqual(exclusions));
+  expect(rt.store.getState().settingsBase?.settings.exclusions).toEqual(defaultSettings.exclusions);
+  b.stop();
+});
+
+
+test.each(["C:/work", "D:\\work"])("active exclusion place accepts Windows drive %s", path => {
+  const state = initialState();
+  activeTabOf(state, state.active).path = path;
+  expect(activeExclusionPlace(state)).toBe(path);
+});
+
+test("settings_window_save_keeps_sort_rules", async () => {
+  const { emptySortWhen } = await import("../ipc/sortMock");
+  const b = await bridge();
+  const sort = { rules: [{ id: "sort", enabled: true, name: "Images", when: { ...emptySortWhen(), kinds: ["image"] }, date: "exif" as const, target: "{YYYY}/{MM}" }] };
+  b.runtime.controller.updateSettings(settings => ({ ...settings, sort }));
+  b.receive({ session: "s1", seq: 1, kind: "patch", patch: { fontSize: 18 } });
+  await tick();
+  await b.runtime.controller.saveNow();
+  expect((await b.api.loadSettings()).settings.sort).toEqual(sort);
+  expect(b.push.mock.lastCall?.[0].settings).not.toHaveProperty("sort");
   b.stop();
 });

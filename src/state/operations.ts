@@ -243,6 +243,15 @@ export function jobDisplayName(job: Pick<JobStatus, "name" | "title">, tr: Trans
 /** Grund eines fehlgeschlagenen Eintrags: bei fester Fehlerart aus i18n, sonst der Text des Kerns. */
 export function failureReason(failure: { path: string; message: string; kind?: string }, tr: Translate): string {
   switch (failure.kind) {
+    case "nameBackslash":
+    case "nameForbiddenChar":
+    case "nameControl":
+    case "nameReserved":
+    case "nameDuplicate":
+    case "nameEdge":
+    case "nameTooLong":
+    case "nameScanIncomplete":
+      return tr(`error.nameProblem.${failure.kind}`);
     case "trashPurgeFailed": return tr("sidebar.errorTrash");
     case "disconnected":
       return tr("itemError.disconnected");

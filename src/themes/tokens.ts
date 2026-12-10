@@ -77,7 +77,7 @@ export const themes: Record<ThemeName, ThemeTokens> = {
     selection: "#dfe8e3",
     current: "#c9dcd5",
     directory: "#2d5d8a",
-    warning: "#b3452c",
+    warning: "#9b3924",
     success: "#3d7a4a",
     colorScheme: "light",
   },

@@ -10,8 +10,8 @@ use crate::connections::{
 };
 use crate::convert::{
     ConflictAnswerDto, DeletePlanDto, DeletePlanInput, DirectionDto, FileInfoDto, JobStatusDto,
-    ListingDto, LoadedSettingsDto, PackFormatDto, RenameDto, RenameItemDto, SearchResultDto,
-    SettingsDto, UiError,
+    ListingDto, LoadedSettingsDto, PackFormatDto, RenameDto, RenameExpectedDto, RenameItemDto,
+    SearchResultDto, SettingsDto, UiError,
 };
 use crate::plugins::{PluginColumnValuesDto, PluginInfoDto, PluginPreviewDto};
 use crate::regex_tools::{self, RegexResultDto};
@@ -81,12 +81,53 @@ pub async fn home_dir(state: Shared<'_>) -> Result<String, UiError> {
 }
 
 #[tauri::command]
+pub fn check_exclusion_pattern(
+    pattern: String,
+    kind: crate::exclusions::PatternKind,
+) -> Option<dualfile_core::exclude::GlobIssue> {
+    crate::exclusions::check(&pattern, kind)
+}
+
+#[tauri::command]
+pub async fn exclusion_status(
+    state: Shared<'_>,
+    roots: Vec<String>,
+) -> Result<crate::exclusions::ExclusionStatusDto, UiError> {
+    run(state, move |s| s.exclusion_status(&roots)).await
+}
+
+#[tauri::command]
+pub async fn check_names(
+    state: Shared<'_>,
+    parent: String,
+    names: Vec<String>,
+) -> Result<crate::convert::NameCheckDto, UiError> {
+    run(state, move |s| s.check_names(&parent, &names)).await
+}
+
+#[tauri::command]
+pub async fn detect_file_kinds(
+    window: tauri::Window,
+    state: Shared<'_>,
+    dir: String,
+    names: Vec<String>,
+) -> Result<crate::convert::FileKindsDto, UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| s.detect_file_kinds(&dir, &names)).await
+}
+
+#[tauri::command]
 pub async fn copy(
     state: Shared<'_>,
     sources: Vec<String>,
     destination: String,
+    new_folder: Option<String>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| s.copy(&sources, &destination)).await
+    run(state, move |s| match new_folder {
+        Some(folder) => s.copy_with_folder(&sources, &destination, Some(&folder)),
+        None => s.copy(&sources, &destination),
+    })
+    .await
 }
 
 /// "Duplicate here": copies each item next to itself as `name_copy`, `name_copy2`, ...
@@ -177,8 +218,13 @@ pub async fn rename_many(
     state: Shared<'_>,
     folder: String,
     items: Vec<RenameItemDto>,
+    expected: Option<Vec<RenameExpectedDto>>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| s.rename_many(&folder, &items)).await
+    run(state, move |s| match expected {
+        Some(expected) => s.rename_many_reviewed(&folder, &items, &expected),
+        None => s.rename_many(&folder, &items),
+    })
+    .await
 }
 
 /// Regular expressions are evaluated here (linear-time engine), never in the web view.
@@ -360,8 +406,16 @@ pub async fn plan_sync(
     mode: SyncModeDto,
     options: SyncOptionsDto,
     selection: Option<Vec<String>>,
+    base_token: Option<String>,
 ) -> Result<SyncPlanDto, UiError> {
     run(state, move |s| {
+        if let Some(token) = base_token {
+            return s.select_sync_plan(
+                compare_id,
+                &token,
+                selection.as_deref().unwrap_or_default(),
+            );
+        }
         s.plan_sync(compare_id, mode, &options, selection.as_deref())
     })
     .await
@@ -812,9 +866,14 @@ pub async fn dupes_page(
     id: u64,
     offset: usize,
     limit: usize,
+    review: Option<crate::space::DupeReviewWindow>,
 ) -> Result<crate::space::DupesPageDto, UiError> {
     job_main_window(window.label())?;
-    run(state, move |s| s.dupes_page(id, offset, limit)).await
+    run(state, move |s| match review {
+        Some(review) => s.dupes_review_page(id, offset, limit, Some(&review)),
+        None => s.dupes_page(id, offset, limit),
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1126,4 +1185,33 @@ pub async fn places_save_connection(
 ) -> Result<(), UiError> {
     job_main_window(window.label())?;
     run(state, move |s| s.places_save_connection(&key)).await
+}
+
+#[tauri::command]
+pub async fn sort_plan(
+    state: Shared<'_>,
+    source: String,
+    target_root: String,
+    names: Option<Vec<String>>,
+) -> Result<crate::sort::SortPlanDto, UiError> {
+    run(state, move |s| s.sort_plan(&source, &target_root, names)).await
+}
+
+#[tauri::command]
+pub async fn sort_plan_page(
+    state: Shared<'_>,
+    token: String,
+    offset: u64,
+    limit: u64,
+) -> Result<crate::sort::SortPlanPageDto, UiError> {
+    run(state, move |s| s.sort_plan_page(&token, offset, limit)).await
+}
+
+#[tauri::command]
+pub async fn sort_run(
+    state: Shared<'_>,
+    token: String,
+    names: Vec<String>,
+) -> Result<u64, UiError> {
+    run(state, move |s| s.sort_run(&token, names)).await
 }

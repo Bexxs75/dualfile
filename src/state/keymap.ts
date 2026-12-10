@@ -25,6 +25,7 @@ export type Command =
   | "goForward"
   | "rename"
   | "multiRename"
+  | "sortRules"
   | "pack"
   | "compareDirs"
   | "compareFiles"

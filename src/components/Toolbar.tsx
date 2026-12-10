@@ -55,7 +55,7 @@ export function Toolbar() {
   };
   const tools: HeaderMenuItem[] = [
     { kind: "heading", label: tr("menu.analyze") }, ...["usage", "dupes", "similar"].map(tool),
-    { kind: "separator" }, { kind: "heading", label: tr("menu.edit") }, ...["multiRename", "compareDirs"].map(tool),
+    { kind: "separator" }, { kind: "heading", label: tr("menu.edit") }, ...["multiRename", "sortRules", "compareDirs"].map(tool),
     { kind: "separator" }, tool("history"),
   ];
   useEffect(() => {

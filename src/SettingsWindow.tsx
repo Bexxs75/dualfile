@@ -50,7 +50,7 @@ function Panel({ client, tab }: { client: ReturnType<typeof createSettingsWindow
   const outcome = state.snapshot?.persistence.outcome;
   return <main className="editor-window settings-window" aria-busy={!ready} aria-label={tr("settings.title")}>
     <div className="editor-scroll"><fieldset disabled={state.closing}>
-      {ready && <SettingsPanel startTab={tab} onClose={() => void client.close()} />}
+      {ready && <SettingsPanel startTab={tab} activePlace={state.snapshot?.activePlace ?? ""} onClose={() => void client.close()} />}
     </fieldset></div>
     <footer className="settings-window-foot">
       {outcome?.kind === "repaired" && <p role="status">{tr("notice.repaired", { messages: outcome.messages.join("; ") })}</p>}

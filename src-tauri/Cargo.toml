@@ -1,6 +1,6 @@
 [package]
 name = "dualfile"
-version = "0.5.3"
+version = "0.6.0"
 description = "Dualfile: two-pane file manager (Tauri shell around dualfile-core)"
 edition = "2021"
 publish = false

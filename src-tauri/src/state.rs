@@ -24,6 +24,7 @@ use dualfile_core::connections::PROFILE_PATH_PREFIX;
 use dualfile_core::jobs::{JobEvent, JobManager, JobSink, JobState, JobStatus};
 use dualfile_core::lister;
 use dualfile_core::multirename;
+use dualfile_core::names::{check_batch, profile_for, validate_name_for, NameProfile};
 use dualfile_core::ops::{self, JobHandle, OpReport};
 use dualfile_core::poison::MutexExt;
 use dualfile_core::settings;
@@ -135,6 +136,16 @@ impl Shared {
         dto.title = lock(&self.metas)
             .get(&id)
             .and_then(|meta| meta.title.clone());
+        if dto.title.as_ref().is_some_and(|title| {
+            matches!(
+                title.kind.as_str(),
+                "rename" | "sync" | "dupesTrash" | "sort"
+            )
+        }) {
+            if let Some(report) = status.report.as_ref() {
+                dto.done_paths = report.done.iter().map(vpath_text).collect();
+            }
+        }
         if lock(&self.metas).get(&id).is_some_and(|meta| meta.undo) {
             if let Some(report) = status.report.as_ref() {
                 dto.failed = report
@@ -177,6 +188,25 @@ impl Shared {
             .filter(|(_, error)| !matches!(error, dualfile_core::Error::Cancelled))
             .collect();
         if failed.is_empty() {
+            return;
+        }
+        let undo = lock(&self.metas).get(&id).is_some_and(|meta| meta.undo);
+        let private = failed.iter().any(|(_, error)| {
+            matches!(
+                error,
+                dualfile_core::Error::NameRejected { .. }
+                    | dualfile_core::Error::NameScanIncomplete
+                    | dualfile_core::Error::InvalidName(_)
+            )
+        });
+        if undo || private {
+            for (_, error) in failed.iter().take(MAX_LOGGED_FAILURES) {
+                let code = match error {
+                    dualfile_core::Error::Unsupported(code) if undo => code,
+                    _ => crate::convert::error_kind(error),
+                };
+                log::error!("Auftrag {id} fehlgeschlagen: {code}");
+            }
             return;
         }
         let (name, dirs) = {
@@ -583,9 +613,11 @@ const SEARCH_TIME: Duration = Duration::from_secs(120);
 
 mod compare_impl;
 mod connection_impl;
+mod filekinds_impl;
 mod plugin_impl;
 mod search_impl;
 mod similar_impl;
+mod sort_impl;
 mod space_impl;
 mod thumbs_impl;
 mod undo_impl;
@@ -601,7 +633,20 @@ fn thumb_cache_dir(config_dir: &Path) -> PathBuf {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferCheckpoint {
+    AfterNameScan,
+    AfterMkdir,
+}
+
 pub struct AppState {
+    #[cfg(test)]
+    mount_override: Option<Arc<str>>,
+    #[cfg(test)]
+    name_scan_limits: (usize, usize),
+    #[cfg(test)]
+    transfer_checkpoint: Option<fn(TransferCheckpoint, &JobHandle)>,
     pub(crate) discovery: Arc<crate::discovery::Discovery>,
     undo: Arc<dualfile_core::undo::UndoJournal>,
     undo_dirs: Arc<Mutex<HashMap<u64, Vec<String>>>>,
@@ -620,6 +665,7 @@ pub struct AppState {
     /// Results of the search over many files (see `state/search_impl.rs`).
     searches: Arc<SearchStore>,
     syncs: SyncStore,
+    sorts: crate::sort::SortPlanStore,
     submit_lock: Mutex<()>,
     watcher: Option<WatchService>,
     router: Arc<VfsRouter>,
@@ -678,6 +724,12 @@ impl AppState {
         let router = Arc::new(VfsRouter::new());
         let thumb_cache = thumb_cache_dir(&config_dir);
         let state = Self {
+            #[cfg(test)]
+            mount_override: None,
+            #[cfg(test)]
+            name_scan_limits: ops::NAME_SCAN_LIMITS,
+            #[cfg(test)]
+            transfer_checkpoint: None,
             discovery: Arc::default(),
             undo: Arc::default(),
             undo_dirs: Arc::default(),
@@ -694,6 +746,7 @@ impl AppState {
             compares: Arc::default(),
             searches: Arc::default(),
             syncs: SyncStore::default(),
+            sorts: Default::default(),
             connections: ConnectionState::new(remote, router.clone()),
             router,
             submit_lock: Mutex::new(()),
@@ -983,11 +1036,94 @@ impl AppState {
         }
     }
 
+    pub fn check_names(
+        &self,
+        parent: &str,
+        names: &[String],
+    ) -> Result<crate::convert::NameCheckDto, UiError> {
+        if names.len() > MAX_ITEMS {
+            return Err(UiError::new("invalidInput", "Zu viele Einträge"));
+        }
+        let profile = self.name_profile(&self.path(parent)?);
+        Ok(crate::convert::NameCheckDto {
+            profile: profile.code(),
+            issues: check_batch(names, profile)
+                .into_iter()
+                .map(|issue| issue.map(|i| i.code()))
+                .collect(),
+        })
+    }
+
+    fn exclusion_root(&self, path: &VPath) -> dualfile_core::exclude::ScanRoot {
+        use dualfile_core::{exclude::ScanRoot, vfs::Scheme};
+        if path.scheme() == Scheme::Local {
+            return ScanRoot::local(path.path());
+        }
+        let Some(id) = path.conn_id() else {
+            return ScanRoot::Other;
+        };
+        self.exclusion_profile(id)
+            .map_or(ScanRoot::Other, |profile| ScanRoot::Server {
+                profile,
+                path: path.path().into(),
+            })
+    }
+
+    pub fn exclusion_status(
+        &self,
+        roots: &[String],
+    ) -> Result<crate::exclusions::ExclusionStatusDto, UiError> {
+        use dualfile_core::{
+            connections::parse_profile_path,
+            exclude::{ExclusionSet, ScanRoot},
+        };
+        if roots.len() > 64 {
+            return Err(crate::space::invalid());
+        }
+        let roots = roots
+            .iter()
+            .map(|raw| {
+                if raw.starts_with(PROFILE_PATH_PREFIX) {
+                    let (profile, path) =
+                        parse_profile_path(raw).map_err(|_| crate::space::invalid())?;
+                    return Ok(if self.resolve_profile_path(raw).is_ok() {
+                        ScanRoot::Server {
+                            profile,
+                            path: path.into(),
+                        }
+                    } else {
+                        ScanRoot::Other
+                    });
+                }
+                let path = self.path(raw).map_err(|_| crate::space::invalid())?;
+                Ok(self.exclusion_root(&path))
+            })
+            .collect::<Result<Vec<_>, UiError>>()?;
+        let (_, report) = ExclusionSet::compile(&self.load_core_settings().0.exclusions, &roots);
+        Ok(crate::exclusions::ExclusionStatusDto {
+            rules_active: report.active,
+            rules_invalid: report.invalid.len() as u32,
+        })
+    }
+
+    fn mount_table(&self) -> Option<Arc<str>> {
+        #[cfg(test)]
+        if let Some(table) = self.mount_override.as_ref() {
+            return Some(table.clone());
+        }
+        crate::places::current_mount_table()
+    }
+
+    fn name_profile(&self, path: &VPath) -> NameProfile {
+        profile_for(path, self.mount_table().as_deref())
+    }
+
     fn transfer(
         &self,
         sources: &[String],
         destination: &str,
         moving: bool,
+        new_folder: Option<&str>,
     ) -> Result<u64, UiError> {
         let sources = self.paths(sources)?;
         reject_roots(&sources)?;
@@ -1003,7 +1139,21 @@ impl AppState {
         let source_vfs = self.source_vfs(&sources)?;
         let dest_vfs = self.vfs(&destination)?;
         self.require_dir(&destination, &*dest_vfs)?;
+        let profile = self.name_profile(&destination);
+        let subfolder = new_folder
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                validate_name_for(name, profile)?;
+                destination.join(name)
+            })
+            .transpose()?;
+        let transfer_profile = subfolder
+            .as_ref()
+            .map_or(profile, |folder| self.name_profile(folder));
         let mut dirs = vec![vpath_text(&destination)];
+        if let Some(path) = &subfolder {
+            dirs.push(vpath_text(path));
+        }
         if moving {
             dirs.extend(parent_dirs(&sources));
         }
@@ -1031,12 +1181,18 @@ impl AppState {
         let name = describe(verb, &sources);
         let title = title_of(kind, &sources);
         let recorder = self.undo_recorder(dirs.clone());
-        let local = sources.iter().all(|p| p.scheme() == Scheme::Local)
-            && destination.scheme() == Scheme::Local;
+        let local = destination.scheme() == Scheme::Local
+            && (!moving || sources.iter().all(|p| p.scheme() == Scheme::Local));
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
         let policy = self.load_core_settings().0.verify_policy;
         let verify = crate::verification::mode(&destination, policy);
+        #[cfg(test)]
+        let scan_limits = self.name_scan_limits;
+        #[cfg(not(test))]
+        let scan_limits = ops::NAME_SCAN_LIMITS;
+        #[cfg(test)]
+        let checkpoint = self.transfer_checkpoint;
         self.submit_job_with_lane(
             name,
             Some(title),
@@ -1058,7 +1214,66 @@ impl AppState {
                             sink: resolver.sink.clone(),
                         },
                     )));
-                    let report = if moving {
+                    let job = if transfer_profile == NameProfile::Compatible {
+                        let scan = ops::scan_names(
+                            &*source_vfs,
+                            &sources,
+                            transfer_profile,
+                            scan_limits,
+                            &job,
+                        );
+                        #[cfg(test)]
+                        if let Some(checkpoint) = checkpoint {
+                            checkpoint(TransferCheckpoint::AfterNameScan, &job);
+                        }
+                        if scan.rejected(&job) {
+                            return scan.into_failure(&job).expect("rejected scan");
+                        }
+                        job.with_checked_names(scan)
+                    } else {
+                        job
+                    };
+                    let mut created_dirs = Vec::new();
+                    let destination = if let Some(folder) = subfolder {
+                        if job.checkpoint() {
+                            return OpReport {
+                                cancelled: true,
+                                ..OpReport::default()
+                            };
+                        }
+                        let result = match dest_vfs.mkdir(&folder) {
+                            Ok(()) => {
+                                if local {
+                                    created_dirs.push(dualfile_core::vfs::CreatedDir::capture(
+                                        folder.clone(),
+                                    ));
+                                }
+                                #[cfg(test)]
+                                if let Some(checkpoint) = checkpoint {
+                                    checkpoint(TransferCheckpoint::AfterMkdir, &job);
+                                }
+                                Ok(())
+                            }
+                            Err(dualfile_core::Error::Exists(_)) => match dest_vfs.stat(&folder) {
+                                Ok(entry) if entry.kind == EntryKind::Dir => Ok(()),
+                                Ok(_) => Err(dualfile_core::Error::NotADirectory(
+                                    folder.path().to_path_buf(),
+                                )),
+                                Err(error) => Err(error),
+                            },
+                            Err(error) => Err(error),
+                        };
+                        if let Err(error) = result {
+                            return OpReport {
+                                failed: vec![(folder, error)],
+                                ..OpReport::default()
+                            };
+                        }
+                        folder
+                    } else {
+                        destination
+                    };
+                    let mut report = if moving {
                         ops::move_verified(
                             &*source_vfs,
                             &sources,
@@ -1079,16 +1294,53 @@ impl AppState {
                             verify,
                         )
                     };
-                    if local {
+                    report.created_dirs.extend(created_dirs);
+                    if local && moving {
                         let pairs = undo_impl::roots(&report.created);
-                        recorder.record(if moving {
-                            recorder.journal.record_move(&pairs, report.replaced)
-                        } else {
-                            recorder.journal.record_copy_created(
-                                &pairs.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>(),
+                        let mut report_dirs = report.created_dirs.clone();
+                        if pairs.iter().all(|(source, _)| sources.contains(source))
+                            && report.removed_source_dirs.iter().all(|path| {
+                                pairs
+                                    .iter()
+                                    .any(|(source, _)| path.path().starts_with(source.path()))
+                            })
+                        {
+                            report_dirs.retain(|dir| {
+                                !pairs
+                                    .iter()
+                                    .any(|(_, target)| dir.path.path().starts_with(target.path()))
+                            });
+                            recorder.record(recorder.journal.record_move_with_dirs(
+                                &pairs,
                                 report.replaced,
-                            )
-                        });
+                                report_dirs,
+                                Vec::new(),
+                            ));
+                        } else if report.failed.is_empty()
+                            && report.skipped.is_empty()
+                            && !report.cancelled
+                        {
+                            let directories: std::collections::HashSet<_> =
+                                report_dirs.iter().map(|dir| &dir.path).collect();
+                            let files = report
+                                .created
+                                .iter()
+                                .filter(|(_, target)| !directories.contains(target))
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            recorder.record(recorder.journal.record_move_with_dirs(
+                                &files,
+                                report.replaced,
+                                report_dirs,
+                                report.removed_source_dirs.clone(),
+                            ));
+                        }
+                    } else if local
+                        && sources
+                            .iter()
+                            .all(|p| matches!(p.scheme(), Scheme::Local | Scheme::Archive))
+                    {
+                        recorder.record_copy(&report);
                     }
                     report
                 })
@@ -1117,7 +1369,7 @@ impl AppState {
                 "Archive werden nur in lokale Ordner gepackt, nicht auf einen Server",
             ));
         }
-        check_name(name)?;
+        validate_name_for(name, self.name_profile(&destination))?;
         match std::fs::metadata(destination.path()) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
@@ -1162,7 +1414,16 @@ impl AppState {
     }
 
     pub fn copy(&self, sources: &[String], destination: &str) -> Result<u64, UiError> {
-        self.transfer(sources, destination, false)
+        self.copy_with_folder(sources, destination, None)
+    }
+
+    pub fn copy_with_folder(
+        &self,
+        sources: &[String],
+        destination: &str,
+        new_folder: Option<&str>,
+    ) -> Result<u64, UiError> {
+        self.transfer(sources, destination, false, new_folder)
     }
 
     /// "Duplicate here" (#46): copies each source into its own folder under a free name
@@ -1184,6 +1445,7 @@ impl AppState {
             .and_then(VPath::parent)
             .map(|dir| crate::lanes::destination_lane(&dir))
             .ok_or_else(|| UiError::new("invalidPath", "Ungültiger Pfad"))?;
+        let mount_table = self.mount_table();
         let errors = self.shared.errors.clone();
         self.submit_job_with_lane(
             name,
@@ -1202,13 +1464,11 @@ impl AppState {
                             sink: resolver.sink.clone(),
                         },
                     )));
-                    let report = ops::duplicate(&*vfs, &sources, &job);
+                    let report = ops::duplicate_checked(&*vfs, &sources, &job, |parent| {
+                        profile_for(parent, mount_table.as_deref())
+                    });
                     if local {
-                        let pairs = undo_impl::roots(&report.created);
-                        recorder.record(recorder.journal.record_copy_created(
-                            &pairs.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>(),
-                            report.replaced,
-                        ));
+                        recorder.record_copy(&report);
                     }
                     report
                 })
@@ -1217,7 +1477,7 @@ impl AppState {
     }
 
     pub fn move_items(&self, sources: &[String], destination: &str) -> Result<u64, UiError> {
-        self.transfer(sources, destination, true)
+        self.transfer(sources, destination, true, None)
     }
 
     pub fn trash_empty(&self) -> Result<TrashEmptyDto, UiError> {
@@ -1395,7 +1655,10 @@ impl AppState {
         reject_archive_writes(std::slice::from_ref(&path))?;
         reject_root(&path)?;
         self.require_writable(std::slice::from_ref(&path))?;
-        check_name(new_name)?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| UiError::new("invalidPath", "Ungültiger Pfad"))?;
+        validate_name_for(new_name, self.name_profile(&parent))?;
         let vfs = self.vfs(&path)?;
         let old_path = vpath_text(&path);
         if path.path().file_name().and_then(|n| n.to_str()) == Some(new_name) {
@@ -1421,6 +1684,15 @@ impl AppState {
     /// answer and again by the core, which also checks duplicates, collisions and sources.
     /// The job's `failed` list holds old paths; `done` the new ones.
     pub fn rename_many(&self, folder: &str, items: &[RenameItemDto]) -> Result<u64, UiError> {
+        self.rename_many_reviewed(folder, items, &[])
+    }
+
+    pub fn rename_many_reviewed(
+        &self,
+        folder: &str,
+        items: &[RenameItemDto],
+        expected: &[crate::convert::RenameExpectedDto],
+    ) -> Result<u64, UiError> {
         if items.is_empty() {
             return Err(UiError::new(
                 "invalidInput",
@@ -1434,21 +1706,101 @@ impl AppState {
         reject_archive_writes(std::slice::from_ref(&folder))?;
         self.require_writable(std::slice::from_ref(&folder))?;
         let vfs = self.vfs(&folder)?;
+        let profile = self.name_profile(&folder);
+        let names = items
+            .iter()
+            .map(|item| item.new_name.clone())
+            .collect::<Vec<_>>();
+        let issues = check_batch(&names, profile);
+        if issues.iter().any(|issue| {
+            issue.is_some_and(|issue| issue != dualfile_core::names::NameIssue::Duplicate)
+        }) {
+            return Err(UiError::new("invalidName", "Ungültiger Name"));
+        }
         let mut old_paths = Vec::with_capacity(items.len());
         let mut pairs = Vec::with_capacity(items.len());
         for item in items {
             check_name(&item.old_name)?;
-            check_name(&item.new_name)?;
             old_paths.push(folder.join(&item.old_name)?);
             pairs.push((item.old_name.clone(), item.new_name.clone()));
         }
+        if !expected.is_empty() && expected.len() != items.len() {
+            return Err(UiError::new(
+                "invalidInput",
+                "Quellversionen sind unvollständig",
+            ));
+        }
+        let expected = items
+            .iter()
+            .zip(expected)
+            .map(|(item, version)| (item.old_name.clone(), version.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
         let name = describe("Umbenennen", &old_paths);
         let title = title_of("rename", &old_paths);
         let dirs = vec![vpath_text(&folder)];
         let recorder = self.undo_recorder(dirs.clone());
         self.submit_job_titled(name, title, dirs, move |_| {
-            Box::new(
-                move |job| match multirename::rename_many(&*vfs, &folder, &pairs, job) {
+            Box::new(move |job| {
+                let staying = if profile == NameProfile::Compatible {
+                    let moving: std::collections::HashSet<_> = pairs
+                        .iter()
+                        .filter(|(old, new)| old != new)
+                        .map(|(old, _)| old.as_str())
+                        .collect();
+                    match vfs.list(&folder) {
+                        Ok(entries) => entries
+                            .into_iter()
+                            .filter(|entry| !moving.contains(entry.name.as_str()))
+                            .map(|entry| entry.name.to_lowercase())
+                            .collect::<std::collections::HashSet<_>>(),
+                        Err(error) => {
+                            return OpReport {
+                                failed: vec![(folder, error)],
+                                ..OpReport::default()
+                            }
+                        }
+                    }
+                } else {
+                    std::collections::HashSet::new()
+                };
+                let duplicates = old_paths
+                    .into_iter()
+                    .zip(&pairs)
+                    .zip(issues)
+                    .filter(|((_, (old, new)), issue)| {
+                        *issue == Some(dualfile_core::names::NameIssue::Duplicate)
+                            || (old != new && staying.contains(&new.to_lowercase()))
+                    })
+                    .map(|((path, (_, name)), _)| {
+                        (path, dualfile_core::Error::InvalidName(name.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                if !duplicates.is_empty() {
+                    return OpReport {
+                        failed: duplicates,
+                        ..OpReport::default()
+                    };
+                }
+                let check_source = |old: &str, entry: &dualfile_core::vfs::Entry| {
+                    expected.get(old).is_some_and(|version| {
+                        version.kind == crate::convert::kind_name(entry.kind)
+                            && version.size == entry.size
+                            && version.modified == entry.modified.map(crate::convert::millis)
+                    })
+                };
+                let result = if expected.is_empty() {
+                    multirename::rename_many(&*vfs, &folder, &pairs, job)
+                } else {
+                    multirename::rename_reviewed(
+                        &*vfs,
+                        &folder,
+                        &pairs,
+                        job,
+                        &check_source,
+                        profile == NameProfile::Compatible,
+                    )
+                };
+                match result {
                     Ok(report) => {
                         let pairs = report
                             .renamed
@@ -1462,8 +1814,8 @@ impl AppState {
                         failed: vec![(folder, error)],
                         ..OpReport::default()
                     },
-                },
-            )
+                }
+            })
         })
     }
 
@@ -1471,7 +1823,7 @@ impl AppState {
         let parent = self.path(parent)?;
         reject_archive_writes(std::slice::from_ref(&parent))?;
         self.require_writable(std::slice::from_ref(&parent))?;
-        check_name(name)?;
+        validate_name_for(name, self.name_profile(&parent))?;
         let vfs = self.vfs(&parent)?;
         let _lease = crate::mount_guard::job(&[vpath_text(&parent)])?;
         let created = ops::make_dir(&*vfs, &parent, name)?;
@@ -1485,7 +1837,7 @@ impl AppState {
         let parent = self.path(parent)?;
         reject_archive_writes(std::slice::from_ref(&parent))?;
         self.require_writable(std::slice::from_ref(&parent))?;
-        check_name(name)?;
+        validate_name_for(name, self.name_profile(&parent))?;
         let vfs = self.vfs(&parent)?;
         let _lease = crate::mount_guard::job(&[vpath_text(&parent)])?;
         let created = ops::make_file(&*vfs, &parent, name)?;

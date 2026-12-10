@@ -433,16 +433,18 @@ describe("Umbenennen und Neuer Ordner", () => {
     expect(input).toHaveValue("notizen.txt");
     expect(within(dlg).queryByRole("alert")).toBeNull();
     await app.user.clear(input);
-    expect(within(dlg).getByRole("alert")).toHaveTextContent("Der Name darf nicht leer sein.");
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent("Der Name darf nicht leer sein.");
     await app.user.type(input, "a/b");
-    expect(within(dlg).getByRole("alert")).toHaveTextContent("Schrägstrich");
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent("Schrägstrich");
     await app.user.clear(input);
     await app.user.type(input, "Änderungen.txt{Enter}");
-    expect(within(dlg).getByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden.");
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden.");
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(app.dialog()).toBeInTheDocument();
     await app.user.clear(input);
-    await app.user.type(input, "neu.txt{Enter}");
+    await app.user.type(input, "neu.txt");
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "OK" })).toBeEnabled());
+    await app.user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(app.names(0)).toContain("neu.txt"));
     expect(app.names(0)).not.toContain("notizen.txt");
@@ -470,9 +472,11 @@ describe("Umbenennen und Neuer Ordner", () => {
     const input = within(dlg).getByRole("textbox");
     expect(input).toHaveFocus();
     await app.user.type(input, "Bilder{Enter}");
-    expect(within(dlg).getByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden.");
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden.");
     await app.user.clear(input);
-    await app.user.type(input, "Neu{Enter}");
+    await app.user.type(input, "Neu");
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "OK" })).toBeEnabled());
+    await app.user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(app.names(0)).toContain("Neu"));
     expect(app.focused(0)).toBe("Neu");
@@ -487,12 +491,14 @@ describe("Umbenennen und Neuer Ordner", () => {
     const input = within(dlg).getByRole("textbox");
     expect(input).toHaveFocus();
     await app.user.type(input, "notizen.txt{Enter}");
-    expect(within(dlg).getByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden.");
+    expect(await within(dlg).findByRole("alert")).toHaveTextContent("Der Name ist bereits vorhanden.");
     await app.user.clear(input);
     await app.user.type(input, "a/b{Enter}");
-    expect(within(dlg).getByRole("alert")).toBeInTheDocument();
+    expect(await within(dlg).findByRole("alert")).toBeInTheDocument();
     await app.user.clear(input);
-    await app.user.type(input, "leer.txt{Enter}");
+    await app.user.type(input, "leer.txt");
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "OK" })).toBeEnabled());
+    await app.user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(app.names(0)).toContain("leer.txt"));
     expect(app.focused(0)).toBe("leer.txt");
@@ -515,7 +521,7 @@ describe("Kontextmenü", () => {
     await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, "notizen.txt") });
     const menu = await screen.findByRole("menu", { name: "Kontextmenü" });
     expect(within(menu).getAllByRole("menuitem").map((item) => item.getAttribute("aria-label"))).toEqual([
-      "Öffnen", "Ansehen", "Bearbeiten", "Kopieren", "Verschieben", "Packen …", "Hier duplizieren", "Umbenennen", "Mehrfach-Umbenennen …", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen",
+      "Öffnen", "Ansehen", "Bearbeiten", "Kopieren", "Verschieben", "Packen …", "Hier duplizieren", "Umbenennen", "Einsortieren nach Regeln …", "Mehrfach-Umbenennen …", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen",
     ]);
     expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus();
     expect(app.selected(0)).toEqual(["notizen.txt"]);

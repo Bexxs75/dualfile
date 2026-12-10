@@ -1,0 +1,1337 @@
+use super::*;
+use serde_json::{json, to_value};
+
+fn rule() -> SortRule {
+    SortRule {
+        id: "photos".into(),
+        enabled: true,
+        name: "Photos".into(),
+        when: SortWhen {
+            kinds: vec!["image".into()],
+            ..Default::default()
+        },
+        date: DateSource::Exif,
+        target: "{YYYY}/{MM}".into(),
+    }
+}
+
+#[test]
+fn rule_without_condition_is_invalid() {
+    let mut rule = rule();
+    rule.when = SortWhen {
+        ignore_case: true,
+        ..Default::default()
+    };
+    assert!(!rule.valid());
+}
+
+#[test]
+fn sort_rule_limits_and_validation() {
+    let mut rule = rule();
+    assert!(rule.valid());
+    for template in [
+        "",
+        "/photos",
+        "photos/",
+        "photos/../media",
+        "a/b/c/d/e",
+        "a\\b",
+    ] {
+        rule.target = template.into();
+        assert!(!rule.valid(), "{template}");
+    }
+    rule.target = "{ext}".into();
+    rule.when.size_min = Some((1 << 53) + 1);
+    assert!(!rule.valid());
+    rule.when.size_min = Some(3);
+    rule.when.size_max = Some(2);
+    assert!(!rule.valid());
+    rule.when.size_max = Some(3);
+    rule.when.date_from = Some("2100-02-29".into());
+    assert!(!rule.valid());
+    rule.when.date_from = Some("2000-02-29".into());
+    rule.when.date_to = Some("2000-02-29".into());
+    assert!(rule.valid());
+    rule.when.name_pattern = Some("a/*".into());
+    assert!(!rule.valid());
+    rule.when.name_pattern = Some("IMG_[0-9]*".into());
+    assert!(rule.valid());
+
+    let mut settings = SortSettings::default();
+    for index in 0..MAX_SORT_RULES {
+        rule.id = index.to_string();
+        settings.rules.push(rule.clone());
+    }
+    assert!(settings.valid());
+    settings.rules[0].id = settings.rules[1].id.clone();
+    assert!(!settings.valid());
+    settings.rules[0].id = "a".repeat(129);
+    assert!(!settings.valid());
+    settings.rules[0].id = "unique".into();
+    settings.rules[0].name = "a".repeat(61);
+    assert!(!settings.valid());
+    settings.rules[0].name = "Photos".into();
+    rule.id = "extra".into();
+    settings.rules.push(rule);
+    assert!(!settings.valid());
+}
+
+#[test]
+fn sort_rules_repair_each_rule_independently() {
+    let first = rule();
+    let mut last = rule();
+    last.id = "last".into();
+    let mut invalid = to_value(&first).unwrap();
+    invalid["unexpected"] = json!(true);
+    let (settings, repaired) = SortSettings::repair(json!({
+        "rules": [first, invalid, first, last]
+    }));
+    assert!(repaired);
+    assert_eq!(settings.rules, [first, last]);
+    assert!(settings.valid());
+}
+
+use crate::{
+    exclude::{ExclusionSet, ExclusionSettings, ScanRoot},
+    filekind::MountTable,
+    mediatags::CaptureDate,
+    names::NameProfile,
+    ops::JobHandle,
+    vfs::VPath,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
+};
+
+struct Tree {
+    _temp: tempfile::TempDir,
+    source: PathBuf,
+    target: PathBuf,
+}
+
+impl Tree {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        Self {
+            _temp: temp,
+            source,
+            target,
+        }
+    }
+
+    fn put(&self, name: &str, content: impl AsRef<[u8]>) {
+        fs::write(self.source.join(name), content).unwrap();
+    }
+
+    fn request<'a>(&self, rules: &'a [SortRule]) -> SortRequest<'a> {
+        SortRequest {
+            source_dir: VPath::local(&self.source).unwrap(),
+            target_root: VPath::local(&self.target).unwrap(),
+            names: None,
+            rules,
+            exclusions: None,
+            exclusion_settings: None,
+            mount_info: None,
+            require_writable: false,
+            profile: NameProfile::Standard,
+            mounts: None,
+            now: UNIX_EPOCH + Duration::from_secs(1_750_000_000),
+        }
+    }
+
+    fn plan(&self, rules: &[SortRule]) -> SortPlan {
+        plan(&self.request(rules), &JobHandle::silent()).unwrap()
+    }
+
+    fn settings_exclusions(&self, settings: &ExclusionSettings) -> ExclusionSet {
+        ExclusionSet::compile(
+            settings,
+            &[ScanRoot::local(&self.source), ScanRoot::local(&self.target)],
+        )
+        .0
+    }
+}
+
+fn pictures() -> SortRule {
+    SortRule {
+        target: "sorted".into(),
+        ..rule()
+    }
+}
+
+#[test]
+fn first_matching_rule_wins_and_is_named() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"picture");
+    let later = SortRule {
+        id: "later".into(),
+        target: "later".into(),
+        ..pictures()
+    };
+    let plan = tree.plan(&[pictures(), later]);
+    assert_eq!(
+        plan.rows[0].rule.as_ref().unwrap(),
+        &("photos".into(), "Photos".into())
+    );
+    assert_eq!(plan.rows[0].target_dir.as_deref(), Some("sorted"));
+}
+
+#[test]
+fn no_fallthrough_to_later_rule_when_date_is_missing() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"\xff\xd8\xff\xd9");
+    let mounts = MountTable::parse("11 1 0:1 / / rw - ext4 /dev/x rw\n").unwrap();
+    let rules = [rule(), pictures()];
+    let mut request = tree.request(&rules);
+    request.mounts = Some(&mounts);
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(
+        plan.rows[0].outcome,
+        Outcome::Unassigned(Reason::DateMissing)
+    );
+    assert_eq!(plan.rows[0].rule.as_ref().unwrap().0, "photos");
+}
+
+#[test]
+fn name_pattern_uses_the_shared_glob() {
+    let tree = Tree::new();
+    for name in ["img_1.jpg", "aimg_1.jpg", "img_1.jpg.bak", "img_b.jpg"] {
+        tree.put(name, b"");
+    }
+    let mut rule = pictures();
+    rule.when.name_pattern = Some("IMG_[0-9].JPG".into());
+    let check = |rule| {
+        tree.plan(&[rule])
+            .rows
+            .into_iter()
+            .filter(|row| row.target_dir.is_some())
+            .map(|row| row.name)
+            .collect::<Vec<_>>()
+    };
+    assert!(check(rule.clone()).is_empty());
+    rule.when.ignore_case = true;
+    assert_eq!(check(rule.clone()), ["img_1.jpg"]);
+    rule.when.name_pattern = Some("some/*.jpg".into());
+    assert!(!rule.valid());
+}
+
+#[test]
+fn kind_rule_never_guesses_ambiguous_extension() {
+    let tree = Tree::new();
+    tree.put("clip.ts", b"");
+    let mut rule = pictures();
+    rule.when.kinds = vec!["code".into()];
+    assert_eq!(
+        tree.plan(&[rule]).rows[0].outcome,
+        Outcome::Unassigned(Reason::TypeAmbiguous)
+    );
+}
+
+#[test]
+fn size_and_date_bounds_are_inclusive() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"123");
+    tree.put("two.jpg", b"1234");
+    let date = super::date::modified(
+        fs::metadata(tree.source.join("one.jpg"))
+            .unwrap()
+            .modified()
+            .ok(),
+    )
+    .unwrap();
+    let mut rule = pictures();
+    rule.when.size_min = Some(3);
+    rule.when.size_max = Some(3);
+    rule.when.date_from = Some(date.clone());
+    rule.when.date_to = Some(date);
+    let plan = tree.plan(&[rule]);
+    assert!(plan.rows[0].target_dir.is_some());
+    assert_eq!(plan.rows[1].outcome, Outcome::Unassigned(Reason::NoRule));
+}
+
+#[test]
+fn conditions_combine_with_and_or() {
+    let tree = Tree::new();
+    for name in ["IMG.JPG", "IMG.png", "IMG", "IMG.gif", "OTHER.jpg"] {
+        tree.put(name, b"");
+    }
+    let mut rule = pictures();
+    rule.when.extensions = vec!["jpg".into(), "PNG".into()];
+    rule.when.kinds.push("video".into());
+    rule.when.name_pattern = Some("IMG*".into());
+    let targets: Vec<_> = tree
+        .plan(&[rule])
+        .rows
+        .into_iter()
+        .filter(|row| row.target_dir.is_some())
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(targets, ["IMG.JPG", "IMG.png"]);
+}
+
+#[test]
+fn exif_date_strict_forms() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+    for (value, expected) in [
+        ("2024:03:05 10:00:00", Ok("2024-03-05")),
+        ("2024:02:29 23:59:60", Ok("2024-02-29")),
+        ("", Err(Reason::DateInvalid)),
+        ("0000:00:00 00:00:00", Err(Reason::DateInvalid)),
+        ("2024:13:01 10:00:00", Err(Reason::DateInvalid)),
+        ("2024:02:30 10:00:00", Err(Reason::DateInvalid)),
+        ("1985:03:05 10:00:00", Err(Reason::DateImplausible)),
+        ("2027:03:05 10:00:00", Err(Reason::DateImplausible)),
+        ("2024:03:05 10:00", Err(Reason::DateInvalid)),
+        ("2024-03-05 10:00:00", Err(Reason::DateInvalid)),
+    ] {
+        assert_eq!(
+            super::date::capture(CaptureDate::Found(value.into()), now).as_deref(),
+            expected.as_ref().copied(),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        super::date::capture(CaptureDate::Missing, now),
+        Err(Reason::DateMissing)
+    );
+}
+
+fn tiff_with_date(tag: u16, date: &str) -> Vec<u8> {
+    let mut tiff = b"II\x2a\0\x08\0\0\0".to_vec();
+    let field = |tag: u16, format: u16, count: u32, offset: u32| {
+        let mut bytes = vec![];
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(format.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(offset.to_le_bytes());
+        bytes
+    };
+    tiff.extend(1u16.to_le_bytes());
+    if tag == 0x9003 {
+        tiff.extend(field(0x8769, 4, 1, 26));
+        tiff.extend(0u32.to_le_bytes());
+        tiff.extend(1u16.to_le_bytes());
+        tiff.extend(field(tag, 2, date.len() as u32 + 1, 44));
+    } else {
+        tiff.extend(field(tag, 2, date.len() as u32 + 1, 26));
+    }
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(date.as_bytes());
+    tiff.push(0);
+    tiff
+}
+
+#[test]
+fn exif_uses_only_date_time_original() {
+    let tree = Tree::new();
+    for (tag, expected) in [(0x0132, None), (0x9003, Some("2024:03:05 10:00:00"))] {
+        tree.put("photo.tiff", tiff_with_date(tag, "2024:03:05 10:00:00"));
+        let file = fs::File::open(tree.source.join("photo.tiff")).unwrap();
+        let actual = crate::mediatags::read_capture_date(&file);
+        match (actual, expected) {
+            (CaptureDate::Missing, None) => {}
+            (CaptureDate::Found(value), Some(expected)) => assert_eq!(value, expected),
+            _ => panic!("unexpected EXIF outcome"),
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn exif_never_follows_symlinks() {
+    let tree = Tree::new();
+    tree.put(
+        "original.tiff",
+        tiff_with_date(0x9003, "2024:03:05 10:00:00"),
+    );
+    std::os::unix::fs::symlink(
+        tree.source.join("original.tiff"),
+        tree.source.join("symlink.tiff"),
+    )
+    .unwrap();
+    let plan = tree.plan(&[rule()]);
+    assert_eq!(plan.rows.len(), 1);
+    assert_eq!(plan.skipped.links, 1);
+}
+
+#[test]
+fn exif_skips_oversized_files() {
+    let tree = Tree::new();
+    let path = tree.source.join("large.jpg");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    assert!(matches!(
+        crate::mediatags::read_capture_date(&fs::File::open(path).unwrap()),
+        CaptureDate::Unreadable
+    ));
+}
+
+#[test]
+fn exif_not_read_on_network_or_unknown_mount() {
+    let tree = Tree::new();
+    tree.put("photo.tiff", tiff_with_date(0x9003, "2024:03:05 10:00:00"));
+    let rules = [rule()];
+    let local = MountTable::parse("11 1 0:1 / / rw - ext4 /dev/x rw\n");
+    let network = MountTable::parse("11 1 0:1 / / rw - nfs server:/ rw\n");
+    for (mount, target) in [
+        (None, None),
+        (network.as_ref(), None),
+        (local.as_ref(), Some("2024/03")),
+    ] {
+        let mut request = tree.request(&rules);
+        request.mounts = mount;
+        let result = plan(&request, &JobHandle::silent()).unwrap();
+        assert_eq!(result.rows[0].target_dir.as_deref(), target);
+        if target.is_none() {
+            assert_eq!(
+                result.rows[0].outcome,
+                Outcome::Unassigned(Reason::DateUnreadable)
+            );
+        }
+    }
+}
+
+#[test]
+fn modified_date_applies_the_given_local_offset() {
+    let civil = super::date::civil_from_unix;
+    assert_eq!(civil(0, -18000), (1969, 12, 31));
+    assert_eq!(civil(82_800, 3600), (1970, 1, 2));
+    assert_eq!(civil(1_709_164_800, 0), (2024, 2, 29));
+    assert_eq!(civil(1_704_063_600, 3600), (2024, 1, 1));
+    assert_eq!(super::date::modified(None), None);
+    assert_eq!(
+        super::date::modified(Some(UNIX_EPOCH - Duration::from_secs(1))),
+        None
+    );
+}
+
+#[test]
+fn plan_never_writes() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"photo");
+    let before = fs::metadata(tree.source.join("one.jpg")).unwrap();
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    let absent = tree.target.join("new");
+    request.target_root = VPath::local(&absent).unwrap();
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(plan.rows.len(), 1);
+    assert!(!absent.exists());
+    assert_eq!(fs::read(tree.source.join("one.jpg")).unwrap(), b"photo");
+    assert_eq!(
+        fs::metadata(tree.source.join("one.jpg"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        before.modified().unwrap()
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn plan_lists_only_regular_unexcluded_files() {
+    let tree = Tree::new();
+    for name in ["a.jpg", ".hidden.jpg", "ignore.jpg", "ignored.tmp"] {
+        tree.put(name, b"");
+    }
+    tree.put(".gitignore", "*.tmp\n");
+    fs::create_dir(tree.source.join("folder.jpg")).unwrap();
+    std::os::unix::fs::symlink(tree.source.join("a.jpg"), tree.source.join("link.jpg")).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        tree.source.join("fifo.jpg"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR,
+        0,
+    )
+    .unwrap();
+    let (settings, _) = ExclusionSettings::repair(json!({
+        "rules":[{"id":"test","enabled":true,"scope":"everywhere","kind":{"glob":{"pattern":"ignore.jpg","target":"files","ignore_case":false}},"note":""}],
+        "builtin":[], "use_gitignore":true
+    }));
+    let exclusions = tree.settings_exclusions(&settings);
+    let mounts = MountTable::parse("11 1 0:1 / / rw - ext4 /dev/x rw\n").unwrap();
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.exclusions = Some(&exclusions);
+    request.mounts = Some(&mounts);
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(
+        plan.rows
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a.jpg"]
+    );
+    assert_eq!(
+        (
+            plan.skipped.folders,
+            plan.skipped.links,
+            plan.skipped.hidden,
+            plan.skipped.special,
+            plan.skipped.excluded
+        ),
+        (1, 1, 2, 1, 2)
+    );
+}
+
+#[test]
+fn plan_refuses_project_source_folder() {
+    let tree = Tree::new();
+    let settings = ExclusionSettings {
+        builtin: vec![crate::exclude::BuiltinOverride {
+            id: "builtin.blender".into(),
+            enabled: true,
+            scope: crate::exclude::ExclusionScope::Everywhere,
+        }],
+        ..Default::default()
+    };
+    let exclusions = tree.settings_exclusions(&settings);
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.exclusions = Some(&exclusions);
+    for name in [".git", "x.blend"] {
+        tree.put(name, b"marker");
+        assert!(
+            matches!(plan(&request, &JobHandle::silent()), Err(PlanError::ProjectFolder(label)) if !label.is_empty()),
+            "{name}"
+        );
+        fs::remove_file(tree.source.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn plan_refuses_excluded_target_root() {
+    let tree = Tree::new();
+    fs::write(tree.target.join(".git"), b"marker").unwrap();
+    let exclusions = tree.settings_exclusions(&ExclusionSettings::default());
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.exclusions = Some(&exclusions);
+    assert!(matches!(
+        plan(&request, &JobHandle::silent()),
+        Err(PlanError::TargetExcluded)
+    ));
+}
+
+#[test]
+fn plan_refuses_incomplete_or_remote_gitignore() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"");
+    tree.put(
+        ".gitignore",
+        format!("{}one.jpg\n", "# repeated\n".repeat(2000)),
+    );
+    let exclusions = tree.settings_exclusions(&ExclusionSettings {
+        use_gitignore: true,
+        ..Default::default()
+    });
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.exclusions = Some(&exclusions);
+    let mounts = MountTable::parse("11 1 0:1 / / rw - ext4 /dev/x rw\n");
+    for table in [None, mounts.as_ref()] {
+        request.mounts = table;
+        let plan = plan(&request, &JobHandle::silent()).unwrap();
+        assert!(plan.ignore_unverified);
+        assert!(plan.rows.is_empty());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn plan_counts_non_utf8_names_without_merging_keys() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let tree = Tree::new();
+    tree.put("x�.jpg", b"literal");
+    fs::write(tree.source.join(OsStr::from_bytes(b"x\xff.jpg")), b"raw").unwrap();
+    let plan = tree.plan(&[pictures()]);
+    assert_eq!(plan.skipped.unrepresentable, 1);
+    assert_eq!(plan.rows[0].name, "x�.jpg");
+    assert_eq!(plan.rows.len(), 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn plan_target_conflicts_block_only_their_row() {
+    let tree = Tree::new();
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        tree.put(name, b"");
+    }
+    let destination = tree.target.join("sorted");
+    fs::create_dir(&destination).unwrap();
+    fs::write(destination.join("A.JPG"), b"existing").unwrap();
+    fs::create_dir(destination.join("b.jpg")).unwrap();
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.profile = NameProfile::Compatible;
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(plan.rows[0].outcome, Outcome::Blocked(Reason::TargetExists));
+    assert_eq!(plan.rows[1].outcome, Outcome::Blocked(Reason::TargetExists));
+    assert_eq!(plan.rows[2].outcome, Outcome::Move);
+    assert_eq!(
+        run(&plan, &["c.jpg".into()], &JobHandle::silent())
+            .unwrap()
+            .operations
+            .done
+            .len(),
+        1
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn plan_blocks_duplicate_compatible_reservations() {
+    let tree = Tree::new();
+    tree.put("A.jpg", b"");
+    tree.put("a.jpg", b"");
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.profile = NameProfile::Compatible;
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(plan.rows[0].outcome, Outcome::Move);
+    assert_eq!(
+        plan.rows[1].outcome,
+        Outcome::Blocked(Reason::DuplicateTarget)
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn plan_rows_are_independent() {
+    let tree = Tree::new();
+    tree.put("a.jpg", b"");
+    tree.put("b.jpg", b"");
+    let first = SortRule {
+        target: "b.jpg".into(),
+        when: SortWhen {
+            name_pattern: Some("a.jpg".into()),
+            ..Default::default()
+        },
+        ..pictures()
+    };
+    let rules = [first, pictures()];
+    let mut request = tree.request(&rules);
+    request.target_root = request.source_dir.clone();
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(
+        plan.rows[0].outcome,
+        Outcome::Blocked(Reason::TargetNotFolder)
+    );
+    assert_eq!(plan.rows[1].outcome, Outcome::Move);
+    assert_eq!(
+        run(&plan, &["b.jpg".into()], &JobHandle::silent())
+            .unwrap()
+            .operations
+            .done
+            .len(),
+        1
+    );
+    assert!(tree.source.join("a.jpg").is_file());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn plan_blocks_moves_to_a_different_mount() {
+    let tree = Tree::new();
+    tree.put("a.jpg", b"");
+    let other = Path::new("/dev/shm");
+    assert_ne!(
+        super::run::mount_id(&tree.target),
+        super::run::mount_id(other)
+    );
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.target_root = VPath::local(other).unwrap();
+    let plan = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(
+        plan.rows[0].outcome,
+        Outcome::Blocked(Reason::DifferentDrive)
+    );
+}
+
+#[test]
+fn plan_truncates_at_row_limit() {
+    let tree = Tree::new();
+    for name in ["1.jpg", "2.jpg", "3.jpg"] {
+        tree.put(name, b"");
+    }
+    let rules = [pictures()];
+    let plan =
+        super::plan::plan_with_limits(&tree.request(&rules), &JobHandle::silent(), 2, || false)
+            .unwrap();
+    assert_eq!(plan.rows.len(), 2);
+    assert_eq!(plan.truncated, Some(Truncated::Rows));
+}
+
+#[test]
+fn plan_truncates_at_time_budget() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"");
+    let rules = [pictures()];
+    let plan =
+        super::plan::plan_with_limits(&tree.request(&rules), &JobHandle::silent(), 20, || true)
+            .unwrap();
+    assert!(plan.rows.is_empty());
+    assert_eq!(plan.truncated, Some(Truncated::Time));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_executes_exactly_the_selected_names() {
+    let tree = Tree::new();
+    tree.put("a.jpg", b"first");
+    tree.put("b.jpg", b"second");
+    let untouched = tree.source.join("b.jpg");
+    let stamp = fs::metadata(&untouched).unwrap().modified().unwrap();
+    let plan = tree.plan(&[pictures()]);
+    let report = run(&plan, &["a.jpg".into()], &JobHandle::silent())
+        .unwrap()
+        .operations;
+    assert_eq!(
+        report.done,
+        [VPath::local(tree.source.join("a.jpg")).unwrap()]
+    );
+    assert_eq!(
+        fs::read(tree.target.join("sorted/a.jpg")).unwrap(),
+        b"first"
+    );
+    assert_eq!(fs::read(&untouched).unwrap(), b"second");
+    assert_eq!(fs::metadata(untouched).unwrap().modified().unwrap(), stamp);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_rejects_unknown_duplicate_blocked_and_unassigned_names() {
+    let tree = Tree::new();
+    for name in ["move.jpg", "blocked.jpg", "unassigned.txt"] {
+        tree.put(name, b"");
+    }
+    fs::create_dir(tree.target.join("sorted")).unwrap();
+    fs::write(tree.target.join("sorted/blocked.jpg"), b"existing").unwrap();
+    let plan = tree.plan(&[pictures()]);
+    for names in [
+        vec!["unknown.jpg"],
+        vec!["move.jpg", "move.jpg"],
+        vec!["blocked.jpg"],
+        vec!["unassigned.txt"],
+    ] {
+        assert!(matches!(
+            run(
+                &plan,
+                &names.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                &JobHandle::silent()
+            ),
+            Err(crate::error::Error::InvalidInput(_))
+        ));
+    }
+    assert!(tree.source.join("move.jpg").exists());
+    assert!(!tree.target.join("sorted/move.jpg").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_creates_only_needed_folders() {
+    let tree = Tree::new();
+    tree.put("first.jpg", b"");
+    tree.put("second.png", b"");
+    let rule = SortRule {
+        target: "{ext}/new".into(),
+        ..pictures()
+    };
+    let plan = tree.plan(&[rule]);
+    let report = run(&plan, &["first.jpg".into()], &JobHandle::silent())
+        .unwrap()
+        .operations;
+    assert_eq!(report.created_dirs.len(), 2);
+    assert!(tree.target.join("jpg/new/first.jpg").exists());
+    assert!(!tree.target.join("png").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_removes_an_empty_folder_after_a_failed_first_move() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"");
+    let plan = tree.plan(&[pictures()]);
+    let report = super::run::run_with_hook(
+        &plan,
+        &["photo.jpg".into()],
+        &JobHandle::silent(),
+        |_, _| {
+            fs::remove_file(tree.source.join("photo.jpg")).unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(report.reasons[0].1, Reason::SourceMissing);
+    assert!(report.operations.done.is_empty());
+    assert!(report.operations.created.is_empty());
+    assert!(!tree.target.join("sorted").exists());
+    assert!(report.operations.created_dirs.is_empty());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_retains_a_created_folder_changed_by_another_writer() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"");
+    let plan = tree.plan(&[pictures()]);
+    let report = super::run::run_with_hook(
+        &plan,
+        &["photo.jpg".into()],
+        &JobHandle::silent(),
+        |_, _| {
+            fs::remove_file(tree.source.join("photo.jpg")).unwrap();
+            fs::write(tree.target.join("sorted/other"), b"keep").unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(report.operations.warnings[0].1, "cleanupFailed");
+    assert!(tree.target.join("sorted/other").is_file());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_revalidates_source_size_time_and_identity() {
+    let tree = Tree::new();
+    for name in [
+        "size.jpg",
+        "time.jpg",
+        "removed.jpg",
+        "replaced.jpg",
+        "linked.jpg",
+        "ok.jpg",
+    ] {
+        tree.put(name, b"x");
+    }
+    let plan = tree.plan(&[pictures()]);
+    tree.put("size.jpg", b"longer");
+    fs::File::open(tree.source.join("time.jpg"))
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+    fs::remove_file(tree.source.join("removed.jpg")).unwrap();
+    let source = tree.source.join("replaced.jpg");
+    let timestamp = fs::metadata(&source).unwrap().modified().unwrap();
+    tree.put("replacement", b"y");
+    fs::File::open(tree.source.join("replacement"))
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
+    fs::rename(tree.source.join("replacement"), source).unwrap();
+    fs::remove_file(tree.source.join("linked.jpg")).unwrap();
+    std::os::unix::fs::symlink(tree.source.join("ok.jpg"), tree.source.join("linked.jpg")).unwrap();
+    let names = plan
+        .rows
+        .iter()
+        .map(|row| row.name.clone())
+        .collect::<Vec<_>>();
+    let report = run(&plan, &names, &JobHandle::silent()).unwrap();
+    assert_eq!(report.reasons.len(), 5);
+    assert_eq!(
+        report
+            .reasons
+            .iter()
+            .filter(|(_, reason)| *reason == Reason::SourceChanged)
+            .count(),
+        4
+    );
+    assert_eq!(
+        report
+            .reasons
+            .iter()
+            .filter(|(_, reason)| *reason == Reason::SourceMissing)
+            .count(),
+        1
+    );
+    assert_eq!(report.operations.done.len(), 1);
+    assert!(tree.target.join("sorted/ok.jpg").is_file());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_never_overwrites_a_target_created_after_planning() {
+    let tree = Tree::new();
+    tree.put("one.jpg", b"source");
+    let plan = tree.plan(&[pictures()]);
+    fs::create_dir(tree.target.join("sorted")).unwrap();
+    let target = tree.target.join("sorted/one.jpg");
+    fs::write(&target, b"existing").unwrap();
+    let before = fs::metadata(&target).unwrap().modified().unwrap();
+    let result = run(&plan, &["one.jpg".into()], &JobHandle::silent()).unwrap();
+    assert_eq!(result.reasons[0].1, Reason::TargetExists);
+    assert_eq!(fs::read(&target).unwrap(), b"existing");
+    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), before);
+    assert!(tree.source.join("one.jpg").is_file());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_rolls_back_directory_exchanged_after_validation() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"photo");
+    let plan = tree.plan(&[pictures()]);
+    let source = tree.source.join("photo.jpg");
+    let report = super::run::run_with_hook(
+        &plan,
+        &["photo.jpg".into()],
+        &JobHandle::silent(),
+        |_, after_move| {
+            if !after_move {
+                fs::rename(&source, tree.source.join("reviewed")).unwrap();
+                fs::create_dir(&source).unwrap();
+            } else {
+                assert!(tree.target.join("sorted/photo.jpg").is_dir());
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(report.reasons[0].1, Reason::RolledBack);
+    assert!(source.is_dir());
+    assert!(!tree.target.join("sorted").exists());
+    assert!(report.operations.created.is_empty());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_rolls_back_equal_size_and_time_with_different_inode() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"first");
+    tree.put("replacement", b"other");
+    let source = tree.source.join("photo.jpg");
+    fs::File::open(tree.source.join("replacement"))
+        .unwrap()
+        .set_modified(fs::metadata(&source).unwrap().modified().unwrap())
+        .unwrap();
+    let plan = tree.plan(&[pictures()]);
+    let report = super::run::run_with_hook(
+        &plan,
+        &["photo.jpg".into()],
+        &JobHandle::silent(),
+        |_, after_move| {
+            if !after_move {
+                fs::rename(tree.source.join("replacement"), &source).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(report.reasons[0].1, Reason::RolledBack);
+    assert_eq!(fs::read(source).unwrap(), b"other");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_reports_rollback_failure_and_preserves_both_paths() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"reviewed");
+    let plan = tree.plan(&[pictures()]);
+    let source = tree.source.join("photo.jpg");
+    let report = super::run::run_with_hook(
+        &plan,
+        &["photo.jpg".into()],
+        &JobHandle::silent(),
+        |_, after_move| {
+            if after_move {
+                fs::write(&source, b"collision").unwrap();
+            } else {
+                fs::rename(&source, tree.source.join("reviewed")).unwrap();
+                fs::write(&source, b"replacement").unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(report.reasons[0].1, Reason::RollbackFailed);
+    assert_eq!(report.operations.failed.len(), 1);
+    assert!(report.operations.created.is_empty());
+    assert_eq!(fs::read(source).unwrap(), b"collision");
+    assert_eq!(
+        fs::read(tree.target.join("sorted/photo.jpg")).unwrap(),
+        b"replacement"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_normal_move_records_one_undo_and_restores() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"reviewed");
+    let plan = tree.plan(&[pictures()]);
+    let job = JobHandle::silent();
+    let report = run(&plan, &["photo.jpg".into()], &job).unwrap();
+    let journal = crate::undo::UndoJournal::new();
+    let (entry, incomplete) = report.record_undo(&journal);
+    assert!(!incomplete);
+    let id = entry.unwrap().unwrap();
+    assert_eq!(journal.list().len(), 1);
+    journal.undo(id, &crate::vfs::LocalVfs, &job).unwrap();
+    assert_eq!(
+        fs::read(tree.source.join("photo.jpg")).unwrap(),
+        b"reviewed"
+    );
+    assert!(!tree.target.join("sorted").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_reports_every_row_exactly_once() {
+    let tree = Tree::new();
+    for name in ["a.jpg", "b.jpg", "c.jpg"] {
+        tree.put(name, b"reviewed");
+    }
+    let plan = tree.plan(&[pictures()]);
+    fs::remove_file(tree.source.join("b.jpg")).unwrap();
+    let names = plan
+        .rows
+        .iter()
+        .map(|row| row.name.clone())
+        .collect::<Vec<_>>();
+    let report =
+        super::run::run_with_hook(&plan, &names, &JobHandle::silent(), |row, after_move| {
+            if row.name == "c.jpg" {
+                if after_move {
+                    tree.put("c.jpg", b"collision");
+                } else {
+                    fs::rename(tree.source.join("c.jpg"), tree.source.join("reviewed")).unwrap();
+                    tree.put("c.jpg", b"replacement");
+                }
+            }
+        })
+        .unwrap()
+        .operations;
+    assert_eq!(report.done.len(), 1);
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.failed.len(), 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_cancel_leaves_later_rows_unstarted() {
+    let tree = Tree::new();
+    for name in ["a.jpg", "b.jpg"] {
+        tree.put(name, b"reviewed");
+    }
+    let plan = tree.plan(&[pictures()]);
+    let job = JobHandle::silent();
+    let report =
+        super::run::run_with_hook(&plan, &["b.jpg".into(), "a.jpg".into()], &job, |_, _| {
+            job.cancel()
+        })
+        .unwrap()
+        .operations;
+    assert!(report.cancelled);
+    assert_eq!(
+        report.done,
+        [VPath::local(tree.source.join("a.jpg")).unwrap()]
+    );
+    assert!(report.skipped.is_empty());
+    assert!(report.failed.is_empty());
+    assert!(tree.source.join("b.jpg").is_file());
+}
+
+#[test]
+fn sort_fixture_matches_core() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/sort-rules.json")).unwrap();
+    let rules: Vec<SortRule> = serde_json::from_value(fixture["rules"].clone()).unwrap();
+    let tree = Tree::new();
+    let files = fixture["files"].as_array().unwrap();
+    for file in files {
+        let name = file["name"].as_str().unwrap();
+        let size = file["size"].as_u64().unwrap();
+        let bytes = if let Some(exif) = file["exif"].as_str() {
+            tiff_with_date(0x9003, exif)
+        } else if name.ends_with("jpg") {
+            b"\xff\xd8\xff\xd9".to_vec()
+        } else {
+            Vec::new()
+        };
+        tree.put(name, bytes);
+        let entry = fs::OpenOptions::new()
+            .write(true)
+            .open(tree.source.join(name))
+            .unwrap();
+        entry.set_len(size).unwrap();
+        let time = file["modified"].as_i64().unwrap();
+        let delta = Duration::from_millis(time.unsigned_abs());
+        entry
+            .set_modified(if time >= 0 {
+                UNIX_EPOCH + delta
+            } else {
+                UNIX_EPOCH - delta
+            })
+            .unwrap();
+    }
+    let mounts = MountTable::parse("11 1 0:1 / / rw - ext4 /dev/x rw\n").unwrap();
+    let mut request = tree.request(&rules);
+    request.mounts = Some(&mounts);
+    request.now = UNIX_EPOCH + Duration::from_millis(fixture["now"].as_u64().unwrap());
+    let review = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(review.rows.len(), files.len());
+    for (row, expected) in review.rows.iter().zip(files) {
+        assert_eq!(row.name, expected["name"]);
+        assert_eq!(
+            json!(row.rule.as_ref().map(|rule| &rule.0)),
+            expected["rule"],
+            "{}",
+            row.name
+        );
+        assert_eq!(json!(row.target_dir), expected["target"], "{}", row.name);
+        let reason = match row.outcome {
+            Outcome::Unassigned(reason) => Some(reason),
+            _ => None,
+        };
+        assert_eq!(json!(reason), expected["reason"], "{}", row.name);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn plan_cost_is_linear() {
+    let tree = Tree::new();
+    for index in 0..50 {
+        tree.put(&format!("{index}.jpg"), b"file");
+    }
+    fs::create_dir(tree.target.join("sorted")).unwrap();
+    let mut misses = pictures();
+    misses.when.extensions = vec!["png".into()];
+    let rules = [misses, pictures()];
+    let mut request = tree.request(&rules);
+    request.profile = NameProfile::Compatible;
+    let review = plan(&request, &JobHandle::silent()).unwrap();
+    assert_eq!(review.rows.len(), 50);
+    assert_eq!(review.rule_checks, review.rows.len() * rules.len());
+    assert_eq!(review.target_lists, 1);
+    assert_eq!(review.capture_reads, 0);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_rechecks_source_after_pause() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"reviewed");
+    let plan = tree.plan(&[pictures()]);
+    let job = JobHandle::silent();
+    job.pause();
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| run(&plan, &["photo.jpg".into()], &job).unwrap());
+        tree.put("photo.jpg", b"updated source");
+        job.resume();
+        let report = handle.join().unwrap();
+        assert_eq!(report.reasons[0].1, Reason::SourceChanged);
+        assert!(report.operations.done.is_empty());
+    });
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn run_does_not_redirect_to_replaced_target_parent() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"reviewed");
+    fs::create_dir(tree.target.join("sorted")).unwrap();
+    let plan = tree.plan(&[pictures()]);
+    let report = super::run::run_with_hook(
+        &plan,
+        &["photo.jpg".into()],
+        &JobHandle::silent(),
+        |_, after_move| {
+            if !after_move {
+                fs::rename(tree.target.join("sorted"), tree.target.join("held")).unwrap();
+                fs::create_dir(tree.target.join("sorted")).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(report.reasons[0].1, Reason::RolledBack);
+    assert_eq!(
+        fs::read(tree.source.join("photo.jpg")).unwrap(),
+        b"reviewed"
+    );
+    assert!(!tree.target.join("sorted/photo.jpg").exists());
+    assert!(!tree.target.join("held/photo.jpg").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_undo_keeps_other_moves_when_an_early_destination_disappears() {
+    let tree = Tree::new();
+    tree.put("a.jpg", b"first");
+    tree.put("b.jpg", b"second");
+    let plan = tree.plan(&[pictures()]);
+    let job = JobHandle::silent();
+    let report = super::run::run_with_hook(
+        &plan,
+        &["a.jpg".into(), "b.jpg".into()],
+        &job,
+        |row, after_move| {
+            if row.name == "b.jpg" && !after_move {
+                fs::remove_file(tree.target.join("sorted/a.jpg")).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(report.operations.done.len(), 2);
+    let journal = crate::undo::UndoJournal::new();
+    let (entry, incomplete) = report.record_undo(&journal);
+    assert!(incomplete);
+    let id = entry.unwrap().unwrap();
+    assert_eq!(journal.list().len(), 1);
+    let result = journal.undo(id, &crate::vfs::LocalVfs, &job).unwrap();
+    assert!(result.failed.is_empty());
+    assert_eq!(fs::read(tree.source.join("b.jpg")).unwrap(), b"second");
+    assert!(!tree.target.join("sorted").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_resolves_linked_roots_once_and_records_real_undo_paths() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"reviewed");
+    let alias_dir = tempfile::tempdir().unwrap();
+    let alias = alias_dir.path().join("linked-parent");
+    std::os::unix::fs::symlink(tree._temp.path(), &alias).unwrap();
+    let rules = [pictures()];
+    let mut request = tree.request(&rules);
+    request.source_dir = VPath::local(alias.join("source")).unwrap();
+    request.target_root = VPath::local(alias.join("target")).unwrap();
+    let job = JobHandle::silent();
+    let plan = plan(&request, &job).unwrap();
+    assert_eq!(plan.rows[0].outcome, Outcome::Move);
+    let report = run(&plan, &["photo.jpg".into()], &job).unwrap();
+    assert_eq!(
+        report.operations.done,
+        [request.source_dir.join("photo.jpg").unwrap()]
+    );
+    assert_eq!(
+        fs::read(tree.target.join("sorted/photo.jpg")).unwrap(),
+        b"reviewed"
+    );
+    let journal = crate::undo::UndoJournal::new();
+    let (entry, incomplete) = report.record_undo(&journal);
+    assert!(!incomplete);
+    journal
+        .undo(entry.unwrap().unwrap(), &crate::vfs::LocalVfs, &job)
+        .unwrap();
+    assert!(tree.source.join("photo.jpg").is_file());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_blocks_symlinks_below_resolved_target_in_plan_and_run() {
+    let tree = Tree::new();
+    tree.put("photo.jpg", b"reviewed");
+    let reviewed = tree.plan(&[pictures()]);
+    let elsewhere = tree._temp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, tree.target.join("sorted")).unwrap();
+    let blocked = tree.plan(&[pictures()]);
+    assert_eq!(
+        blocked.rows[0].outcome,
+        Outcome::Blocked(Reason::TargetSymlink)
+    );
+    let report = run(&reviewed, &["photo.jpg".into()], &JobHandle::silent()).unwrap();
+    assert_eq!(report.reasons[0].1, Reason::TargetSymlink);
+    assert!(fs::read_dir(elsewhere).unwrap().next().is_none());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_rejects_replaced_resolved_roots() {
+    for replace_source in [false, true] {
+        let tree = Tree::new();
+        tree.put("photo.jpg", b"reviewed");
+        let plan = tree.plan(&[pictures()]);
+        let root = if replace_source {
+            &tree.source
+        } else {
+            &tree.target
+        };
+        fs::rename(root, tree._temp.path().join("old")).unwrap();
+        fs::create_dir(root).unwrap();
+        let report = run(&plan, &["photo.jpg".into()], &JobHandle::silent()).unwrap();
+        assert_eq!(
+            report.reasons[0].1,
+            if replace_source {
+                Reason::SourceChanged
+            } else {
+                Reason::TargetUnverified
+            }
+        );
+        assert!(report.operations.done.is_empty());
+        assert!(!tree.target.join("sorted").exists());
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sort_invalid_row_path_preserves_earlier_move_and_undo() {
+    let tree = Tree::new();
+    tree.put("a.jpg", b"first");
+    tree.put("b.jpg", b"second");
+    let mut plan = tree.plan(&[pictures()]);
+    plan.rows[1].target_dir = Some("../outside".into());
+    let job = JobHandle::silent();
+    let report = run(&plan, &["a.jpg".into(), "b.jpg".into()], &job).unwrap();
+    assert_eq!(report.operations.done.len(), 1);
+    assert_eq!(
+        report.operations.failed[0].0,
+        plan.source_dir.join("b.jpg").unwrap()
+    );
+    assert_eq!(report.reasons[0].1, Reason::MoveFailed);
+    let journal = crate::undo::UndoJournal::new();
+    let (entry, incomplete) = report.record_undo(&journal);
+    assert!(!incomplete);
+    journal
+        .undo(entry.unwrap().unwrap(), &crate::vfs::LocalVfs, &job)
+        .unwrap();
+    assert!(tree.source.join("a.jpg").is_file());
+    assert!(tree.source.join("b.jpg").is_file());
+}
+
+#[test]
+fn sort_settings_validation_matches_mock_at_whitespace_and_wire_size_boundaries() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/sort-rules.json")).unwrap();
+    let cases = &fixture["validation"];
+    for case in cases["extensionWhitespace"].as_array().unwrap() {
+        let value = case["value"].as_str().unwrap();
+        let valid = case["valid"].as_bool().unwrap();
+        let mut rule = pictures();
+        rule.when.extensions = vec![value.into()];
+        assert_eq!(rule.valid(), valid);
+        rule.when.extensions.clear();
+        rule.target = value.into();
+        assert_eq!(rule.valid(), valid);
+    }
+    let boundary = &cases["jsonBoundary"];
+    let count = |key| boundary[key].as_u64().unwrap() as usize;
+    let mut settings = SortSettings {
+        rules: (0..count("ruleCount"))
+            .map(|index| SortRule {
+                id: index.to_string(),
+                enabled: true,
+                name: "Boundary".into(),
+                date: DateSource::Modified,
+                target: "\u{0002}".repeat(count("targetControls")) + "x",
+                when: SortWhen {
+                    extensions: vec!["\u{0001}".repeat(16); count("extensionCount")],
+                    ..Default::default()
+                },
+            })
+            .collect(),
+    };
+    for index in 0..count("padding") {
+        settings.rules[index % count("ruleCount")].target.push('x');
+    }
+    assert_eq!(serde_json::to_vec(&settings).unwrap().len(), 64 * 1024);
+    assert!(settings.valid());
+    settings.rules[0].target.push('x');
+    assert!(!settings.valid());
+}

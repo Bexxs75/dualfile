@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { PlanReviewDialog } from "../plan/PlanReviewDialog";
+import { jobResults, type RowResult } from "../plan/PlanReport";
+import { PLAN_ROW_LIMIT, type PlanRow } from "../../state/planReview";
+import { FILE_GROUPS } from "../../state/fileGroup";
+import type { FileKindId } from "../../ipc/types";
+import { ExclusionLine } from "./ExclusionLine";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../../app/context";
 import { formatBytes, formatDate, type TranslationKey } from "../../i18n";
-import type { DupesPage, KeepSuggestion, KeepRule, ScanProgress, UsageEntry, UsagePage } from "../../ipc/types";
+import type { DupeGroup, DupesPage, KeepChoice, KeepSuggestion, KeepRule, ScanProgress, UsageEntry, UsagePage } from "../../ipc/types";
 import { parentPath, baseName } from "../../state/paths";
 import { Modal } from "../Modal";
 import { selectText } from "./selectText";
@@ -29,6 +35,7 @@ export function useScan(kind: "usage" | "dupes" | "similar") {
   const {
     api
   } = useRuntime();
+  const controller = useController();
   const [id, setId] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
@@ -56,6 +63,8 @@ export function useScan(kind: "usage" | "dupes" | "similar") {
       setId(null);
       await close();
       const gen = generation.current;
+      await controller.flushExclusions();
+      if (!live.current || gen !== generation.current) return;
       const next = await submit();
       if (!live.current || gen !== generation.current) {
         await (kind === "usage" ? api.usageClose(next) : kind === "similar" ? api.similarClose(next) : api.dupesClose(next));
@@ -77,9 +86,10 @@ export function useScan(kind: "usage" | "dupes" | "similar") {
       setError(String(e));
     }
   };
+  const isCurrent = useCallback((requestId: number) => live.current && held.current === requestId, []);
   return {
     id,
-    isCurrent: (requestId: number) => live.current && held.current === requestId,
+    isCurrent,
     running,
     setRunning,
     error,
@@ -149,6 +159,29 @@ export function Confirmation({
         size: formatBytes(size, language)
       })}</p>{names && <ul>{names.slice(0, 20).map(path => <li key={path}>{path}</li>)}{names.length > 20 && <li>{tr("dialog.trash.more", { count: names.length - 20 })}</li>}</ul>}<p>{tr("space.undoHint")}</p></div></Modal>;
 }
+const kindLabel = (kind: FileKindId): TranslationKey => kind === "other" ? "filters.group.otherFiles" : `filters.group.${kind}`;
+const fileKinds = FILE_GROUPS.filter(kind => kind !== "folder");
+
+function UsageKinds({ kinds, language }: { kinds: NonNullable<UsagePage["kinds"]>; language: ReturnType<typeof useLanguage> }) {
+  const tr = useT();
+  const allocated = kinds.reduce((total, row) => total + row.totals.allocated, 0);
+  return <details open>
+    <summary>{tr("space.byKind")} <span className="muted">· {tr("space.wholeFolder")}</span></summary>
+    <ul className="space-bars space-kinds" aria-label={tr("space.byKind")}>
+      {kinds.map(({ kind, totals }) => {
+        const fraction = allocated ? totals.allocated / allocated : 0;
+        return <li key={kind} className="space-row">
+          <span>{tr(kindLabel(kind))}</span>
+          <span>{formatBytes(totals.allocated, language)}</span>
+          <span>{allocated ? fraction.toLocaleString(language, { style: "percent", maximumFractionDigits: 1 }) : "–"}</span>
+          <span>{tr("space.files", { count: totals.files })}</span>
+          <span aria-hidden="true" className="space-bar" style={{ width: `${100 * fraction}%` }} />
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
 export function UsageDialog({
   root,
   onClose
@@ -173,11 +206,15 @@ export function UsageDialog({
     [busy, setBusy] = useState(false);
   const nodePath = trail.at(-1);
   useDialogFocus(anchor, `${scan.running}:${busy}`);
-  const start = () => {
+  const included = useRef<string[]>([]);
+  const start = (paths: string[] = []) => {
+    included.current = [...new Set([...included.current, ...paths])].slice(0, 200);
+    const includeProjects = included.current;
     setPage(null);
     setSelected(null);
     setTrail([]);
     return scan.start(() => api.usageStart(root, {
+      ...(includeProjects.length ? { includeProjects } : {}),
       oneFileSystem
     }));
   };
@@ -229,7 +266,8 @@ export function UsageDialog({
         }
       }}>{tr("space.open")}</button><button className="tb danger" disabled={!selected || busy || scan.running} onClick={() => setConfirm(true)}>{tr("action.trash")}</button></>}>
     <div ref={anchor}><p className="space-path">{root}</p><label className="check"><input type="checkbox" checked={oneFileSystem} disabled={scan.running || busy} onChange={e => setOne(e.target.checked)} />{tr("space.oneFileSystem")}</label>
-    <button className="tb" data-autofocus disabled={scan.running || busy} onClick={start}>{tr(page ? "space.again" : "space.start")}</button>
+    <button className="tb" data-autofocus disabled={scan.running || busy} onClick={() => void start()}>{tr(page ? "space.again" : "space.start")}</button>
+    <ExclusionLine roots={[root]} summary={page?.ready ? page.exclusions : undefined} usage include={busy || scan.running ? undefined : paths => void start(paths)} />
     {scan.running && <Progress progress={page?.progress} cancel={() => void scan.cancel()} />}{scan.error && <p role="alert" className="field-error">{scan.error}</p>}
     {page?.ready && <><p title={tr("space.sizes", {
             allocated: formatBytes(page.totals?.allocated ?? 0, language),
@@ -241,6 +279,7 @@ export function UsageDialog({
                 maximumFractionDigits: 1
               })
             })}</p>
+      {page.kinds && <UsageKinds kinds={page.kinds} language={language} />}
       <nav aria-label={tr("space.breadcrumb")}><button className="tb" disabled={!trail.length} onClick={back}>{tr("space.back")}</button><button className="tb" onClick={() => {
               setTrail([]);
               setSelected(null);
@@ -302,20 +341,22 @@ export function DupesDialog({
     anchor = useRef<HTMLDivElement>(null);
   const [roots, setRoots] = useState([root]),
     [minSize, setMin] = useState(1),
+    [kind, setKind] = useState<FileKindId | "">(""),
     [page, setPage] = useState<DupesPage | null>(null),
     [choices, setChoices] = useState<KeepSuggestion[]>([]),
     [rule, setRule] = useState<KeepRule>("oldest"),
     [confirm, setConfirm] = useState(false),
-    [busy, setBusy] = useState(false),
-    [skipped, setSkipped] = useState<{
-      path: string;
-      reason: string;
-    }[]>([]);
+    [busy, setBusy] = useState(false);
   useDialogFocus(anchor, `${scan.running}:${busy}`);
-  const start = () => {
+  const included = useRef<string[]>([]);
+  const start = (paths: string[] = []) => {
+    included.current = [...new Set([...included.current, ...paths])].slice(0, 200);
+    const includeProjects = included.current;
     setPage(null);
     setChoices([]);
     return scan.start(() => api.dupesStart(roots, {
+      ...(includeProjects.length ? { includeProjects } : {}),
+      ...(kind ? { kinds: [kind] } : {}),
       minSize
     }));
   };
@@ -376,44 +417,27 @@ export function DupesDialog({
       setBusy(false);
     }
   };
-  const confirmedChoices = choices.filter(c => c.confirmed && !page?.groups.some(g => g.groupIndex === c.groupIndex && !g.confirmed));
+  const unconfirmed = new Set(page?.groups.filter(group => !group.confirmed).map(group => group.groupIndex));
+  const confirmedChoices = choices.filter(choice => choice.confirmed && !unconfirmed.has(choice.groupIndex));
   const excessCount = confirmedChoices.reduce((n, c) => n + c.redundantCount, 0);
   const excessBytes = confirmedChoices.reduce((n, c) => n + c.redundantBytes, 0);
-  const remove = async () => {
-    if (scan.id === null || !page?.ready || !confirmedChoices.length) return;
-    setConfirm(false);
-    setBusy(true);
-    try {
-      const result = await api.dupesTrash(scan.id, confirmedChoices.map(({
-        groupIndex,
-        keepPath
-      }) => ({
-        groupIndex,
-        keepPath
-      })));
-      setSkipped(result.skipped);
-      const job = await waitJob(api, result.jobId);
-      setSkipped(s => [...s, ...job.warnings.map(w => ({
-        path: w.path,
-        reason: w.message
-      }))]);
-      await start();
-      if (job.state !== "done" || job.failed.length) scan.setError(tr("space.trashFailed") + " " + job.failed.map(e => e.message).join("; "));
-    } catch (e) {
-      scan.setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <><Modal title={tr("dupes.title")} className="space-dialog" onClose={onClose} footer={<><span>{tr("space.excess", {
+  return <><Modal title={tr("dupes.title")} className="space-dialog" onClose={onClose} closeDisabled={confirm} footer={<><span>{tr("space.excess", {
           count: excessCount,
           size: formatBytes(excessBytes, language)
-        })}</span><button className="tb danger" disabled={!page?.ready || !excessCount || !confirmedChoices.length || busy || scan.running} onClick={() => setConfirm(true)}>{tr("dupes.trash")}</button></>}><div ref={anchor}>
+        })}</span><button className="tb danger" disabled={!page?.ready || !excessCount || !confirmedChoices.length || busy || scan.running} onClick={() => setConfirm(true)}>{tr("plan.open")}</button></>}><div ref={anchor}>
     <p>{tr("dupes.local")}</p><fieldset disabled={scan.running || busy}><legend>{tr("dupes.roots")}</legend>{roots.map((r, i) => <div className="space-root" key={i}><input aria-label={tr("dupes.root", {
               count: i + 1
-            })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label><button className="tb" data-autofocus onClick={start}>{tr("dupes.start")}</button></fieldset>
+            })} value={r} onChange={e => setRoots(rs => rs.map((p, j) => j === i ? e.target.value : p))} /><button className="tb" disabled={roots.length === 1} onClick={() => setRoots(rs => rs.filter((_, j) => i !== j))}>{tr("dupes.removeRoot")}</button></div>)}<button className="tb" onClick={() => setRoots(rs => [...rs, root])}>{tr("dupes.addRoot")}</button><label>{tr("dupes.minSize")}<input type="number" min={0} value={minSize} onChange={e => setMin(Number(e.target.value))} /></label>
+    <label>{tr("dupes.fileKind")}<select aria-label={tr("dupes.fileKind")} value={kind} onChange={e => setKind(e.target.value as FileKindId | "")}>
+      <option value="">{tr("dupes.allKinds")}</option>
+      {fileKinds.map(kind => <option key={kind} value={kind}>{tr(kindLabel(kind))}</option>)}
+    </select></label><p className="muted">{tr("dupes.kindHint")}</p><button className="tb" data-autofocus onClick={() => void start()}>{tr("dupes.start")}</button></fieldset>
+    <ExclusionLine roots={roots} summary={page?.ready ? page.exclusions : undefined} include={busy || scan.running ? undefined : paths => void start(paths)} />
     {scan.running && <Progress progress={page?.progress} cancel={() => void scan.cancel()} />}{scan.error && <p role="alert" className="field-error">{scan.error}</p>}
-    {page?.ready && <><p>{tr("dupes.summary", {
+    {page?.ready && <>{page.kindFilter && <p role="status" className="muted">{tr("dupes.kindSkipped", {
+      kind: page.kindFilter.kinds.map(kind => tr(kindLabel(kind))).join(", "),
+      count: page.kindFilter.skipped
+    })}</p>}<p>{tr("dupes.summary", {
               count: page.total,
               size: formatBytes(page.reclaimableBytes, language)
             })}</p><label>{tr("dupes.keep")}<select disabled={busy} value={rule} onChange={e => void applyRule((e.target.value as KeepRule))}>{(["oldest", "newest", "shortestPath", "inFolder"] as const).map(r => <option key={r} value={r}>{tr(`dupes.rule.${r}`)}</option>)}</select></label>
@@ -429,8 +453,129 @@ export function DupesDialog({
                     redundantBytes: g.entries.filter(other => !other.protected && other.path !== e.path).length * g.size
                   }])} /><span>{e.path}<small>{formatDate(e.modified, language)} {e.protected ? tr("dupes.protected") : ""}</small></span></label>)}</fieldset></li>)}</ul>
       {page.groups.length < page.total && <button className="tb" disabled={busy} onClick={() => void load()}>{tr("dupes.more")}</button>}<Issues issues={page.issues} incomplete={page.incomplete} /></>}
-    {skipped.length > 0 && <details open><summary>{tr("dupes.skipped", {
-              count: skipped.length
-            })}</summary><ul>{skipped.map((s, i) => <li key={i}>{s.path}: {tr((`space.reason.${s.reason}` as TranslationKey))}</li>)}</ul></details>}
-    </div></Modal>{confirm && <Confirmation count={excessCount} size={excessBytes} confirm={() => void remove()} cancel={() => setConfirm(false)} />}</>;
+    </div></Modal>{confirm && scan.id !== null && <DuplicateReview id={scan.id} choices={confirmedChoices}
+      isCurrent={scan.isCurrent} onClose={completed => { setConfirm(false); if (completed) void start(); }} />}</>;
+}
+
+function DuplicateReview({ id, choices, isCurrent, onClose }: {
+  id: number;
+  choices: readonly KeepSuggestion[];
+  isCurrent: (id: number) => boolean;
+  onClose: (completed: boolean) => void;
+}) {
+  const { api } = useRuntime();
+  const controller = useController();
+  const tr = useT();
+  const language = useLanguage();
+  const [groups, setGroups] = useState<DupeGroup[]>([]);
+  const [progress, setProgress] = useState({ loaded: 0, total: choices.length });
+  const [loading, setLoading] = useState(true);
+  const [limited, setLimited] = useState(false);
+  const [error, setError] = useState<string>();
+  const [keepers, setKeepers] = useState(() => new Map(choices.map(choice => [choice.groupIndex, choice.keepPath])));
+  const [deselected, setDeselected] = useState(new Set<string>());
+  const initialKeepers = useRef(keepers);
+
+  useEffect(() => {
+    let closed = false;
+    async function loadReview() {
+      const loaded: DupeGroup[] = [];
+      let capacity = PLAN_ROW_LIMIT;
+      let offset = 0;
+      let total = 0;
+      try {
+        do {
+          const limit = 100;
+          const keepPaths = Array.from({ length: limit }, (_, index) => initialKeepers.current.get(offset + index) ?? "");
+          const page = await api.dupesPage(id, offset, limit, { rowLimit: capacity, keepPaths });
+          if (closed || !isCurrent(id)) return;
+          total = page.total;
+          for (const group of page.groups) {
+            if (!group.confirmed || !initialKeepers.current.has(group.groupIndex)) continue;
+            if (capacity < 3) break;
+            const members = group.entries.slice(0, capacity - 1);
+            loaded.push({ ...group, entries: members });
+            capacity -= members.length + 1;
+            if (members.length < (group.entriesTotal ?? group.entries.length)) setLimited(true);
+          }
+          const nextOffset = page.nextOffset ?? offset + page.groups.length;
+          if (nextOffset <= offset) break;
+          offset = nextOffset;
+          setProgress({ loaded: offset, total });
+        } while (offset < total && capacity >= 3);
+        setLimited(value => value || offset < total);
+        setGroups(loaded);
+      } catch (failure) {
+        if (!closed) setError(controller.describeError(failure));
+      } finally {
+        if (!closed) setLoading(false);
+      }
+    }
+    void loadReview();
+    return () => { closed = true; };
+  }, [api, controller, id, isCurrent]);
+
+  const rows = useMemo(() => groups.flatMap((group): PlanRow[] => {
+    const keeper = keepers.get(group.groupIndex);
+    const groupId = String(group.groupIndex);
+    const hasKeeper = group.entries.some(entry => entry.path === keeper);
+    return [{
+      id: `group-${groupId}`, group: groupId, action: "keep", kind: "dir", informational: true,
+      label: tr("plan.group", { index: group.groupIndex + 1, size: formatBytes(group.size, language), count: group.entriesTotal ?? group.entries.length }),
+      blocked: null, editable: false, required: false, danger: false,
+    }, ...group.entries.map((entry): PlanRow => ({
+      id: entry.path, group: groupId, label: entry.path, source: entry.path, sourcePath: entry.path,
+      size: group.size, modified: entry.modified, kind: "file", action: entry.path === keeper ? "keep" : "trash",
+      blocked: entry.path === keeper ? null : entry.protected ? { code: "protectedLink" } : !hasKeeper ? { code: "keeperChanged" } : null,
+      danger: entry.path !== keeper, keeperEligible: entry.path !== keeper, editable: false, required: false,
+    }))];
+  }), [groups, keepers, tr, language]);
+
+  const changeKeeper = (path: string) => {
+    const row = rows.find(row => row.id === path);
+    if (!row?.keeperEligible || row.group === undefined) return;
+    const index = Number(row.group);
+    const old = keepers.get(index);
+    setKeepers(previous => new Map(previous).set(index, path));
+    setDeselected(previous => {
+      const next = new Set(previous);
+      next.delete(path);
+      if (old) next.delete(old);
+      return next;
+    });
+  };
+
+  async function run(confirmed: readonly PlanRow[], { beginJob, started }: { beginJob: () => boolean; started: (job: number) => void }): Promise<RowResult[] | null> {
+    if (!isCurrent(id)) return null;
+    const selected = new Map<number, KeepChoice>();
+    for (const row of confirmed) {
+      const groupIndex = Number(row.group);
+      const keepPath = keepers.get(groupIndex)!;
+      const choice = selected.get(groupIndex) ?? { groupIndex, keepPath, trashPaths: [], alsoKeep: [] };
+      choice.trashPaths!.push(row.id);
+      selected.set(groupIndex, choice);
+    }
+    for (const row of rows) {
+      if (row.action === "trash" && deselected.has(row.id)) selected.get(Number(row.group))?.alsoKeep?.push(row.id);
+    }
+    if (!beginJob()) return null;
+    try {
+      const result = await api.dupesTrash(id, [...selected.values()]);
+      started(result.jobId);
+      const job = await waitJob(api, result.jobId);
+      const reason = (value: string) => value === "keeperChanged" || value === "hardlink" || value === "changed"
+        ? tr(`space.reason.${value}`) : value;
+      const skipped = new Map(result.skipped.map(item => [item.path, reason(item.reason)]));
+      return jobResults(confirmed, { ...job, warnings: job.warnings.map(warning => ({
+        ...warning, message: reason(warning.message),
+      })) }, tr, skipped);
+    } catch (failure) {
+      const reason = controller.describeError(failure);
+      return confirmed.map(row => ({ id: row.id, label: row.label, outcome: "failed", reason }));
+    }
+  }
+
+  return <PlanReviewDialog kind="trash" rows={rows} deselected={deselected} onSelection={setDeselected}
+    onKeeper={changeKeeper} onRun={run} onClose={onClose} limit={limited} error={error}
+    loading={loading ? tr("plan.loading", { count: progress.loaded, total: progress.total }) : undefined} />;
 }

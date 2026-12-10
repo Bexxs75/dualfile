@@ -37,6 +37,7 @@ pub enum JobState {
 pub struct JobStatus {
     pub state: JobState,
     pub files_done: u64,
+    pub name_scan_entries: u64,
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub bytes_per_second: f64,
@@ -148,6 +149,7 @@ impl JobManager {
                 status: JobStatus {
                     state: JobState::Queued,
                     files_done: 0,
+                    name_scan_entries: 0,
                     bytes_done: 0,
                     bytes_total: 0,
                     bytes_per_second: 0.0,
@@ -432,6 +434,7 @@ impl ProgressSink for Bridge {
                     s.bytes_total = 0;
                     s.eta_seconds = None;
                 }
+                ProgressEvent::NameScanProgress(entries) => s.name_scan_entries = entries,
                 ProgressEvent::BytesCopied {
                     path,
                     bytes,

@@ -169,6 +169,8 @@ describe("Dialoge", () => {
     const app = await setupApp();
     await app.user.keyboard("{F7}");
     const dlg = app.dialog();
+    await app.user.type(within(dlg).getByRole("textbox"), "Neu");
+    await waitFor(() => expect(within(dlg).getByRole("button", { name: "OK" })).toBeEnabled());
     for (let i = 0; i < 6; i += 1) {
       await app.user.tab();
       expect(dlg.contains(document.activeElement)).toBe(true);

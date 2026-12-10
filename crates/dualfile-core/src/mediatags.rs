@@ -110,6 +110,50 @@ fn read_id3(path: &Path, tags: &mut MediaTags) {
     }
 }
 
+/// Only the original capture timestamp from an already opened regular file.
+pub enum CaptureDate {
+    Found(String),
+    Missing,
+    Invalid,
+    Unreadable,
+}
+
+pub fn read_capture_date(file: &std::fs::File) -> CaptureDate {
+    use std::io::Read;
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_MEDIA_BYTES)
+    {
+        return CaptureDate::Unreadable;
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_MEDIA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_MEDIA_BYTES
+    {
+        return CaptureDate::Unreadable;
+    }
+    let parsed = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes));
+    let exif = match parsed {
+        Ok(exif) => exif,
+        Err(exif::Error::NotFound(_)) => return CaptureDate::Missing,
+        Err(exif::Error::InvalidFormat("Unknown image format")) => return CaptureDate::Unreadable,
+        Err(_) => return CaptureDate::Invalid,
+    };
+    match exif.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY) {
+        None => CaptureDate::Missing,
+        Some(field) => match &field.value {
+            exif::Value::Ascii(parts) if parts.len() == 1 => match std::str::from_utf8(&parts[0]) {
+                Ok(value) if value.len() <= MAX_FIELD_CHARS => CaptureDate::Found(value.into()),
+                _ => CaptureDate::Invalid,
+            },
+            _ => CaptureDate::Invalid,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

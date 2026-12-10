@@ -19,6 +19,7 @@ mod desktop_entry;
 mod devices;
 mod diagnostics;
 mod discovery;
+mod exclusions;
 #[cfg(target_os = "linux")]
 mod filemanager1;
 mod folder_integration;
@@ -36,6 +37,7 @@ mod regex_tools;
 mod search;
 mod settings_window;
 mod similar_space;
+mod sort;
 mod space;
 #[cfg(unix)]
 mod ssh_prompt;
@@ -361,6 +363,10 @@ pub fn run() {
             commands::list,
             commands::home_dir,
             commands::copy,
+            commands::check_names,
+            commands::detect_file_kinds,
+            commands::check_exclusion_pattern,
+            commands::exclusion_status,
             commands::duplicate,
             commands::move_items,
             commands::pack_archive,
@@ -420,6 +426,9 @@ pub fn run() {
             commands::plan_sync,
             commands::sync_plan_page,
             commands::run_sync,
+            commands::sort_plan,
+            commands::sort_plan_page,
+            commands::sort_run,
             commands::diff_files,
             commands::search_start,
             commands::search_page,

@@ -1,8 +1,10 @@
 //! Local, read-only disk usage. Symlinks contribute their own metadata size. Unix
 //! hardlinks are counted once; other platforms use len and do not deduplicate inodes.
 //! Directory metadata bytes are excluded; directories themselves count (including root).
+use crate::filekind::{self, FileKind};
 use crate::{
     error::{from_io, Error, Result},
+    exclude::{ExclusionSet, ExclusionTally, LocalWalk},
     ops::JobHandle,
     scan_fs,
 };
@@ -15,6 +17,10 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct UsageOptions {
+    /// User-entered paths corresponding to resolved job roots.
+    pub logical_root: Option<PathBuf>,
+    pub exclusions: Option<std::sync::Arc<ExclusionSet>>,
+    pub include_projects: Vec<PathBuf>,
     /// Stored named nodes (root included). Collapsed children live in `other`.
     pub max_entries: usize,
     /// Separate bound for inode deduplication. Exhaustion stops the scan explicitly.
@@ -25,6 +31,9 @@ pub struct UsageOptions {
 impl Default for UsageOptions {
     fn default() -> Self {
         Self {
+            logical_root: None,
+            exclusions: None,
+            include_projects: Vec::new(),
             max_entries: 10_000,
             max_identities: 1_000_000,
             max_depth: 128,
@@ -84,8 +93,18 @@ pub enum ScanIssue {
     FileSystemBoundary,
     Changed,
 }
+#[derive(Clone, Debug, Default)]
+pub struct KindTotals([UsageTotals; 11]);
+impl KindTotals {
+    pub fn get(&self, kind: FileKind) -> UsageTotals {
+        self.0[kind as usize]
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct UsageResult {
+    pub kinds: KindTotals,
+    pub exclusions: ExclusionTally,
     pub root: UsageNode,
     pub skipped: Vec<(String, ScanIssue)>,
     pub skipped_count: u64,
@@ -110,6 +129,8 @@ pub(crate) fn issue(
     }
 }
 struct Walker<'a> {
+    kinds: KindTotals,
+    exclusions: LocalWalk<'a>,
     opts: &'a UsageOptions,
     job: &'a JobHandle,
     progress: &'a mut dyn FnMut(UsageProgress),
@@ -126,7 +147,7 @@ impl Walker<'_> {
     fn note(&mut self, path: &Path, kind: ScanIssue) {
         issue(&mut self.skipped, &mut self.skipped_count, path, kind);
     }
-    fn visit(&mut self, path: PathBuf, depth: usize, budget: usize) -> UsageNode {
+    fn visit(&mut self, path: PathBuf, depth: usize, budget: usize) -> Option<UsageNode> {
         let mut node = UsageNode {
             path,
             totals: UsageTotals::default(),
@@ -138,28 +159,34 @@ impl Walker<'_> {
             self.stopped = true;
         }
         if self.stopped {
-            return node;
+            return Some(node);
         }
         let meta = match scan_fs::metadata(&node.path) {
             Ok(m) => m,
             Err(e) => {
                 self.note(&node.path, ScanIssue::Io(e.kind()));
-                return node;
+                return Some(node);
             }
         };
+        if self
+            .exclusions
+            .skip(&node.path, meta.dir, || self.job.is_cancelled())
+        {
+            return None;
+        }
         self.state.entries_seen += 1;
         if self.opts.one_file_system && !same_device(self.device, meta.identity.map(|id| id.0)) {
             self.note(&node.path, ScanIssue::FileSystemBoundary);
-            return node;
+            return Some(node);
         }
         if let Some(id) = meta.identity {
             if self.seen.contains(&id) {
-                return node;
+                return Some(node);
             }
             if self.seen.len() >= self.opts.max_identities {
                 self.note(&node.path, ScanIssue::EntryLimit);
                 self.stopped = true;
-                return node;
+                return Some(node);
             }
             self.seen.insert(id);
         }
@@ -172,6 +199,16 @@ impl Walker<'_> {
                 files: 1,
                 directories: 0,
             };
+            let kind = if meta.file {
+                node.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(filekind::kind_by_extension)
+                    .unwrap_or(FileKind::Other)
+            } else {
+                FileKind::Other
+            };
+            self.kinds.0[kind as usize].add(node.totals);
             self.state.bytes = self.state.bytes.saturating_add(meta.len);
         }
         if self
@@ -184,13 +221,14 @@ impl Walker<'_> {
         if self.job.checkpoint() {
             self.cancelled = true;
             self.stopped = true;
-            return node;
+            return Some(node);
         }
         if meta.dir {
             if depth >= self.opts.max_depth.min(128) {
                 self.note(&node.path, ScanIssue::DepthLimit);
-                return node;
+                return Some(node);
             }
+            let ignore_depth = self.exclusions.enter(&node.path);
             match scan_fs::children(&node.path) {
                 Err(e) => self.note(&node.path, ScanIssue::Io(e.kind())),
                 Ok(children) => {
@@ -203,7 +241,9 @@ impl Walker<'_> {
                             Ok(p) => {
                                 // Retained siblings share this budget with the active subtree.
                                 let available = budget.saturating_sub(node.stored_entries()).max(1);
-                                let child = self.visit(p, depth + 1, available);
+                                let Some(child) = self.visit(p, depth + 1, available) else {
+                                    continue;
+                                };
                                 node.totals.add(child.totals);
                                 node.children.push(child);
                                 node.compact(budget);
@@ -212,8 +252,9 @@ impl Walker<'_> {
                     }
                 }
             }
+            self.exclusions.leave(ignore_depth);
         }
-        node
+        Some(node)
     }
 }
 fn same_device(root: Option<u64>, entry: Option<u64>) -> bool {
@@ -232,12 +273,15 @@ pub fn measure_usage(
     if options.max_entries == 0 {
         return Err(Error::InvalidInput("max_entries muss positiv sein"));
     }
+    let logical = options.logical_root.as_deref().unwrap_or(root);
     let root = scan_fs::root(root).map_err(|e| from_io("Wurzel auflösen", root, e))?;
     let meta = scan_fs::metadata(&root).map_err(|e| from_io("Wurzel lesen", &root, e))?;
     if !meta.dir {
         return Err(Error::NotADirectory(root));
     }
     let mut w = Walker {
+        kinds: KindTotals::default(),
+        exclusions: LocalWalk::new(options.exclusions.as_deref(), &options.include_projects),
         opts: options,
         job,
         progress,
@@ -250,8 +294,18 @@ pub fn measure_usage(
         state: UsageProgress::default(),
         last: None,
     };
-    let root = w.visit(root, 0, options.max_entries);
+    w.exclusions.root(logical, &root);
+    let root = w
+        .visit(root.clone(), 0, options.max_entries)
+        .unwrap_or_else(|| UsageNode {
+            path: root,
+            totals: UsageTotals::default(),
+            children: Vec::new(),
+            other: None,
+        });
     Ok(UsageResult {
+        kinds: w.kinds,
+        exclusions: w.exclusions.tally.finish(),
         root,
         incomplete: w.skipped_count > 0 || w.cancelled,
         skipped: w.skipped,

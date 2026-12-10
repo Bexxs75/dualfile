@@ -15,6 +15,7 @@ pub(crate) use rar::WorkDir;
 mod sevenz;
 mod tarfmt;
 mod zipfmt;
+pub(crate) use zipfmt::local_offset_for_system;
 
 use crate::poison::MutexExt;
 pub(crate) use budget::{corrupt, map_io, BudgetSlot, ReadCtx, MSG_CORRUPT};
@@ -523,6 +524,28 @@ impl Vfs for ArchiveVfs {
             .values()
             .map(|child| self.entry_of(*child))
             .collect())
+    }
+
+    fn list_for_name_check(
+        &self,
+        p: &VPath,
+        limit: usize,
+        job: &crate::ops::JobHandle,
+    ) -> Result<Vec<Entry>> {
+        let node = &self.nodes[self.lookup(p)?];
+        if node.kind != EntryKind::Dir || node.children.len() > limit {
+            return Err(Error::NameScanIncomplete);
+        }
+        node.children
+            .values()
+            .map(|child| {
+                if job.checkpoint() {
+                    Err(Error::Cancelled)
+                } else {
+                    Ok(self.entry_of(*child))
+                }
+            })
+            .collect()
     }
 
     fn stat(&self, p: &VPath) -> Result<Entry> {

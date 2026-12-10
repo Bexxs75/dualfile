@@ -10,7 +10,7 @@ import { selectText } from "./selectText";
  * Konflikt beim Ziel. Der Standardknopf ist „Überspringen“ – Überschreiben gibt es nur durch
  * ausdrücklichen Klick; Esc bricht den Auftrag ab (es wird nichts überschrieben).
  */
-export function ConflictDialog({ conflict }: { conflict: ConflictInfo }) {
+export function ConflictDialog({ conflict, fixedTarget = false }: { conflict: ConflictInfo; fixedTarget?: boolean }) {
   const textRegion = useRef<HTMLDivElement>(null);
   const controller = useController();
   const tr = useT();
@@ -37,9 +37,9 @@ export function ConflictDialog({ conflict }: { conflict: ConflictInfo }) {
           <button type="button" className="tb primary" data-autofocus onClick={answer("skip")}>
             {tr("dialog.conflict.skip")}
           </button>
-          <button type="button" className="tb" onClick={answer("keepBoth")}>
+          {!fixedTarget ? <button type="button" className="tb" onClick={answer("keepBoth")}>
             {tr("dialog.conflict.keepBoth")}
-          </button>
+          </button> : null}
           <button type="button" className="tb" onClick={answer("cancel")}>
             {tr("dialog.conflict.cancel")}
           </button>

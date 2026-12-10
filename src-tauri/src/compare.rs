@@ -52,6 +52,8 @@ impl CompareModeDto {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompareOptionsDto {
+    #[serde(default)]
+    pub include_projects: Vec<String>,
     pub mode: CompareModeDto,
     pub recursive: bool,
 }
@@ -59,6 +61,7 @@ pub struct CompareOptionsDto {
 impl Default for CompareOptionsDto {
     fn default() -> Self {
         Self {
+            include_projects: Vec::new(),
             mode: CompareModeDto::SizeTime,
             recursive: true,
         }
@@ -169,6 +172,7 @@ pub struct CompareEntryDto {
     pub right: Option<SideDto>,
     pub note: Option<String>,
     pub listed: bool,
+    pub has_excluded: bool,
 }
 
 fn entry_dto(entry: &CompareEntry) -> CompareEntryDto {
@@ -179,6 +183,7 @@ fn entry_dto(entry: &CompareEntry) -> CompareEntryDto {
         right: entry.right.as_ref().map(side_dto),
         note: entry.note.clone(),
         listed: entry.listed,
+        has_excluded: entry.has_excluded,
     }
 }
 
@@ -232,6 +237,7 @@ pub struct CompareSummaryDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComparePageDto {
+    pub exclusions: Option<crate::exclusions::ExclusionSummaryDto>,
     pub id: u64,
     pub offset: u64,
     /// Entries matching the filter.
@@ -301,6 +307,7 @@ impl StoredCompare {
             total,
             entries,
             summary: self.summary(),
+            exclusions: (offset == 0).then(|| (&self.result.exclusions).into()),
         }
     }
 }
@@ -410,11 +417,15 @@ pub struct SyncActionDto {
     /// What is copied / what is removed: `file`, `dir`, `symlink`.
     pub entry_kind: &'static str,
     pub size: u64,
+    pub modified: Option<i64>,
+    pub target_size: Option<u64>,
+    pub target_modified: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanNoteDto {
+    pub code: &'static str,
     pub rel: String,
     pub reason: String,
 }
@@ -470,11 +481,16 @@ pub fn action_dto(plan: &SyncPlan, index: usize, action: &SyncAction) -> SyncAct
             rel,
             entry_kind: "dir",
             size: 0,
+            modified: None,
+            target_size: None,
+            target_modified: None,
         },
         SyncAction::Copy {
             source_kind,
             size,
             overwrite,
+            source_modified,
+            expected_target,
             ..
         } => SyncActionDto {
             index: index as u64,
@@ -482,6 +498,11 @@ pub fn action_dto(plan: &SyncPlan, index: usize, action: &SyncAction) -> SyncAct
             rel,
             entry_kind: kind_name(*source_kind),
             size: *size,
+            modified: source_modified.map(millis),
+            target_size: expected_target.as_ref().map(|version| version.size),
+            target_modified: expected_target
+                .as_ref()
+                .and_then(|version| (version.mtime_ns / 1_000_000).try_into().ok()),
         },
         SyncAction::Trash { expected, .. } => SyncActionDto {
             index: index as u64,
@@ -489,6 +510,9 @@ pub fn action_dto(plan: &SyncPlan, index: usize, action: &SyncAction) -> SyncAct
             rel,
             entry_kind: kind_name(expected.kind),
             size: expected.size,
+            modified: (expected.mtime_ns / 1_000_000).try_into().ok(),
+            target_size: None,
+            target_modified: None,
         },
     }
 }
@@ -497,6 +521,13 @@ fn note_dto(note: &PlanNote) -> PlanNoteDto {
     PlanNoteDto {
         rel: note.rel.clone(),
         reason: note.reason.clone(),
+        code: match note.code {
+            dualfile_core::compare::PlanNoteCode::ExcludedFolderKept => "excludedFolderKept",
+            dualfile_core::compare::PlanNoteCode::TypeMismatch => "typeMismatch",
+            dualfile_core::compare::PlanNoteCode::ProtectedLink => "protectedLink",
+            dualfile_core::compare::PlanNoteCode::TargetChanged => "targetChanged",
+            dualfile_core::compare::PlanNoteCode::NotReplaced => "notReplaced",
+        },
     }
 }
 
@@ -569,6 +600,30 @@ impl SyncStore {
             plans.pop_front();
         }
         token
+    }
+
+    pub fn insert_selection(&self, plan: SyncPlan, base: &Arc<StoredSync>) -> bool {
+        let mut plans = self.guard();
+        // Keep the basis available for repeated changes to the review selection.
+        let Some(index) = plans
+            .iter()
+            .position(|(_, stored)| Arc::ptr_eq(stored, base))
+        else {
+            return false;
+        };
+        let entry = plans.remove(index).expect("stored base index");
+        plans.push_back(entry);
+        plans.push_back((
+            token_text(plan.token),
+            Arc::new(StoredSync {
+                plan,
+                compare_id: base.compare_id,
+            }),
+        ));
+        while plans.len() > MAX_SYNC_PLANS {
+            plans.pop_front();
+        }
+        true
     }
 
     /// Looks at a plan without using it up.

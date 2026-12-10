@@ -1,9 +1,12 @@
 use crate::error::{Error, Result};
-use crate::names::{keep_both_name, validate_name};
+use crate::names::{
+    check_batch, keep_both_name, name_issue, validate_name, NameIssue, NameProfile,
+};
 use crate::poison::{CondvarExt, MutexExt};
 use crate::resume::SourceIdentity;
 use crate::vfs::{Entry, EntryKind, ReplaceMode, Scheme, VPath, Vfs, WriteFinish, WriteMode};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,6 +17,7 @@ pub enum ProgressEvent {
         entries: u64,
         bytes: u64,
     },
+    NameScanProgress(u64),
     BytesCopied {
         path: VPath,
         bytes: u64,
@@ -77,6 +81,7 @@ pub struct JobHandle {
     sink: Arc<dyn ProgressSink>,
     verify: VerifyMode,
     error_resolver: Option<Arc<dyn ErrorResolver>>,
+    checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -88,6 +93,7 @@ impl JobHandle {
             sink,
             verify: VerifyMode::Off,
             error_resolver: None,
+            checked_names: None,
         }
     }
     pub fn with_error_resolver(&self, resolver: Option<Arc<dyn ErrorResolver>>) -> Self {
@@ -95,6 +101,12 @@ impl JobHandle {
         job.error_resolver = resolver;
         job
     }
+    pub fn with_checked_names(&self, scan: NameScan) -> Self {
+        let mut job = self.clone();
+        job.checked_names = Some(Arc::new(scan.dirs));
+        job
+    }
+
     pub fn silent() -> Self {
         Self::new(Arc::new(Silent))
     }
@@ -235,6 +247,7 @@ pub fn move_verified(
         },
     );
     report.verified = verify == VerifyMode::Sha256
+        && !report.renamed_in_place
         && !report.done.is_empty()
         && report.failed.is_empty()
         && report.skipped.is_empty()
@@ -297,8 +310,17 @@ fn retry_io<T>(job: &JobHandle, path: &VPath, mut attempt: impl FnMut() -> Resul
 pub struct OpReport {
     /// Actual newly created destinations, including conflict-renamed targets.
     pub created: Vec<(VPath, VPath)>,
+    pub created_dirs: Vec<crate::vfs::CreatedDir>,
+    /// Source directories copied successfully (including merges).
+    pub copied_dirs: Vec<VPath>,
+    /// Source directories removed during a move.
+    pub removed_source_dirs: Vec<VPath>,
+    pub name_problem_count: usize,
+    pub name_check_incomplete: bool,
+    pub name_count_is_lower_bound: bool,
     /// A destination was successfully overwritten anywhere in this operation.
     pub replaced: bool,
+    pub renamed_in_place: bool,
     pub verified: bool,
     pub done: Vec<VPath>,
     pub failed: Vec<(VPath, Error)>,
@@ -306,6 +328,158 @@ pub struct OpReport {
     pub warnings: Vec<(VPath, String)>,
     pub cancelled: bool,
 }
+pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
+
+#[derive(Default)]
+pub struct NameScan {
+    pub problems: Vec<(VPath, NameIssue)>,
+    pub problem_count: usize,
+    pub incomplete: bool,
+    lower_bound: bool,
+    dirs: HashMap<VPath, Vec<SourceChild>>,
+}
+
+impl NameScan {
+    pub fn into_failure(self, job: &JobHandle) -> Option<OpReport> {
+        if job.is_cancelled() {
+            return Some(OpReport {
+                cancelled: true,
+                ..OpReport::default()
+            });
+        }
+        if !self.incomplete && self.problem_count == 0 {
+            return None;
+        }
+        let mut failed: Vec<_> = self
+            .problems
+            .into_iter()
+            .map(|(path, issue)| {
+                let name = path
+                    .path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                (path, Error::NameRejected { name, issue })
+            })
+            .collect();
+        if self.incomplete {
+            failed.push((VPath::local("/").expect("root"), Error::NameScanIncomplete));
+        }
+        Some(OpReport {
+            failed,
+            name_problem_count: self.problem_count,
+            name_check_incomplete: self.incomplete,
+            name_count_is_lower_bound: self.lower_bound,
+            ..OpReport::default()
+        })
+    }
+
+    pub fn rejected(&self, job: &JobHandle) -> bool {
+        self.incomplete || self.problem_count != 0 || job.is_cancelled()
+    }
+}
+
+pub fn scan_names(
+    vfs: &dyn Vfs,
+    sources: &[VPath],
+    profile: NameProfile,
+    (entry_limit, problem_limit): (usize, usize),
+    job: &JobHandle,
+) -> NameScan {
+    scan_names_inner(
+        vfs,
+        sources,
+        profile,
+        (entry_limit, problem_limit),
+        job,
+        true,
+    )
+}
+
+fn scan_names_inner(
+    vfs: &dyn Vfs,
+    sources: &[VPath],
+    profile: NameProfile,
+    (entry_limit, problem_limit): (usize, usize),
+    job: &JobHandle,
+    shared_destination: bool,
+) -> NameScan {
+    let mut scan = NameScan::default();
+    let result = (|| -> Result<()> {
+        if sources.len() > entry_limit {
+            return Err(Error::NameScanIncomplete);
+        }
+        let mut entries = Vec::new();
+        for source in sources {
+            if job.checkpoint()
+                || source
+                    .path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_none()
+            {
+                return Err(Error::NameScanIncomplete);
+            }
+            entries.push((source.clone(), vfs.stat(source)?));
+        }
+        let mut visited = entries.len();
+        let mut batches = vec![(entries, shared_destination)];
+        while let Some((entries, check_siblings)) = batches.pop() {
+            if entries.iter().any(|(path, entry)| {
+                entry.error.is_some()
+                    || path.path().file_name().and_then(|name| name.to_str())
+                        != Some(entry.name.as_str())
+            }) {
+                return Err(Error::NameScanIncomplete);
+            }
+            let issues = if check_siblings {
+                let names: Vec<_> = entries
+                    .iter()
+                    .map(|(_, entry)| entry.name.clone())
+                    .collect();
+                check_batch(&names, profile)
+            } else {
+                vec![None; entries.len()]
+            };
+            for ((path, entry), issue) in entries.into_iter().zip(issues) {
+                if job.checkpoint() {
+                    return Err(Error::Cancelled);
+                }
+                if let Some(issue) = issue {
+                    scan.problem_count += 1;
+                    if scan.problems.len() < problem_limit {
+                        scan.problems.push((path.clone(), issue));
+                    }
+                }
+                if entry.kind == EntryKind::Dir {
+                    let children = vfs.list_for_name_check(&path, entry_limit - visited, job)?;
+                    visited += children.len();
+                    let mut batch = Vec::with_capacity(children.len());
+                    let mut manifest = Vec::with_capacity(children.len());
+                    for child in children {
+                        let child_path = join(&path, &child.name)?;
+                        manifest.push(SourceChild {
+                            os_name: child.name.clone().into(),
+                            name: child.name.clone(),
+                            kind: Some(child.kind),
+                            error: None,
+                        });
+                        batch.push((child_path, child));
+                    }
+                    scan.dirs.insert(path, manifest);
+                    batches.push((batch, true));
+                }
+            }
+            job.emit(ProgressEvent::NameScanProgress(visited as u64));
+        }
+        Ok(())
+    })();
+    scan.lower_bound = result.is_err();
+    scan.incomplete = scan.lower_bound || scan.problem_count > problem_limit;
+    scan
+}
+
 fn failed(report: &mut OpReport, path: &VPath, error: Error, job: &JobHandle) {
     job.emit(ProgressEvent::ItemFailed(path.clone()));
     report.failed.push((path.clone(), error));
@@ -403,6 +577,7 @@ enum Origin<'a> {
     },
 }
 
+#[derive(Clone)]
 struct SourceChild {
     name: String,
     os_name: std::ffi::OsString,
@@ -713,54 +888,157 @@ pub fn duplicate(vfs: &dyn Vfs, sources: &[VPath], job: &JobHandle) -> OpReport 
             report.cancelled = true;
             break;
         }
-        let source = match retry_io(job, src, || vfs.stat(src)) {
-            Ok(v) => v,
-            Err(e) => {
-                failed(&mut report, src, e, job);
-                report.cancelled |= job.is_cancelled();
-                continue;
-            }
-        };
-        // Only a clear "not there" frees a name and an existing entry takes it. Any other answer
-        // (lost connection, no permission) ends the search with that error instead of counting up
-        // forever; a cancelled job ends it as well.
-        let mut probe_error: Option<Error> = None;
-        let mut stopped = false;
-        let dst = crate::names::copy_name(&source.name, source.kind == EntryKind::Dir, |n| {
-            if stopped || probe_error.is_some() {
-                return false;
-            }
-            if job.checkpoint() {
-                stopped = true;
-                return false;
-            }
-            match src.sibling(n) {
-                Ok(candidate) => match vfs.stat(&candidate) {
-                    Ok(_) => true,
-                    Err(Error::NotFound(_)) => false,
-                    Err(e) => {
-                        probe_error = Some(e);
-                        false
-                    }
-                },
-                Err(_) => true,
-            }
-        })
-        .and_then(|name| src.sibling(&name));
-        if stopped {
-            report.cancelled = true;
-            break;
-        }
-        if let Some(e) = probe_error {
-            failed(&mut report, src, e, job);
-            continue;
-        }
-        match dst {
+        match duplicate_target(vfs, src, job, |_| false) {
             Ok(dst) => copy_one(vfs, src, vfs, &dst, None, job, &mut report),
-            Err(e) => failed(&mut report, src, e, job),
+            Err(Error::Cancelled) => {
+                report.cancelled = true;
+                break;
+            }
+            Err(error) => failed(&mut report, src, error, job),
         }
     }
     report
+}
+
+pub fn duplicate_checked(
+    vfs: &dyn Vfs,
+    sources: &[VPath],
+    job: &JobHandle,
+    profile: impl Fn(&VPath) -> NameProfile,
+) -> OpReport {
+    let compatible: Vec<_> = sources
+        .iter()
+        .filter(|src| {
+            src.parent()
+                .is_some_and(|parent| profile(&parent) == NameProfile::Compatible)
+        })
+        .cloned()
+        .collect();
+    if compatible.is_empty() {
+        return duplicate(vfs, sources, job);
+    }
+    if vfs.is_read_only() {
+        return reject_read_only(sources, job);
+    }
+    let mut report = OpReport::default();
+    let mut generated_problems = Vec::new();
+    let mut reservations = std::collections::HashSet::new();
+    let mut pairs = Vec::new();
+    for src in sources {
+        let parent = src.parent().expect("non-root source");
+        let compatible = profile(&parent) == NameProfile::Compatible;
+        let key = |name: &str| {
+            (
+                parent.clone(),
+                if compatible {
+                    name.to_lowercase()
+                } else {
+                    name.to_owned()
+                },
+            )
+        };
+        let dst = match duplicate_target(vfs, src, job, |name| reservations.contains(&key(name))) {
+            Ok(dst) => dst,
+            Err(error) => {
+                if job.is_cancelled() {
+                    report.cancelled = true;
+                    return report;
+                }
+                failed(&mut report, src, error, job);
+                continue;
+            }
+        };
+        let name = dst
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("generated name");
+        reservations.insert(key(name));
+        if compatible {
+            if let Some(issue) = name_issue(name, NameProfile::Compatible) {
+                generated_problems.push((dst.clone(), issue));
+            }
+        }
+        pairs.push((src, dst, compatible));
+    }
+    // Scan roots independently because duplicating writes into each source's parent.
+    let compatible: Vec<_> = pairs
+        .iter()
+        .filter(|(_, _, compatible)| *compatible)
+        .map(|(src, _, _)| (*src).clone())
+        .collect();
+    let mut scan = scan_names_inner(
+        vfs,
+        &compatible,
+        NameProfile::Compatible,
+        NAME_SCAN_LIMITS,
+        job,
+        false,
+    );
+    scan.problem_count += generated_problems.len();
+    let available = NAME_SCAN_LIMITS.1.saturating_sub(scan.problems.len());
+    scan.problems
+        .extend(generated_problems.into_iter().take(available));
+    scan.incomplete |= scan.problem_count > NAME_SCAN_LIMITS.1;
+    if scan.rejected(job) {
+        let mut rejection = scan.into_failure(job).expect("rejected scan");
+        rejection.failed.extend(report.failed);
+        return rejection;
+    }
+    let checked = job.with_checked_names(scan);
+    for (src, dst, compatible) in pairs {
+        if job.checkpoint() {
+            report.cancelled = true;
+            break;
+        }
+        copy_one(
+            vfs,
+            src,
+            vfs,
+            &dst,
+            None,
+            if compatible { &checked } else { job },
+            &mut report,
+        );
+    }
+    report
+}
+
+fn duplicate_target(
+    vfs: &dyn Vfs,
+    src: &VPath,
+    job: &JobHandle,
+    reserved: impl Fn(&str) -> bool,
+) -> Result<VPath> {
+    let source = retry_io(job, src, || vfs.stat(src))?;
+    let mut probe_error = None;
+    let dst = crate::names::copy_name(&source.name, source.kind == EntryKind::Dir, |name| {
+        if probe_error.is_some() {
+            return false;
+        }
+        if job.checkpoint() {
+            probe_error = Some(Error::Cancelled);
+            return false;
+        }
+        if reserved(name) {
+            return true;
+        }
+        match src.sibling(name) {
+            Ok(candidate) => match vfs.stat(&candidate) {
+                Ok(_) => true,
+                Err(Error::NotFound(_)) => false,
+                Err(error) => {
+                    probe_error = Some(error);
+                    false
+                }
+            },
+            Err(_) => true,
+        }
+    })?;
+    if let Some(error) = probe_error {
+        return Err(error);
+    }
+    src.sibling(&dst)
 }
 
 struct RememberAll<'a> {
@@ -915,6 +1193,22 @@ fn copy_one_inner(
         None => return Ok(()),
     };
     let existing = dv.stat(&target).ok();
+    if job.checked_names.is_some() {
+        let name = target
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| (src.clone(), Error::NameScanIncomplete))?;
+        if let Some(issue) = name_issue(name, NameProfile::Compatible) {
+            return Err((
+                src.clone(),
+                Error::NameRejected {
+                    name: name.to_owned(),
+                    issue,
+                },
+            ));
+        }
+    }
     let env = CopyEnv {
         sv,
         dv,
@@ -945,6 +1239,9 @@ fn copy_one_inner(
     report.replaced |= replace;
     if existing.is_none() {
         report.created.push((src.clone(), target));
+    }
+    if entry_kind == EntryKind::Dir {
+        report.copied_dirs.push(src.clone());
     }
     report.done.push(src.clone());
     job.emit(ProgressEvent::ItemDone(src.clone()));
@@ -1014,8 +1311,15 @@ fn copy_dir(
         if let Err(e) = dv.mkdir(target) {
             return Err((target.clone(), e));
         }
+        if target.scheme() == Scheme::Local {
+            report
+                .created_dirs
+                .push(crate::vfs::CreatedDir::capture(target.clone()));
+        }
     }
-    let list_result: Result<Vec<SourceChild>> = {
+    let list_result: Result<Vec<SourceChild>> = if let Some(checked) = &job.checked_names {
+        checked.get(src).cloned().ok_or(Error::NameScanIncomplete)
+    } else {
         #[cfg(target_os = "linux")]
         let from_handle = handle.as_ref().map(|handle| list_handle(handle, src));
         #[cfg(not(target_os = "linux"))]
@@ -1398,14 +1702,31 @@ pub fn move_with_strategy(
                 continue;
             }
         };
-        if strategy == MoveStrategy::Auto && std::ptr::eq(sv, dv) {
-            match retry_io(job, src, || dv.rename(src, &dst, ReplaceMode::NoReplace)) {
-                Ok(()) => {
+        if (strategy == MoveStrategy::Auto || job.checked_names.is_some()) && std::ptr::eq(sv, dv) {
+            if job.checked_names.is_some() {
+                if let Some(error) = source_destination_error(src, dir) {
+                    failed(&mut report, src, error, job);
+                    continue;
+                }
+            }
+            match retry_io(job, src, || {
+                match dv.rename(src, &dst, ReplaceMode::NoReplace) {
+                    Ok(()) => Ok(true),
+                    Err(Error::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::CrossesDevices =>
+                    {
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                }
+            }) {
+                Ok(true) => {
+                    report.renamed_in_place = true;
                     report.created.push((src.clone(), dst));
                     report.done.push(src.clone());
                     continue;
                 }
-                Err(Error::Exists(_)) => {}
+                Ok(false) | Err(Error::Exists(_)) => {}
                 Err(e) => {
                     failed(&mut report, src, e, job);
                     report.cancelled |= job.is_cancelled();
@@ -1417,6 +1738,7 @@ pub fn move_with_strategy(
         let complete_copy = copied.failed.is_empty();
         let skipped_copy = !copied.skipped.is_empty();
         report.replaced |= copied.replaced;
+        report.created_dirs.extend(copied.created_dirs);
         let done_start = report.done.len();
         let retained_paths = copied
             .failed
@@ -1436,7 +1758,7 @@ pub fn move_with_strategy(
             continue;
         }
         // Skipped paths need the same ancestor protection as failed copies.
-        if !complete_copy || skipped_copy {
+        if !complete_copy || skipped_copy || job.checked_names.is_some() {
             remove_successful_parts(sv, &copied.done, &retained_paths, job, &mut report);
         } else if !copied.done.is_empty() {
             let mut removed = Vec::new();
@@ -1445,6 +1767,7 @@ pub fn move_with_strategy(
                 failed(&mut report, src, e, job);
                 report.cancelled |= job.is_cancelled();
             } else {
+                report.removed_source_dirs.extend(copied.copied_dirs);
                 report.done.push(src.clone());
             }
         }
@@ -1485,6 +1808,9 @@ fn remove_successful_parts(
             failed(report, path, error, job);
             report.cancelled |= job.is_cancelled();
         } else {
+            if kind == EntryKind::Dir {
+                report.removed_source_dirs.push(path.clone());
+            }
             report.done.push(path.clone());
         }
     }
@@ -1946,3 +2272,105 @@ pub fn make_file(v: &dyn Vfs, parent: &VPath, name: &str) -> Result<VPath> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod name_check_tests {
+    use super::*;
+    use crate::vfs::LocalVfs;
+    use std::fs;
+
+    #[test]
+    fn compatible_duplicate_collects_planning_errors_and_copies_other_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = VPath::local(temp.path().join("missing")).unwrap();
+        let other_missing = VPath::local(temp.path().join("another")).unwrap();
+        let good = VPath::local(temp.path().join("good")).unwrap();
+        fs::write(good.path(), b"data").unwrap();
+        let result = duplicate_checked(
+            &LocalVfs,
+            &[missing.clone(), other_missing.clone(), good],
+            &JobHandle::silent(),
+            |_| NameProfile::Compatible,
+        );
+        assert_eq!(
+            result
+                .failed
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect::<Vec<_>>(),
+            [missing, other_missing]
+        );
+        assert_eq!(fs::read(temp.path().join("good_copy")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn preflight_counts_caps_and_cancels() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("tree");
+        fs::create_dir(&root).unwrap();
+        for name in ["a:b", "b:c", "CON.txt"] {
+            fs::write(root.join(name), "data").unwrap();
+        }
+        let source = [VPath::local(root).unwrap()];
+        let job = JobHandle::silent();
+        let scan = scan_names(&LocalVfs, &source, NameProfile::Compatible, (20, 1), &job);
+        assert!(scan.incomplete);
+        assert_eq!(scan.problems.len(), 1);
+        assert_eq!(scan.problem_count, 3);
+        assert!(!scan.lower_bound);
+        let scan = scan_names(&LocalVfs, &source, NameProfile::Compatible, (2, 20), &job);
+        assert!(scan.lower_bound);
+        assert!(scan.into_failure(&job).unwrap().done.is_empty());
+        job.cancel();
+        let scan = scan_names(&LocalVfs, &source, NameProfile::Compatible, (20, 20), &job);
+        let report = scan.into_failure(&job).unwrap();
+        assert!(report.cancelled);
+        assert!(report.done.is_empty());
+    }
+
+    #[test]
+    fn copying_uses_checked_children_even_if_a_name_is_added() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("tree");
+        let dst = temp.path().join("out");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        fs::write(src.join("original"), "data").unwrap();
+        let sources = [VPath::local(&src).unwrap()];
+        let destination = VPath::local(&dst).unwrap();
+        let job = JobHandle::silent();
+        let scan = scan_names(
+            &LocalVfs,
+            &sources,
+            NameProfile::Compatible,
+            NAME_SCAN_LIMITS,
+            &job,
+        );
+        assert!(!scan.rejected(&job));
+        fs::write(src.join("bad:name"), "keep").unwrap();
+        let job = job.with_checked_names(scan);
+        let report = copy(&LocalVfs, &sources, &LocalVfs, &destination, None, &job);
+        assert!(report.failed.is_empty());
+        assert_eq!(fs::read(dst.join("tree/original")).unwrap(), b"data");
+        assert!(!dst.join("tree/bad:name").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preflight_fails_closed_for_non_utf8_names() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join(OsStr::from_bytes(b"bad-\xff")), "data").unwrap();
+        let sources = [VPath::local(temp.path()).unwrap()];
+        let job = JobHandle::silent();
+        let scan = scan_names(
+            &LocalVfs,
+            &sources,
+            NameProfile::Compatible,
+            NAME_SCAN_LIMITS,
+            &job,
+        );
+        assert!(scan.incomplete);
+        assert!(scan.problems.is_empty());
+    }
+}
