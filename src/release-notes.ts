@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.6.0": {
+    date: "2026-12-10",
+    de: {
+      new: ["Einsortieren nach Regeln: Dateien eines Ordners nach Endung, Namensmuster, Dateiart, Datum oder Größe in Unterordner verschieben, mit Vorschau vor jeder Änderung. Unklare Dateien bleiben unzugeordnet, es wird nichts geraten. Die Vorlage „Fotos nach Jahr/Monat“ nutzt das EXIF-Aufnahmedatum. Nur unter Linux und nur innerhalb eines Laufwerks.", "Plan prüfen: Mehrfach-Umbenennen, Ordnerabgleich und Duplikate-Aufräumen zeigen vor jeder Änderung eine Tabelle mit Quelle und Ziel. Zeilen lassen sich abwählen, Konflikte sind markiert, eine Vorschau ist immer sichtbar.", "Ausschlussregeln in den Einstellungen: Dateien, Ordner und Projektordner werden bei Duplikaten, Speicherplatz, Ähnlichen Bildern und Ordnervergleich übersprungen. Die Ergebnisse zeigen, was übersprungen wurde.", "Der Dateiart-Filter erkennt jetzt Schriften, 3D-Modelle, Daten und Programme, in lokalen Ordnern auch am Dateianfang. Der Speicherplatz gruppiert nach Dateiart, und die Duplikatsuche lässt sich auf eine Dateiart begrenzen.", "Namen werden beim Tippen geprüft (Umbenennen, Anlegen, Packen, Entpacken). Für FAT, exFAT, NTFS, SMB und WebDAV gelten strengere Regeln."],
+      improved: ["Rückgängig prüft jeden Eintrag einzeln und zeigt, was wiederhergestellt oder übersprungen wurde und warum. Angelegte leere Ordner werden mit entfernt.", "Mehrfach-Umbenennen: Ein Konflikt blockiert unbeteiligte Zeilen nicht mehr. Der Ordnerabgleich überspringt eine Kopie, wenn sich die Quelle nach der Planung geändert hat. Das Duplikate-Aufräumen legt nur angezeigte und gewählte Dateien in den Papierkorb."],
+      fixed: [],
+    },
+    en: {
+      new: ["Sort files by rules: move the files of a folder into subfolders by extension, name pattern, file type, date or size, with a review before anything moves. Unclear files stay unassigned; nothing is guessed. The template ‘Photos by year/month’ uses the EXIF capture date. Linux only, and only within one drive.", "Review plan: multi-rename, folder sync and duplicate cleanup show a table with source and target before anything changes. Rows can be deselected, conflicts are marked and a preview is always visible.", "Exclusion rules in Settings: files, folders and project folders are skipped in duplicates, disk usage, similar images and folder comparison. The results show what was skipped.", "The file-type filter now recognizes fonts, 3D models, data files and programs, and in local folders also looks at the start of the file. Disk usage groups by file type, and the duplicate search can be limited to one file type.", "Names are checked as you type (rename, create, pack, extract). FAT, exFAT, NTFS, SMB and WebDAV destinations use stricter rules."],
+      improved: ["Undo checks each item and shows what was restored or skipped and why. Empty folders created by the operation are removed too.", "Multi-rename: a conflict no longer blocks unrelated rows. Folder sync skips a copy when the source changed after planning. Duplicate cleanup only trashes files that were shown and selected."],
+      fixed: [],
+    },
+  },
   "0.5.3": {
     date: "2026-12-06",
     de: {
