@@ -1,0 +1,71 @@
+export const PLAN_ROW_LIMIT = 20_000;
+
+export type PlanConflictCode = "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending";
+export interface PlanConflict { code: PlanConflictCode; detail?: string }
+export interface PlanRow {
+  id: string;
+  action: "makeDir" | "copy" | "replace" | "trash" | "rename" | "keep";
+  label: string;
+  source?: string;
+  target?: string;
+  sourcePath?: string;
+  targetPath?: string;
+  size?: number;
+  modified?: number | null;
+  targetSize?: number;
+  targetModified?: number | null;
+  kind: "file" | "dir" | "symlink";
+  danger: boolean;
+  required: boolean;
+  editable: boolean;
+  group?: string;
+  blocked: PlanConflict | null;
+  informational?: boolean;
+  changed?: boolean;
+  keeperEligible?: boolean;
+}
+export type PlanSelection = ReadonlySet<string>;
+export type PlanFilter = "all" | "selected" | "conflicts" | "deselected";
+
+export const selectable = (row: PlanRow): boolean => !row.informational && row.action !== "keep";
+const selected = (row: PlanRow, deselected: PlanSelection): boolean =>
+  selectable(row) && !row.blocked && (row.required || !deselected.has(row.id));
+
+export const executableRows = (rows: readonly PlanRow[], deselected: PlanSelection): PlanRow[] =>
+  rows.filter(row => selected(row, deselected));
+
+export function summarize(rows: readonly PlanRow[], deselected: PlanSelection) {
+  const executable = executableRows(rows, deselected);
+  return {
+    total: rows.length, selected: executable.length,
+    blocked: rows.filter(row => row.blocked).length,
+    deselected: rows.filter(row => selectable(row) && !row.blocked && !row.required && deselected.has(row.id)).length,
+    danger: executable.filter(row => row.danger).length,
+  };
+}
+
+export function filterRows(rows: readonly PlanRow[], deselected: PlanSelection, filter: PlanFilter): readonly PlanRow[] {
+  switch (filter) {
+    case "all": return rows;
+    case "selected": return executableRows(rows, deselected);
+    case "conflicts": return rows.filter(row => row.blocked);
+    case "deselected": return rows.filter(row => selectable(row) && !row.blocked && !row.required && deselected.has(row.id));
+  }
+}
+
+export function moveCurrent(rows: readonly PlanRow[], current: number, delta: number): number {
+  return Math.min(rows.length - 1, Math.max(0, current + delta));
+}
+
+export function setAll(visible: readonly PlanRow[], deselected: PlanSelection, on: boolean): Set<string> {
+  const next = new Set(deselected);
+  for (const row of visible) {
+    if (!selectable(row) || row.blocked) continue;
+    if (on) next.delete(row.id);
+    else next.add(row.id);
+  }
+  return next;
+}
+
+export const toggle = (row: PlanRow, deselected: PlanSelection): Set<string> =>
+  row.required ? new Set(deselected) : setAll([row], deselected, deselected.has(row.id));

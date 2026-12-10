@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test, vi } from "vitest";
 import type { DualfileApi } from "./ipc/api";
 import type { RegexResult } from "./ipc/types";
-import { DOCS, setupApp } from "./test-utils";
+import { DOCS, HOME, setupApp } from "./test-utils";
 
 type App = Awaited<ReturnType<typeof setupApp>>;
 
@@ -22,7 +22,20 @@ const newNames = () => previewRows().map((row) => within(row).getAllByRole("cell
 const summary = () => within(screen.getByRole("dialog")).getByRole("status").textContent;
 const alertIn = () => within(screen.getByRole("dialog")).getByRole("alert");
 const listNames = (app: App) => app.names(0).filter((name) => name !== "..");
-const renameButton = () => screen.getByRole("button", { name: "Umbenennen" });
+const renameButton = () => screen.getByRole("button", { name: "Plan prüfen …" });
+const reviewDialog = () => screen.getByRole("alertdialog", { name: "Umbenennungsplan prüfen" });
+const confirm = () => within(reviewDialog()).getByRole("button", { name: /^Umbenennen: / });
+async function openReview(app: Awaited<ReturnType<typeof setupApp>>) {
+  await waitFor(() => expect(renameButton()).toBeEnabled());
+  await app.user.click(renameButton());
+  await waitFor(() => expect(confirm()).toBeEnabled());
+}
+async function runReview(app: Awaited<ReturnType<typeof setupApp>>) {
+  await openReview(app);
+  await app.user.click(confirm());
+  await waitFor(() => expect(within(reviewDialog().querySelector("footer")!).getByRole("button", { name: "Schließen" })).toBeEnabled());
+  await app.user.click(within(reviewDialog().querySelector("footer")!).getByRole("button", { name: "Schließen" }));
+}
 
 describe("Strg+M öffnet den Dialog nur mit gültiger Auswahl", () => {
   test("mit Markierung: Dialog mit Vorschau aller markierten Einträge in Listenreihenfolge", async () => {
@@ -126,7 +139,7 @@ describe("Dialog: Vorschau und Sperre", () => {
     setField("Maske für den Namen", "notizen");
     expect(previewRows()[0]).toHaveAttribute("data-status", "error");
     expect(previewRows()[0]).toHaveTextContent("Der Name ist bereits vorhanden.");
-    expect(renameButton()).toBeDisabled();
+    await waitFor(() => expect(renameButton()).toBeEnabled());
   });
 
   test("Tausch zweier Dateien ist freigegeben und vertauscht die Inhalte tatsächlich", async () => {
@@ -145,9 +158,7 @@ describe("Dialog: Vorschau und Sperre", () => {
     setField("Schrittweite", "-1");
     expect(newNames()).toEqual(["Bericht 2026-02.txt", "Bericht 2026-01.txt"]);
     expect(previewRows().map((row) => row.getAttribute("data-status"))).toEqual(["ok", "ok"]);
-    await waitFor(() => expect(renameButton()).toBeEnabled());
-    await app.user.click(renameButton());
-    await app.runJobs();
+    await runReview(app);
     await waitFor(async () => expect((await sizes())["Bericht 2026-01.txt"]).toBe(before["Bericht 2026-02.txt"]));
     expect((await sizes())["Bericht 2026-02.txt"]).toBe(before["Bericht 2026-01.txt"]);
   });
@@ -279,14 +290,12 @@ describe("Umbenennen und Rückgängig", () => {
     setField("Suchen", "Bericht");
     setField("Ersetzen durch", "Report");
     expect(summary()).toBe("3 werden umbenannt, 4 unverändert, 0 Fehler");
-    await waitFor(() => expect(renameButton()).toBeEnabled());
-    await app.user.click(renameButton());
-    await app.runJobs();
+    await runReview(app);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith(DOCS, [
-      { oldName: "Bericht 2026-01.txt", newName: "Report 2026-01.txt" },
-      { oldName: "Bericht 2026-02.txt", newName: "Report 2026-02.txt" },
-      { oldName: "Bericht 2026-10.txt", newName: "Report 2026-10.txt" },
+      expect.objectContaining({ oldName: "Bericht 2026-01.txt", newName: "Report 2026-01.txt", expected: expect.objectContaining({ kind: "file" }) }),
+      expect.objectContaining({ oldName: "Bericht 2026-02.txt", newName: "Report 2026-02.txt", expected: expect.objectContaining({ kind: "file" }) }),
+      expect.objectContaining({ oldName: "Bericht 2026-10.txt", newName: "Report 2026-10.txt", expected: expect.objectContaining({ kind: "file" }) }),
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(app.names(0)).toContain("Report 2026-01.txt"));
@@ -305,9 +314,7 @@ describe("Umbenennen und Rückgängig", () => {
     await openAll(app);
     setField("Suchen", "Bericht");
     setField("Ersetzen durch", "Report");
-    await waitFor(() => expect(renameButton()).toBeEnabled());
-    await app.user.click(renameButton());
-    await app.runJobs();
+    await runReview(app);
     await waitFor(() => expect(app.names(0)).toContain("Report 2026-02.txt"));
     const renameId = (await app.api.undoList())[0]!.id;
     // Außen verschwindet ein umbenannter Eintrag: das Zurückbenennen scheitert für ihn allein.
@@ -337,10 +344,8 @@ describe("Umbenennen und Rückgängig", () => {
     await openAll(app);
     setField("Suchen", "Bericht");
     setField("Ersetzen durch", "Report");
-    await waitFor(() => expect(renameButton()).toBeEnabled());
-    await app.user.click(renameButton());
-    await app.runJobs();
-    expect(await screen.findByText(/2 umbenannt, 1 nicht umbenannt/)).toBeInTheDocument();
+    await runReview(app);
+    expect(await screen.findByText(/2 Einträge umbenannt/)).toBeInTheDocument();
     const entry = (await app.api.undoList())[0];
     expect(entry?.kind).toBe("rename");
     act(() => { void app.runtime.controller.undo(entry!.id); });
@@ -349,7 +354,7 @@ describe("Umbenennen und Rückgängig", () => {
     expect(await namesIn(app.api, DOCS)).toContain("Bericht 2026-10.txt");
   });
 
-  test("Kern lehnt ab (Kollision entsteht von außen): Auftrag failed, nichts im Rückgängig-Stapel, Meldung", async () => {
+  test("plan_confirm_revalidates_targets_sources_and_names: a new target blocks execution", async () => {
     const app = await setupApp({ left: DOCS });
     await app.user.click(app.row(0, "Bericht 2026-01.txt"));
     await app.user.keyboard("{Control>}m{/Control}");
@@ -358,11 +363,13 @@ describe("Umbenennen und Rückgängig", () => {
     setField("Ersetzen durch", "Zusammen");
     // A file outside the captured selection takes the new name after the dialog opens.
     await act(() => app.base.rename(`${DOCS}/notizen.txt`, "Zusammen.txt"));
-    await waitFor(() => expect(renameButton()).toBeEnabled());
-    await app.user.click(renameButton());
-    await app.runJobs();
+    const spy = vi.spyOn(app.api, "renameMany");
+    await openReview(app);
+    await app.user.click(confirm());
+    await waitFor(() => expect(confirm()).toBeDisabled());
+    expect(within(reviewDialog()).getByText(/Wird nicht ausgeführt: Der Name ist bereits vorhanden/)).toBeInTheDocument();
     expect((await app.api.undoList())).toHaveLength(1);
-    expect(await screen.findByText(/Nichts wurde umbenannt/)).toBeInTheDocument();
+    expect(spy).not.toHaveBeenCalled();
     expect(await namesIn(app.api, DOCS)).toContain("Bericht 2026-01.txt");
   });
 });
@@ -450,7 +457,7 @@ describe("Fokusfalle und Beschriftung", () => {
     fireEvent.change(within(dialog).getByLabelText("Name mask"), { target: { value: "[Q]" } });
     expect(within(dialog).getByRole("table", { name: "Preview" })).toHaveTextContent("Unknown placeholder: [Q]");
     expect(within(dialog).getByRole("status")).toHaveTextContent("0 will be renamed, 0 unchanged, 1 errors");
-    expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Review plan …" })).toBeDisabled();
   });
 });
 
@@ -490,5 +497,175 @@ test("compatible batch displays reserved-name and duplicate issues in the affect
   setField("Maske für den Namen", "gleich");
   expect(renameButton()).toBeDisabled();
   await waitFor(() => expect(previewRows()[0]).toHaveTextContent("Der Name kommt mehrfach vor"));
-  expect(renameButton()).toBeDisabled();
+  expect(renameButton()).toBeEnabled();
+});
+
+test("plan_override_goes_through_the_shared_name_check", async () => {
+  const app = await setupApp({ left: DOCS });
+  const spy = vi.spyOn(app.api, "checkNames");
+  const renamed = vi.spyOn(app.api, "renameMany");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  setField("Maske für den Namen", "prepared");
+  await openReview(app);
+  const edit = async (target: string) => {
+    const grid = within(reviewDialog()).getByRole("grid");
+    grid.focus();
+    fireEvent.keyDown(grid, { key: "F2" });
+    const field = within(reviewDialog()).getByRole("textbox", { name: "Zielnamen bearbeiten" });
+    fireEvent.change(field, { target: { value: target } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(spy).toHaveBeenLastCalledWith(DOCS, [target]));
+  };
+  await edit("bad/name");
+  await waitFor(() => expect(within(reviewDialog()).getByRole("alert")).toBeInTheDocument());
+  expect(confirm()).toBeDisabled();
+  await edit("corrected.txt");
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  await app.user.click(confirm());
+  await waitFor(() => expect(renamed).toHaveBeenCalledWith(DOCS, [expect.objectContaining({ oldName: "notizen.txt", newName: "corrected.txt" })]));
+});
+
+test("plan_confirm_revalidates_targets_sources_and_names: added mark invalidates the plan", async () => {
+  const app = await setupApp({ left: DOCS });
+  const rename = vi.spyOn(app.api, "renameMany");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  setField("Maske für den Namen", "prepared");
+  await openReview(app);
+  const index = Number(app.row(0, "Bericht 2026-01.txt").getAttribute("aria-rowindex")) - 2;
+  act(() => app.runtime.controller.clickRow(0, index, { ctrl: true, shift: false }));
+  await app.user.click(confirm());
+  await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Umbenennungsplan prüfen" })).toBeNull());
+  expect(screen.getByText("Die Auswahl hat sich geändert. Bitte erneut auswählen.")).toBeVisible();
+  expect(rename).not.toHaveBeenCalled();
+});
+
+test("plan_confirm_revalidates_targets_sources_and_names: a changed source requires another confirmation", async () => {
+  const app = await setupApp({ left: DOCS });
+  const rename = vi.spyOn(app.api, "renameMany");
+  await openAll(app);
+  setField("Suchen", "Bericht");
+  setField("Ersetzen durch", "Report");
+  await openReview(app);
+  const list = await app.base.list(DOCS);
+  vi.spyOn(app.api, "list").mockResolvedValue({
+    ...list, entries: list.entries.map(entry => entry.name === "Bericht 2026-02.txt" ? { ...entry, size: entry.size + 5 } : entry),
+  });
+  await app.user.click(confirm());
+  await waitFor(() => expect(confirm()).toHaveTextContent("Umbenennen: 2"));
+  expect(within(reviewDialog()).getByText(/Wird nicht ausgeführt: Die Quelle hat sich geändert/)).toBeInTheDocument();
+  expect(rename).not.toHaveBeenCalled();
+  await app.user.click(confirm());
+  await waitFor(() => expect(rename).toHaveBeenCalledTimes(1));
+  expect(rename.mock.calls[0]![1].map(item => item.oldName)).toEqual(["Bericht 2026-01.txt", "Bericht 2026-10.txt"]);
+  expect((await app.base.list(DOCS)).entries.some(entry => entry.name === "Bericht 2026-02.txt")).toBe(true);
+});
+
+test("plan_confirm_revalidates_targets_sources_and_names: changing tabs during the fresh listing invalidates confirmation", async () => {
+  const app = await setupApp({ left: DOCS });
+  const renamed = vi.spyOn(app.api, "renameMany");
+  const list = app.api.list.bind(app.api);
+  const old = await list(DOCS);
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  setField("Maske für den Namen", "prepared");
+  await openReview(app);
+  let deliver!: (value: typeof old) => void;
+  const delayed = new Promise<typeof old>(resolve => { deliver = resolve; });
+  const listed = vi.spyOn(app.api, "list").mockImplementation(path => path === DOCS ? delayed : list(path));
+  await app.user.click(confirm());
+  expect(listed).toHaveBeenCalledWith(DOCS);
+  await act(async () => { await app.runtime.controller.navigateTo(0, HOME); });
+  await act(async () => { deliver(old); });
+  expect(screen.queryByRole("alertdialog", { name: "Umbenennungsplan prüfen" })).toBeNull();
+  expect(screen.getByText("Die Auswahl hat sich geändert. Bitte erneut auswählen.")).toBeVisible();
+  expect(renamed).not.toHaveBeenCalled();
+});
+
+test("deselected rename files are unchanged in the file tree", async () => {
+  const app = await setupApp({ left: DOCS });
+  const spy = vi.spyOn(app.api, "renameMany");
+  const original = (await app.base.list(DOCS)).entries.find(entry => entry.name === "Bericht 2026-02.txt");
+  await openAll(app);
+  setField("Suchen", "Bericht");
+  setField("Ersetzen durch", "Report");
+  await openReview(app);
+  await app.user.click(within(reviewDialog()).getByRole("checkbox", { name: "Aktion ausführen: Bericht 2026-02.txt" }));
+  await app.user.click(confirm());
+  await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+  expect(spy.mock.calls[0]![1].map(item => item.oldName)).toEqual(["Bericht 2026-01.txt", "Bericht 2026-10.txt"]);
+  expect((await app.base.list(DOCS)).entries.find(entry => entry.name === "Bericht 2026-02.txt")).toEqual(original);
+});
+
+test("plan_confirm_revalidates_targets_sources_and_names: removing a source blocks the row", async () => {
+  const app = await setupApp({ left: DOCS });
+  const rename = vi.spyOn(app.api, "renameMany");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  setField("Maske für den Namen", "prepared");
+  await openReview(app);
+  const old = await app.base.list(DOCS);
+  vi.spyOn(app.api, "list").mockResolvedValue({ ...old, entries: old.entries.filter(entry => entry.name !== "notizen.txt") });
+  await app.user.click(confirm());
+  await waitFor(() => expect(within(reviewDialog()).getByText(/Wird nicht ausgeführt: Die Quelle fehlt/)).toBeInTheDocument());
+  expect(confirm()).toBeDisabled();
+  expect(rename).not.toHaveBeenCalled();
+});
+
+test.each(["list", "checkNames"] as const)("rename review closes while %s is pending and discards the old attempt", async operation => {
+  const app = await setupApp({ left: DOCS });
+  const renamed = vi.spyOn(app.api, "renameMany");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Control>}m{/Control}");
+  setField("Maske für den Namen", "prepared");
+  await openReview(app);
+
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const list = app.api.list.bind(app.api);
+  const check = app.api.checkNames.bind(app.api);
+  const seen = vi.fn();
+  if (operation === "list") {
+    vi.spyOn(app.api, "list").mockImplementation(async path => {
+      seen();
+      await gate;
+      return list(path);
+    });
+  } else {
+    vi.spyOn(app.api, "checkNames").mockImplementation(async (path, names) => {
+      seen();
+      await gate;
+      return check(path, names);
+    });
+  }
+  await app.user.click(confirm());
+  await waitFor(() => expect(seen).toHaveBeenCalled());
+  if (operation === "list") {
+    await app.user.click(within(reviewDialog()).getByRole("button", { name: "Abbrechen" }));
+  } else {
+    await app.user.keyboard("{Escape}");
+  }
+  expect(screen.queryByRole("alertdialog", { name: "Umbenennungsplan prüfen" })).toBeNull();
+  await openReview(app);
+  await act(async () => { finish(); });
+  expect(confirm()).toBeEnabled();
+  expect(renamed).not.toHaveBeenCalled();
+});
+
+test("Back keeps deselections when the rename review is reopened", async () => {
+  const app = await setupApp({ left: DOCS });
+  await openAll(app);
+  setField("Suchen", "Bericht");
+  setField("Ersetzen durch", "Report");
+  await openReview(app);
+  const checkbox = () => within(reviewDialog()).getByRole("checkbox", {
+    name: "Aktion ausführen: Bericht 2026-02.txt",
+  });
+  await app.user.click(checkbox());
+  await app.user.click(within(reviewDialog()).getByRole("button", { name: "Zurück" }));
+  setField("Ersetzen durch", "Protokoll");
+  await openReview(app);
+  expect(checkbox()).not.toBeChecked();
+  expect(confirm()).toHaveTextContent("Umbenennen: 2");
 });

@@ -430,3 +430,38 @@ describe("named metadata placeholders", () => {
     expect(plan.canApply).toBe(false);
   });
 });
+
+test("planRename_fixpoint_blocks_dependents_linearly", () => {
+  const count = 10_000;
+  const sources = Array.from({ length: count }, (_, index) => file(String(index)));
+  const overrides = new Map(sources.map((source, index) => [source.name, String(index + 1)]));
+  const deselected = new Set([String(count - 1)]);
+  const result = planRename(input(sources), undefined, undefined, overrides, deselected);
+  expect(result.items).toEqual([]);
+  expect(result.rows[0]?.conflict).toBe("dependsOnBlocked");
+  expect(result.rows[count - 2]?.conflict).toBe("targetExists");
+  expect(result.rows[count - 1]?.status).toBe("ok");
+  expect(result.collisionChecks).toBeLessThanOrEqual(3 * count);
+});
+
+test("deselection breaks a swap and can resolve a duplicate target", () => {
+  const fixture = input([file("a"), file("b"), file("c")]);
+  const skip = new Set(["b"]);
+  const swaps = planRename(fixture, undefined, undefined, new Map([["a", "b"], ["b", "a"], ["c", "d"]]), skip);
+  expect(swaps.items).toEqual([{ oldName: "c", newName: "d" }]);
+  const conflict = planRename(fixture, undefined, undefined, new Map([["a", "x"], ["b", "x"]]), new Set());
+  expect(conflict.rows.slice(0, 2).map(row => row.conflict)).toEqual(["nameDuplicate", "nameDuplicate"]);
+  const resolved = planRename(fixture, undefined, undefined, new Map([["a", "x"], ["b", "x"]]), skip);
+  expect(resolved.items).toEqual([{ oldName: "a", newName: "x" }]);
+});
+
+test("a missing reviewed source still blocks actions that depended on it", () => {
+  const sources = [file("a"), file("b"), file("c")];
+  const dependencies = new Map([["a", "b"], ["b", "d"], ["c", "e"]]);
+  const plan = planRename(input(sources, {}, { existingNames: ["a", "c"] }), undefined, {
+    issues: new Map(), pending: false, sourceConflicts: new Map([["b", { code: "sourceGone" }]]),
+  }, dependencies, new Set());
+  expect(plan.rows[1]?.conflict).toBe("sourceGone");
+  expect(plan.rows[0]?.conflict).toBe("targetExists");
+  expect(plan.items).toEqual([{ oldName: "c", newName: "e" }]);
+});

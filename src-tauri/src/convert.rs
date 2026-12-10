@@ -431,6 +431,8 @@ pub struct JobStatusDto {
     pub name: String,
     pub state: &'static str,
     pub files_done: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub done_paths: Vec<String>,
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub bytes_per_second: f64,
@@ -523,6 +525,7 @@ pub fn job_status_dto(id: u64, name: &str, status: &JobStatus) -> JobStatusDto {
         queue_position: status.queue_position,
         lane: status.lane.as_deref().map(crate::lanes::opaque),
         files_done: status.files_done.max(reported_done),
+        done_paths: Vec::new(),
         name_scan_entries: status.name_scan_entries,
         bytes_done: status.bytes_done,
         bytes_total: status.bytes_total,
@@ -666,6 +669,14 @@ pub struct RenameDto {
 pub struct RenameItemDto {
     pub old_name: String,
     pub new_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameExpectedDto {
+    pub kind: String,
+    pub size: u64,
+    pub modified: Option<i64>,
 }
 
 // ---------------------------------------------------------------- Settings
@@ -1532,6 +1543,7 @@ mod tests {
         assert_eq!(value["name"], "Papierkorb: a (+1)");
         assert_eq!(value["state"], "done");
         assert_eq!(value["filesDone"], 2);
+        assert!(value.get("donePaths").is_none());
         assert_eq!(value["bytesTotal"], 9);
         assert_eq!(value["bytesPerSecond"], 0.0);
         assert_eq!(value["failed"][0]["path"], "/c");

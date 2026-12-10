@@ -2,6 +2,13 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, test, vi } from "vitest";
 import { HOME, setupApp } from "./test-utils";
 import { CoreError } from "./ipc/api";
+vi.mock("./state/planReview", async importOriginal => ({
+  ...await importOriginal<typeof import("./state/planReview")>(),
+  PLAN_ROW_LIMIT: 100,
+}));
+
+const duplicateReview = () => screen.getByRole("alertdialog", { name: "Duplikatplan prüfen" });
+const trashReview = () => within(duplicateReview()).getByRole("button", { name: /^In den Papierkorb: / });
 const ROOT = `${HOME}/Vergleich/links`;
 async function setup(wrap?: NonNullable<Parameters<typeof setupApp>[0]>["wrap"]) {
   return setupApp({
@@ -105,11 +112,12 @@ test("scan input error remains in dialog", async () => {
   }));
   expect(await within(usage()).findByRole("alert")).toHaveTextContent("Nur lokale Ordner");
 });
-test("dupes roots, progress, keep rule, radio choice, confirmation sends only group and keeper", async () => {
-  const trash = vi.fn(),
+test("dupes roots, progress, keep rule, radio choice, review sends only the selected files for each keeper", async () => {
+  const start = vi.fn(), trash = vi.fn(),
     suggest = vi.fn();
   const app = await setup(api => ({
     ...api,
+    dupesStart: (...args) => { start(...args); return api.dupesStart(...args); },
     dupesSuggest: (...args) => {
       suggest(...args);
       return api.dupesSuggest(...args);
@@ -142,15 +150,21 @@ test("dupes roots, progress, keep rule, radio choice, confirmation sends only gr
   await app.user.click(radios[1]!);
   expect(radios[1]).toBeChecked();
   await app.user.click(within(dupes()).getByRole("button", {
-    name: "Überzählige in den Papierkorb"
+    name: "Plan prüfen …"
   }));
   expect(trash).not.toHaveBeenCalled();
-  await app.user.click(within(screen.getByRole("alertdialog")).getByRole("button", {
-    name: "Ja, Papierkorb"
-  }));
+  await waitFor(() => expect(trashReview()).toBeEnabled());
+  await app.user.click(trashReview());
   await waitFor(() => expect(trash).toHaveBeenCalledTimes(1));
-  for (const choice of trash.mock.calls[0]![1]) expect(Object.keys(choice).sort()).toEqual(["groupIndex", "keepPath"]);
+  for (const choice of trash.mock.calls[0]![1]) {
+    expect(choice.trashPaths.length).toBeGreaterThan(0);
+    expect(choice.trashPaths).not.toContain(choice.keepPath);
+  }
   await app.runJobs();
+  await waitFor(() => expect(duplicateReview()).toHaveTextContent("im Verlauf"));
+  expect(start).toHaveBeenCalledTimes(1);
+  await app.user.click(within(duplicateReview().querySelector("footer")!).getByRole("button", { name: "Schließen" }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
 });
 test("dupes cancellation and focus trap", async () => {
   const app = await setup();
@@ -173,7 +187,7 @@ test("dupes cancellation and focus trap", async () => {
   await app.user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
 });
-test("dupes paginates while global confirmation includes unloaded groups", async () => {
+test("dupes_plan_sends_only_loaded_groups", async () => {
   const sent = vi.fn();
   const group = (i: number) => ({
     confirmed: true,
@@ -200,16 +214,16 @@ test("dupes paginates while global confirmation includes unloaded groups", async
         bytes: 1020,
         total: 102
       },
-      total: 51,
+      total: 250,
       reclaimableBytes: 510,
       groups: Array.from({
-        length: 51
+        length: 250
       }, (_, i) => group(i)).slice(offset, offset + limit),
       incomplete: false,
       issues: []
     }),
     dupesSuggest: async () => Array.from({
-      length: 51
+      length: 250
     }, (_, i) => ({
       confirmed: true,
       groupIndex: i,
@@ -229,11 +243,11 @@ test("dupes paginates while global confirmation includes unloaded groups", async
   }));
   await app.runJobs();
   await waitFor(() => expect(within(dupes()).getAllByRole("radio")).toHaveLength(100));
-  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeEnabled());
+  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeEnabled());
   await app.user.click(within(dupes()).getByRole("button", {
-    name: "Überzählige in den Papierkorb"
+    name: "Plan prüfen …"
   }));
-  expect(screen.getByRole("alertdialog")).toHaveTextContent("51 Dateien");
+  await waitFor(() => expect(duplicateReview()).toHaveTextContent("Nur die ersten 99 Zeilen"));
   await app.user.click(within(screen.getByRole("alertdialog")).getByRole("button", {
     name: "Abbrechen"
   }));
@@ -241,15 +255,16 @@ test("dupes paginates while global confirmation includes unloaded groups", async
   await app.user.click(within(dupes()).getByRole("button", {
     name: "Weitere Gruppen laden"
   }));
-  expect(within(dupes()).getAllByRole("radio")).toHaveLength(102);
+  expect(within(dupes()).getAllByRole("radio")).toHaveLength(200);
   await app.user.click(within(dupes()).getByRole("button", {
-    name: "Überzählige in den Papierkorb"
+    name: "Plan prüfen …"
   }));
-  await app.user.click(within(screen.getByRole("alertdialog")).getByRole("button", {
-    name: "Ja, Papierkorb"
-  }));
-  await waitFor(() => expect(sent.mock.calls[0]![1]).toHaveLength(51));
-  expect(await within(dupes()).findByRole("alert")).toHaveTextContent("Papierkorb-Testfehler");
+  await waitFor(() => expect(trashReview()).toBeEnabled());
+  await app.user.click(trashReview());
+  await waitFor(() => expect(sent.mock.calls[0]![1]).toHaveLength(33));
+  expect(sent.mock.calls[0]![1].map((choice: { groupIndex: number }) => choice.groupIndex)).toEqual(Array.from({ length: 33 }, (_, i) => i));
+  await waitFor(() => expect(duplicateReview()).toHaveTextContent("33 fehlgeschlagen"));
+  expect(duplicateReview()).toHaveTextContent("Papierkorb-Testfehler");
 });
 test("usage handles cancellation", async () => {
   const app = await setup();
@@ -339,7 +354,7 @@ test.each(["cancelled", "failed"] as const)("dupes %s partial results cannot be 
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
   await waitFor(() => expect(within(dupes()).getByRole("alert")).toBeVisible());
-  expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeDisabled();
+  expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeDisabled();
   if (state === "cancelled") expect(dupes()).toHaveTextContent("Die Suche wurde abgebrochen.");
 });
 
@@ -353,11 +368,11 @@ test("dupes incomplete results remain usable after cancellation and a fresh sear
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
   await waitFor(() => expect(dupes()).toHaveTextContent("Die Suche wurde abgebrochen."));
-  expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeDisabled();
+  expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeDisabled();
   cancelled = false;
   await app.user.click(within(dupes()).getByRole("button", { name: "Suche starten" }));
   await app.runJobs();
-  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" })).toBeEnabled());
+  await waitFor(() => expect(within(dupes()).getByRole("button", { name: "Plan prüfen …" })).toBeEnabled());
   expect(dupes()).toHaveTextContent("unvollständig");
   expect(dupes()).not.toHaveTextContent("Die Suche wurde abgebrochen.");
 });
@@ -381,7 +396,7 @@ test.each([true, false])("dupes confirmation status gates selection and trash (%
   await app.runJobs();
   await waitFor(() => expect(within(dupes()).getAllByRole("radio").length).toBeGreaterThan(0));
   expect(within(dupes()).getAllByText(new RegExp(confirmed ? "Bestätigt gleich" : "Wahrscheinlich gleich")).length).toBeGreaterThan(0);
-  const button = within(dupes()).getByRole("button", { name: "Überzählige in den Papierkorb" });
+  const button = within(dupes()).getByRole("button", { name: "Plan prüfen …" });
   if (confirmed) {
     await waitFor(() => expect(button).toBeEnabled());
     for (const radio of within(dupes()).getAllByRole("radio")) expect(radio).toBeEnabled();

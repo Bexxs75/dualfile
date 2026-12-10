@@ -188,6 +188,33 @@ impl AppState {
         Ok(dto)
     }
 
+    /// Derives the reviewed subset without taking new filesystem snapshots.
+    pub fn select_sync_plan(
+        &self,
+        compare_id: u64,
+        token: &str,
+        selection: &[String],
+    ) -> Result<SyncPlanDto, UiError> {
+        let stored = self.syncs.peek(token).ok_or_else(invalid_token)?;
+        if stored.compare_id != compare_id {
+            return Err(invalid_token());
+        }
+        let plan = select_actions(&stored.plan, selection)?;
+        if plan.actions.len() != selection.len()
+            || selection.iter().collect::<HashSet<_>>().len() != selection.len()
+        {
+            return Err(UiError::new(
+                "invalidInput",
+                "Die Auswahl stimmt nicht mit dem Plan überein",
+            ));
+        }
+        let dto = sync_plan_dto(&plan);
+        if !self.syncs.insert_selection(plan, &stored) {
+            return Err(invalid_token());
+        }
+        Ok(dto)
+    }
+
     /// More actions of a stored plan (the plan stays valid).
     pub fn sync_plan_page(
         &self,
@@ -295,12 +322,12 @@ fn select_actions(
         .filter(|(_, a)| matches!(a, SyncAction::MakeDir { .. }))
         .map(|(i, _)| (rels[i].as_str(), i))
         .collect();
-    let mut keep: HashSet<usize> = HashSet::new();
+    let mut keep = vec![false; rels.len()];
     for (i, rel) in rels.iter().enumerate() {
         if !wanted.contains(rel.as_str()) {
             continue;
         }
-        keep.insert(i);
+        keep[i] = true;
         // A copy needs its folder; removals do not create anything.
         if matches!(plan.actions[i], SyncAction::Trash { .. }) {
             continue;
@@ -308,13 +335,16 @@ fn select_actions(
         let mut parent = rel.as_str();
         while let Some((up, _)) = parent.rsplit_once('/') {
             if let Some(index) = dir_index.get(up) {
-                keep.insert(*index);
+                keep[*index] = true;
             }
             parent = up;
         }
     }
-    let mut keep: Vec<usize> = keep.into_iter().collect();
-    keep.sort_unstable();
+    let keep = keep
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, selected)| selected.then_some(i))
+        .collect::<Vec<_>>();
     Ok(plan.select(&keep))
 }
 
@@ -762,6 +792,70 @@ mod tests {
     }
 
     #[test]
+    fn sync_paged_replace_carries_both_versions_for_the_preview() {
+        let f = fixture();
+        f.put("r/shared", "same", 0);
+        f.put("l/shared", "same", 0);
+        for index in 0..crate::compare::PLAN_PREVIEW {
+            f.put(&format!("l/a{index:04}"), "one", 0);
+        }
+        f.put("l/z.png", "new preview", 40);
+        f.put("r/z.png", "old", 20);
+        let id = f.compare("l", "r", CompareModeDto::SizeTime);
+        let plan = f
+            .state
+            .plan_sync(
+                id,
+                SyncModeDto::LeftToRight,
+                &SyncOptionsDto {
+                    replace_newer: true,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(plan.actions.len(), crate::compare::PLAN_PREVIEW);
+        let page = f
+            .state
+            .sync_plan_page(&plan.token, plan.actions.len() as u64, 1)
+            .unwrap();
+        let replacement = &page.actions[0];
+        assert_eq!(
+            (replacement.rel.as_str(), replacement.kind, replacement.size),
+            ("z.png", "replace", 11)
+        );
+        assert_eq!(replacement.modified, Some(crate::convert::millis(at(40))));
+        assert_eq!(replacement.target_size, Some(3));
+        assert_eq!(
+            replacement.target_modified,
+            Some(crate::convert::millis(at(20)))
+        );
+    }
+
+    #[test]
+    fn sync_selection_preserves_the_reviewed_target_version() {
+        let f = fixture();
+        f.put("l/common", "common", 0);
+        f.put("r/common", "common", 0);
+        f.put("r/x", "original", 0);
+        f.put("r/y", "preserved", 0);
+        let id = f.compare("l", "r", CompareModeDto::SizeTime);
+        let base = f
+            .state
+            .plan_sync(id, SyncModeDto::Mirror, &SyncOptionsDto::default(), None)
+            .unwrap();
+        fs::rename(f.p("r/x"), f.p("outside")).unwrap();
+        f.put("r/x", "replaced", 0);
+        let selected = f
+            .state
+            .select_sync_plan(id, &base.token, &["x".into()])
+            .unwrap();
+        let status = f.finish(f.state.run_sync(&selected.token).unwrap());
+        assert_eq!(status.report.unwrap().skipped.len(), 1);
+        assert_eq!(f.read("r/x").as_deref(), Some("replaced"));
+        assert_eq!(f.read("r/y").as_deref(), Some("preserved"));
+    }
+
+    #[test]
     fn replacing_goes_through_the_plan_and_a_changed_target_is_skipped() {
         let f = fixture();
         f.mixed();
@@ -877,7 +971,7 @@ mod tests {
         assert!(plan
             .notes
             .iter()
-            .any(|note| note.rel == "alt" && note.code == Some("excludedFolderKept")));
+            .any(|note| note.rel == "alt" && note.code == "excludedFolderKept"));
         let run = f.state.run_sync(&plan.token).unwrap();
         assert_eq!(f.finish(run).state, JobState::Done);
         assert_eq!(

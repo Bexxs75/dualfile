@@ -122,6 +122,7 @@ export interface JobStatus {
   name: string;
   state: JobState;
   filesDone: number;
+  donePaths?: string[];
   bytesDone: number;
   bytesTotal: number;
   bytesPerSecond: number;
@@ -151,6 +152,7 @@ export interface DeletePlan {
 export interface RenameItem {
   oldName: string;
   newName: string;
+  expected?: { kind: EntryKind; size: number; modified: number | null };
 }
 
 /** Ergebnis je Name von `regexReplace`; Reihenfolge wie die Eingabe. */
@@ -353,10 +355,13 @@ export interface SyncAction {
   rel: string;
   entryKind: EntryKind;
   size: number;
+  modified?: number | null;
+  targetSize?: number;
+  targetModified?: number | null;
 }
 
 export interface SyncPlanNote {
-  code?: "excludedFolderKept";
+  code: "excludedFolderKept" | "typeMismatch" | "protectedLink" | "targetChanged" | "notReplaced";
   rel: string;
   reason: string;
 }
@@ -460,7 +465,7 @@ export interface WindowSession {
 
 export type ThumbSize = "s" | "m" | "l";
 export type ThumbRemote = "ask" | "never" | "always";
-export type ThumbStatus = "ok" | "unsupported" | "too_large" | "unreadable" | "remote_off" | "cancelled";
+export type ThumbStatus = "ok" | "unsupported" | "too_large" | "unreadable" | "remote_off" | "unavailable" | "cancelled";
 /** Answer of `thumbnailGet`: the longest edge of `bytes` is at most 320 px; the picture is a JPEG, or a PNG with alpha. */
 export interface ThumbResult { status: ThumbStatus; mime?: "image/jpeg" | "image/png"; bytes?: number[]; width?: number; height?: number }
 export interface ThumbCacheInfo { bytes: number; files: number }
@@ -776,10 +781,11 @@ export interface UsageTotals { size: number; allocated: number; files: number; d
 export interface UsageEntry { path: string; totals: UsageTotals }
 export interface UsagePage { kinds?: { kind: FileKindId; totals: UsageTotals }[]; exclusions?: ExclusionSummary; ready: boolean; progress: ScanProgress; seconds: number; path: string; totals: UsageTotals | null; children: UsageEntry[]; other: UsageTotals | null; issues: [string, string][]; skippedCount: number; incomplete: boolean }
 export type KeepRule = "oldest" | "newest" | "shortestPath" | "inFolder";
-export interface KeepChoice { groupIndex: number; keepPath: string }
+export interface KeepChoice { groupIndex: number; keepPath: string; alsoKeep?: string[]; trashPaths?: string[] }
+export interface DupeReviewWindow { rowLimit: number; memberOffset?: number; keepPaths?: string[] }
 export interface DupeEntry { path: string; modified: number | null; protected: boolean }
-export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[] }
-export interface DupesPage { kindFilter?: { kinds: FileKindId[]; skipped: number; sniffed: number } | null; exclusions?: ExclusionSummary; cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
+export interface DupeGroup { confirmed: boolean; groupIndex: number; size: number; reclaimableBytes: number; entries: DupeEntry[]; entriesTotal?: number }
+export interface DupesPage { nextOffset?: number; kindFilter?: { kinds: FileKindId[]; skipped: number; sniffed: number } | null; exclusions?: ExclusionSummary; cancelled?: boolean; ready: boolean; progress: ScanProgress; total: number; reclaimableBytes: number; groups: DupeGroup[]; incomplete: boolean; issues: [string,string][] }
 export interface DupesTrashResult { jobId: number; skipped: { path: string; reason: string }[] }
 
 export interface KeepSuggestion extends KeepChoice { confirmed: boolean; redundantCount: number; redundantBytes: number }

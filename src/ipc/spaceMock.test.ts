@@ -211,3 +211,20 @@ test("mock scan kinds use the shared fixture and deduplicate overlapping roots",
   expect(page.kindFilter).toEqual({ kinds: ["video"], skipped: 2, sniffed: 2 });
   expect(page.groups[0]?.entries.map(entry => entry.path)).toEqual([child+"/a.ts", child+"/b.mp4"]);
 });
+
+test("alsoKeep protects additional duplicate paths and rejects unlisted and repeated members", async () => {
+  const { api, scheduler } = setup();
+  const id = await api.dupesStart([ROOT, `${HOME}/Vergleich/rechts`], { minSize: 1 });
+  await scheduler.runAll();
+  const group = (await api.dupesPage(id, 0, 100)).groups[0]!;
+  const [keeper, retained] = group.entries;
+  expect(keeper).toBeDefined();
+  expect(retained).toBeDefined();
+  const choice = { groupIndex: group.groupIndex, keepPath: keeper!.path };
+  for (const alsoKeep of [[keeper!.path], [retained!.path, retained!.path], ["/not-a-member"]]) {
+    await expect(api.dupesTrash(id, [{ ...choice, alsoKeep }])).rejects.toMatchObject({ kind: "invalidInput" });
+  }
+  const result = await api.dupesTrash(id, [{ ...choice, alsoKeep: [retained!.path], trashPaths: [] }]);
+  expect(result.skipped).toEqual([]);
+  expect((await api.jobs()).find(job => job.id === result.jobId)?.filesDone).toBe(0);
+});

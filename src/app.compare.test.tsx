@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { CoreError } from "./ipc/api";
 import { archiveRootOf } from "./state/paths";
 import { HOME, setupApp } from "./test-utils";
@@ -165,8 +165,8 @@ async function openSync(setup: Parameters<typeof setupApp>[0] = { left: GEM_L, r
   await syncReady();
   return app;
 }
-const syncReady = () => waitFor(() => expect(within(syncDlg()).getByRole("table", { name: "Geplante Aktionen" })).toBeInTheDocument());
-const planRows = () => tableRows(syncDlg(), "Geplante Aktionen");
+const syncReady = () => waitFor(() => expect(within(syncDlg()).getByRole("grid", { name: "Geplante Aktionen" })).toBeInTheDocument());
+const planRows = () => within(within(syncDlg()).getByRole("grid", { name: "Geplante Aktionen" })).getAllByRole("row").slice(1).filter(row => row.dataset.kind !== "keep");
 const confirmButton = () => within(syncDlg()).getByRole("button", { name: /^Ausführen/ });
 
 describe("Synchronisieren: Vorschau", () => {
@@ -240,7 +240,7 @@ describe("Synchronisieren: Vorschau", () => {
     expect(planRows().some((row) => rowText(row).includes("IN DEN PAPIERKORB"))).toBe(false);
     expect(app.runtime.store.getState().compare!.sync!.effective!.trashes).toBe(0);
     await app.user.click(within(dlg).getByText(/Hinweise \(/));
-    expect(within(dlg).getByText(/Der Vergleich ist unvollständig; es wird nichts gelöscht/)).toBeInTheDocument();
+    expect(within(dlg.querySelector(".sync-notes") as HTMLElement).getByText(/Der Vergleich ist unvollständig; es wird nichts gelöscht/)).toBeInTheDocument();
   });
 
   test("einzelne Aktionen lassen sich abwählen; der Zähler und der ausgeführte Plan folgen", async () => {
@@ -304,17 +304,20 @@ const conflictDlg = () => screen.findByRole("alertdialog", { name: "Das Ziel exi
 const report = () => screen.findByRole("region", { name: "Bericht" });
 
 describe("Synchronisieren: Ausführen und Bericht", () => {
-  test("Ausführen (Spiegeln + Ersetzen): Fortschritt, Konfliktfrage über die Konfliktbrücke, Bericht, Papierkorb statt Löschen", async () => {
+  test("sync_report_has_no_undo_hint: Spiegeln und Ersetzen mit Konfliktfrage und Bericht", async () => {
     const app = await openSync();
     await openMirrorWithReplace(syncDlg());
     await app.user.click(confirmButton());
     await app.runJobs();
     const conflict = await conflictDlg();
+    expect(within(conflict).queryByRole("button", { name: /beide/i })).toBeNull();
     expect(within(conflict).getByRole("button", { name: "Überspringen" })).toHaveFocus();
     await app.user.click(within(conflict).getByRole("button", { name: "Überschreiben" }));
     await app.runJobs();
     const rep = await report();
     expect(within(rep).getByText("3 ausgeführt, 0 übersprungen, 0 fehlgeschlagen")).toBeInTheDocument();
+    expect(rep).not.toHaveTextContent(/Verlauf/);
+    expect(await app.api.undoList()).toEqual([]);
     expect(await namesIn(app.base, GEM_R)).toEqual(["a.txt", "b.txt", "c.txt"]);
   });
 
@@ -341,10 +344,10 @@ describe("Synchronisieren: Ausführen und Bericht", () => {
     await app.user.click(confirmButton());
     await app.runJobs();
     const rep = await report();
-    expect(within(rep).getByText(/2 ausgeführt|1 ausgeführt/)).toBeInTheDocument();
-    expect(within(rep).getByText(/1 übersprungen/)).toBeInTheDocument();
+    expect(within(rep).getByText(/2 ausgeführt|1 ausgeführt/, { selector: "strong" })).toBeInTheDocument();
+    expect(within(rep).getByText(/1 übersprungen/, { selector: "strong" })).toBeInTheDocument();
     expect(within(rep).getByText("Übersprungen")).toBeInTheDocument();
-    expect(within(rep).getByText(/Grund: Übersprungen:/)).toBeInTheDocument();
+    expect(within(rep).getByText(/Grund: Übersprungen:/, { selector: "li" })).toBeInTheDocument();
     expect(await namesIn(app.base, GEM_R)).toContain("d-neu.txt");
   });
 
@@ -356,8 +359,8 @@ describe("Synchronisieren: Ausführen und Bericht", () => {
     await app.user.click(within(await conflictDlg()).getByRole("button", { name: "Überspringen" }));
     await app.runJobs();
     const rep = await report();
-    expect(within(rep).getByText(/1 übersprungen/)).toBeInTheDocument();
-    expect(within(rep).getByText(/ohne Angabe eines Grundes/)).toBeInTheDocument();
+    expect(within(rep).getByText(/1 übersprungen/, { selector: "strong" })).toBeInTheDocument();
+    expect(within(rep).getByText(/Grund: ohne Angabe eines Grundes/, { selector: "li" })).toBeInTheDocument();
   });
 
   test("Abbrechen aus der Konfliktfrage beendet den Abgleich; der Bericht sagt es", async () => {
@@ -605,4 +608,89 @@ test("comparison and sync show the same exclusion summary", async () => {
   expect(within(cmp()).getByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
   await app.user.click(within(cmp()).getByRole("button", { name: "Synchronisieren …" }));
   expect(within(syncDlg()).getByText(/Ausgeschlossen: 21 Regeln, 2 Elemente übersprungen/)).toBeVisible();
+});
+
+test("plan_beyond_the_limit_executes_only_loaded_rows", async () => {
+  const count = 20_003;
+  const actions = (offset: number, limit: number) => Array.from({ length: Math.min(count - offset, limit) }, (_, index) => ({
+    index: offset + index, kind: "copy" as const, rel: `item-${offset + index}`, entryKind: "file" as const, size: 12,
+  }));
+  const selection = vi.fn();
+  const run = vi.fn(async () => 53);
+  let largestOffset = 0;
+  let end = 0;
+  const app = await openSync({ wrap: api => ({
+    ...api,
+    planSync: async (id, mode, options, selected, baseToken) => {
+      const plan = await api.planSync(id, mode, options);
+      if (baseToken) selection(selected, baseToken);
+      const token = baseToken ? "confirmed-subset" : "reviewed-base";
+      const total = selected?.length ?? count;
+      return { ...plan, token, copies: total, makeDirs: 0, notes: [], notesTotal: 0, actions: actions(0, 200), totalActions: total, actionsTruncated: true };
+    },
+    syncPlanPage: async (_token, offset, limit) => {
+      largestOffset = offset;
+      end = offset + limit;
+      return { offset, total: count, actions: actions(offset, limit) };
+    },
+    runSync: run,
+  }) });
+  expect(syncDlg()).toHaveTextContent("Nur die ersten 20000 Zeilen");
+  expect(largestOffset).toBeGreaterThan(0);
+  expect(end).toBe(20_000);
+  await waitFor(() => expect(confirmButton()).toBeEnabled());
+  expect(selection.mock.calls[0]![0]).toHaveLength(20_000);
+  await app.user.click(within(syncDlg()).getByRole("checkbox", { name: "Aktion ausführen: item-0" }));
+  await waitFor(() => expect(selection).toHaveBeenCalledTimes(2));
+  expect(selection.mock.calls[1]![0]).toEqual(Array.from({ length: 19_999 }, (_, i) => `item-${i + 1}`));
+  expect(selection.mock.calls[1]![1]).toBe("reviewed-base");
+  await app.user.click(confirmButton());
+  expect(run).toHaveBeenCalledWith("confirmed-subset");
+});
+
+test("sync changes debounce the selection derivation and use the reviewed basis", async () => {
+  const selected = vi.fn();
+  const app = await openSync({ left: GEM_L, right: GEM_R, wrap: api => ({
+    ...api,
+    planSync: (...args) => { if (args[4]) selected(...args); return api.planSync(...args); },
+  }) });
+  await openMirrorWithReplace(syncDlg());
+  vi.useFakeTimers();
+  try {
+    act(() => {
+      app.runtime.controller.setSyncSelection(new Set(["b.txt"]));
+      app.runtime.controller.setSyncSelection(new Set(["c.txt", "d.txt"]));
+    });
+    expect(confirmButton()).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(selected).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(selected).toHaveBeenCalledTimes(1);
+    expect(selected.mock.calls[0]![3]).toEqual(["b.txt"]);
+    expect(confirmButton()).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("plan_never_lists_excluded_items: mirror shows protected folders only as conflicts", async () => {
+  const app = await open({
+    left: GEM_L,
+    right: GEM_R,
+    settings: { exclusions: { rules: [{ id: "exclude-probe", enabled: true, scope: "everywhere",
+      kind: { glob: { pattern: "node_modules", target: "both", ignoreCase: false } }, note: "" }], builtin: [], useGitignore: false } },
+  });
+  const dir = await app.base.makeDir(GEM_R, "retain-folder");
+  const excluded = await app.base.makeDir(dir, "node_modules");
+  await app.base.makeFile(excluded, "private.txt");
+  await startCompare(app);
+  await app.user.click(within(cmp()).getByRole("button", { name: "Synchronisieren …" }));
+  await syncReady();
+  await app.user.click(within(syncDlg()).getByRole("radio", { name: /Spiegeln/ }));
+  await syncReady();
+  const grid = within(syncDlg()).getByRole("grid");
+  expect(grid).not.toHaveTextContent("private.txt");
+  expect(grid).not.toHaveTextContent("node_modules");
+  const row = within(grid).getByRole("row", { name: /retain-folder.*ausgeschlossene Elemente/ });
+  expect(within(row).queryByRole("checkbox")).toBeNull();
 });

@@ -178,9 +178,9 @@ test("B27 natural order spans pages; hidden setting and summary follow panels", 
 
 test("B27 sync excludes hidden paths and their directory actions even after select-all", async () => {
   const plans: (string[] | undefined)[] = [];
-  const app = await setupApp({ wrap: api => ({ ...api, planSync: async (id, mode, options, checked) => {
+  const app = await setupApp({ wrap: api => ({ ...api, planSync: async (id, mode, options, checked, baseToken) => {
     plans.push(checked);
-    return api.planSync(id, mode, options, checked);
+    return api.planSync(id, mode, options, checked, baseToken);
   } }) });
   await act(async () => {
     await app.api.makeDir(HOME, "p4-left");
@@ -201,7 +201,7 @@ test("B27 sync excludes hidden paths and their directory actions even after sele
   act(() => app.runtime.controller.setSyncMode("mirror"));
   await waitFor(() => expect(app.runtime.store.getState().compare?.sync?.phase).toBe("preview"));
   await waitFor(() => expect(plans.at(-1)).toEqual(["visible"]));
-  act(() => app.runtime.controller.setSyncAll(true));
+  act(() => app.runtime.controller.setSyncSelection(new Set()));
   await waitFor(() => expect(plans.at(-1)).toEqual(["visible"]));
   expect(app.runtime.store.getState().compare!.sync!.actions.map(a => a.rel)).toEqual(["visible"]);
 });

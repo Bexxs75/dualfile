@@ -83,7 +83,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {diff ? <DiffDialog session={diff} /> : null}
       {dialog?.kind === "settings" ? <SettingsDialog /> : null}
       <JobDialogs />
-      {conflict ? <ConflictDialog key={`${conflict.jobId}:${conflict.destinationPath}`} conflict={conflict} /> : null}
+      {conflict ? <ConflictDialog key={`${conflict.jobId}:${conflict.destinationPath}`} conflict={conflict} fixedTarget={compare?.sync?.jobId === conflict.jobId || controller.jobKindOf(conflict.jobId) === "sync"} /> : null}
     </>
   );
 }

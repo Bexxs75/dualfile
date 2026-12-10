@@ -1582,6 +1582,38 @@ mod thumbnail_commands {
     }
 
     #[test]
+    fn thumbnail_mount_override_controls_access_before_loading() {
+        let mut f = fixture();
+        let picture = f.root.path().join("a.png");
+        crate::thumbnails::tests::image_bytes(&picture);
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        fs::File::open(&picture)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(old))
+            .unwrap();
+
+        const LOCAL_ROOT: &str = "1 0 0:1 / / rw - ext4 fake rw\n";
+        for (index, table) in ["", LOCAL_ROOT.trim_end()].into_iter().enumerate() {
+            f.state.mount_override = Some(Arc::from(table));
+            assert_eq!(
+                status(&f, index as u64, &f.p("a.png"), false),
+                ThumbStatus::Unavailable
+            );
+        }
+        let network = format!(
+            "{LOCAL_ROOT}2 1 0:2 / {} rw - nfs fake rw\n",
+            f.root.path().display()
+        );
+        f.state.mount_override = Some(Arc::from(network));
+        assert_eq!(status(&f, 3, &f.p("a.png"), false), ThumbStatus::RemoteOff);
+        assert_eq!(fs::metadata(&picture).unwrap().accessed().unwrap(), old);
+        assert_eq!(f.state.thumbnail_cache_info().files, 0);
+
+        f.state.mount_override = Some(Arc::from(LOCAL_ROOT));
+        assert_eq!(status(&f, 4, &f.p("a.png"), false), ThumbStatus::Ok);
+    }
+
+    #[test]
     fn cancelling_a_batch_stops_its_files() {
         let f = fixture();
         crate::thumbnails::tests::image_bytes(&f.root.path().join("a.png"));
@@ -2007,4 +2039,76 @@ fn exclusion_status_resolves_active_profiles_without_contacting_backend() {
     );
     assert_eq!(preview(&["sftp:runtime!/data/sub"])["rulesActive"], 22);
     assert_eq!(preview(&["sftp:runtime!/data2"])["rulesActive"], 21);
+}
+
+#[test]
+fn rename_many_review_checks_sources_after_a_delayed_job_start() {
+    let f = fixture();
+    f.file("review/a", "a");
+    let source = f.file("review/b", "b");
+    f.file("review/c", "c");
+    let folder = f.p("review");
+    let expected = ["a", "b", "c"].map(|name| {
+        let metadata = fs::metadata(f.p(&format!("review/{name}"))).unwrap();
+        crate::convert::RenameExpectedDto {
+            kind: "file".into(),
+            size: metadata.len(),
+            modified: metadata.modified().ok().map(crate::convert::millis),
+        }
+    });
+    let gates = (0..2)
+        .map(|_| {
+            let (release, wait) = channel();
+            let id = f
+                .state
+                .submit_job("hold".into(), vec![], move |_| {
+                    Box::new(move |_| {
+                        let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
+                        OpReport::default()
+                    })
+                })
+                .unwrap();
+            (id, release)
+        })
+        .collect::<Vec<_>>();
+    let id = f
+        .state
+        .rename_many_reviewed(
+            &folder,
+            &[item("a", "b"), item("b", "d"), item("c", "e")],
+            &expected,
+        )
+        .unwrap();
+    fs::write(&source, "changed after confirmation").unwrap();
+    for (_, release) in gates {
+        release.send(()).unwrap();
+    }
+    let status = f.finish(id);
+    let dto = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+    assert_eq!(dto.done_paths, [f.p("review/e")]);
+    let report = status.report.unwrap();
+    assert_eq!(report.done, [VPath::local(f.p("review/e")).unwrap()]);
+    assert_eq!(report.skipped.len(), 2);
+    assert_eq!(fs::read_to_string(f.p("review/a")).unwrap(), "a");
+    assert_eq!(
+        fs::read_to_string(source).unwrap(),
+        "changed after confirmation"
+    );
+    assert!(!std::path::Path::new(&f.p("review/d")).exists());
+}
+
+#[test]
+fn copy_job_does_not_expose_review_done_paths() {
+    let f = fixture();
+    let source = f.file("from/file", "copy");
+    let destination = f.dir("to");
+    let id = f.state.copy(&[source], &destination).unwrap();
+    let status = f.finish(id);
+    assert_eq!(status.report.unwrap().done.len(), 1);
+    let dto = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+    assert_eq!(dto.files_done, 1);
+    assert!(serde_json::to_value(dto)
+        .unwrap()
+        .get("donePaths")
+        .is_none());
 }

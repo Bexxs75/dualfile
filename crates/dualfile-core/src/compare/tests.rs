@@ -1069,7 +1069,8 @@ fn conflict_flow_decides_planned_overwrites() {
     let report = go(&plan, Resolution::KeepBoth);
     assert!(report.failed.is_empty());
     assert_eq!(fs::read_to_string(r.join("f.txt")).unwrap(), "old");
-    assert_eq!(fs::read_dir(&r).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&r).unwrap().count(), 1);
+    assert_eq!(report.skipped.len(), 1);
 
     let (_d, _l, r, plan) = setup();
     let report = go(&plan, Resolution::Cancel);
@@ -1669,4 +1670,92 @@ fn gitignore_reads_only_local_comparison_sides() {
     assert!(mixed.exclusions.gitignore_local_only);
     assert_eq!(mixed.exclusions.skipped, 1);
     assert_eq!(state(&mixed, "archive.txt"), CompareState::OnlyLeft);
+}
+
+#[test]
+fn deselected_actions_are_never_executed() {
+    let (_dir, left, right) = pair();
+    put(left.join("keep.txt"), "new", 10);
+    put(right.join("keep.txt"), "old", 0);
+    put(left.join("copy.txt"), "copy", 10);
+    let plan = plan_sync(
+        &compare(&left, &right, &CompareOptions::default()),
+        SyncMode::LeftToRight,
+        &SyncOptions {
+            replace_newer: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let index = plan
+        .actions
+        .iter()
+        .position(|action| action.target_path().path().ends_with("copy.txt"))
+        .unwrap();
+    let result = run(&plan.select(&[index]));
+    assert_eq!(result.done.len(), 1);
+    for (root, content, time) in [(&left, "new", at(10)), (&right, "old", at(0))] {
+        let path = root.join("keep.txt");
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), time);
+    }
+}
+
+#[test]
+fn copy_skips_source_changed_after_planning() {
+    for changed in [Some(("longer content", 10)), Some(("content", 20)), None] {
+        let (_dir, left, right) = pair();
+        put(left.join("file"), "content", 10);
+        let plan = plan_sync(
+            &compare(&left, &right, &CompareOptions::default()),
+            SyncMode::LeftToRight,
+            &Default::default(),
+        )
+        .unwrap();
+        if let Some((text, time)) = changed {
+            put(left.join("file"), text, time);
+        }
+        let result = run(&plan);
+        assert_eq!(right.join("file").exists(), changed.is_none());
+        assert_eq!(result.skipped.len(), usize::from(changed.is_some()));
+        if changed.is_some() {
+            assert!(result.warnings[0]
+                .1
+                .contains("Quelle hat sich seit der Planung geändert"));
+        }
+    }
+}
+
+#[test]
+fn copy_rechecks_source_after_conflict_decision() {
+    struct ChangeSource(PathBuf);
+    impl ConflictResolver for ChangeSource {
+        fn resolve(&self, _: &Conflict) -> Resolution {
+            put(&self.0, "source changed during decision", 100);
+            Resolution::Overwrite
+        }
+    }
+    let (_dir, left, right) = pair();
+    put(left.join("file"), "source", 100);
+    put(right.join("file"), "target", 10);
+    let plan = plan_sync(
+        &compare(&left, &right, &CompareOptions::default()),
+        SyncMode::LeftToRight,
+        &SyncOptions {
+            replace_newer: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let result = run_sync(
+        &LocalVfs,
+        &LocalVfs,
+        &plan,
+        plan.token,
+        Some(&ChangeSource(left.join("file"))),
+        &quiet(),
+    );
+    assert_eq!(fs::read_to_string(right.join("file")).unwrap(), "target");
+    assert_eq!(result.skipped.len(), 1);
+    assert!(result.done.is_empty());
 }

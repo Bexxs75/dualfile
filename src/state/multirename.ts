@@ -1,3 +1,4 @@
+import type { PlanConflict, PlanConflictCode } from "./planReview";
 // Mehrfach-Umbenennen: reine Berechnung der neuen Namen und der Vorschau. Reihenfolge fest:
 // Maske (Name und Endung getrennt) -> Suchen/Ersetzen -> Groß/Klein -> Prüfung. Reguläre Ausdrücke
 // werden hier nie ausgewertet, sondern vom Aufrufer über `api.regexReplace` (Kern, lineare Laufzeit)
@@ -49,6 +50,7 @@ export const COUNTER_MAX_DIGITS = 9;
 export interface RenameSource {
   name: string;
   kind: EntryKind;
+  size?: number;
   /** Änderungszeit in Millisekunden seit 1970 oder null. */
   modified: number | null;
   /** EXIF-/ID3-Tags für `[X..]`/`[T..]`; leere Werte, solange nichts geladen ist. */
@@ -96,6 +98,7 @@ export interface PreviewRow {
   status: RowStatus;
   missingMetadata?: boolean;
   errorKey?: TranslationKey;
+  conflict?: PlanConflictCode;
   errorParams?: TranslationParams;
 }
 
@@ -103,6 +106,7 @@ export interface PreviewRow {
 export type RegexOutcome = { kind: "results"; results: readonly RegexResult[] } | { kind: "failed"; message: string };
 
 export interface RenamePlan {
+  collisionChecks?: number;
   rows: PreviewRow[];
   /** Fehler der Einstellungen selbst (Zähler, Regex im Ganzen); gilt für alle Zeilen. */
   rulesError: { key: TranslationKey; params?: TranslationParams } | null;
@@ -409,7 +413,8 @@ export function planRename(input: MultiRenameInput, regex?: RegexOutcome, names?
   profile?: NameProfile;
   issues: ReadonlyMap<string, NameIssue>;
   pending: boolean;
-}): RenamePlan {
+  sourceConflicts?: ReadonlyMap<string, PlanConflict>;
+}, overrides?: ReadonlyMap<string, string>, skip?: ReadonlySet<string>): RenamePlan {
   const { rules, sources } = input;
   const problem = rulesProblem(rules);
   if (problem) {
@@ -466,21 +471,56 @@ export function planRename(input: MultiRenameInput, regex?: RegexOutcome, names?
     if (stage.name === null) {
       return { oldName: source.name, newName: "", status: "error", errorKey: stage.error?.key, errorParams: stage.error?.params };
     }
-    const issue = names?.issues.get(stage.name);
-    if (issue) return { oldName: source.name, newName: stage.name, status: "error", errorKey: nameIssueKey(issue) };
-    return { oldName: source.name, newName: stage.name, status: stage.name === source.name ? "unchanged" : "ok", missingMetadata: stage.missingMetadata };
+    const newName = overrides?.get(source.name) ?? stage.name;
+    const sourceConflict = names?.sourceConflicts?.get(source.name);
+    if (sourceConflict) return { oldName: source.name, newName, status: "error", conflict: sourceConflict.code };
+    const issue = names?.issues.get(newName);
+    if (issue) return { oldName: source.name, newName, status: "error", errorKey: nameIssueKey(issue), conflict: "nameInvalid" };
+    return { oldName: source.name, newName, status: newName === source.name ? "unchanged" : "ok", missingMetadata: stage.missingMetadata };
   });
 
-  // Wer selbst umbenannt wird, gibt seinen alten Namen frei (Tausch, Ketten).
-  const movers = rows.filter((row) => row.status === "ok");
-  const freed = new Set(movers.map((row) => row.oldName));
   const key = (name: string) => names?.profile === "compatible" ? name.toLowerCase() : name;
-  const staying = new Set(input.existingNames.filter((name) => !freed.has(name)).map(key));
+  const active = (row: PreviewRow) => row.status === "ok" && !skip?.has(row.oldName);
+  if (skip) {
+    const targets = new Map<string, number>();
+    for (const row of rows) {
+      if (!active(row)) continue;
+      const name = key(row.newName);
+      targets.set(name, (targets.get(name) ?? 0) + 1);
+    }
+    for (const row of rows) {
+      if (!active(row) || (targets.get(key(row.newName)) ?? 0) < 2) continue;
+      row.status = "error";
+      row.conflict = "nameDuplicate";
+    }
+  }
+
+  const movers = rows.filter(active);
+  const freed = new Set(movers.map(row => row.oldName));
+  const existing = new Set(input.existingNames);
+  const staying = new Set(input.existingNames.filter(name => !freed.has(name)).map(key));
+  for (const oldName of names?.sourceConflicts?.keys() ?? []) staying.add(key(oldName));
+  const dependents = new Map<string, PreviewRow[]>();
+  let collisionChecks = 0;
   for (const row of movers) {
-    if (staying.has(key(row.newName))) {
+    collisionChecks++;
+    const target = key(row.newName);
+    const list = dependents.get(target) ?? [];
+    list.push(row);
+    dependents.set(target, list);
+  }
+  const queue = [...staying];
+  for (let i = 0; i < queue.length; i++) {
+    collisionChecks++;
+    const target = queue[i]!;
+    for (const row of dependents.get(target) ?? []) {
+      collisionChecks++;
       row.status = "error";
       row.errorKey = "error.name.exists";
+      row.conflict = i >= staying.size ? "dependsOnBlocked" : "targetExists";
+      if (skip && existing.has(row.oldName)) queue.push(key(row.oldName));
     }
+    dependents.delete(target);
   }
 
   const counts = {
@@ -488,9 +528,9 @@ export function planRename(input: MultiRenameInput, regex?: RegexOutcome, names?
     unchanged: rows.filter((row) => row.status === "unchanged").length,
     error: rows.filter((row) => row.status === "error").length,
   };
-  const canApply = !names?.pending && counts.error === 0 && counts.ok > 0;
-  const items = canApply ? rows.filter((row) => row.status === "ok").map((row) => ({ oldName: row.oldName, newName: row.newName })) : [];
-  return { rows, rulesError: null, counts, items, canApply };
+  const canApply = !names?.pending && (skip !== undefined || counts.error === 0) && rows.some(active);
+  const items = canApply ? rows.filter(active).map((row) => ({ oldName: row.oldName, newName: row.newName })) : [];
+  return { rows, rulesError: null, counts, items, canApply, ...(skip ? { collisionChecks } : {}) };
 }
 
 // ---------------------------------------------------------------- Voreinstellungen

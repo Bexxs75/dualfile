@@ -192,7 +192,21 @@ impl AppState {
         offset: usize,
         limit: usize,
     ) -> Result<DupesPageDto, UiError> {
-        dupes_page(&self.dupes.get(id)?.lock_unpoisoned(), offset, limit)
+        self.dupes_review_page(id, offset, limit, None)
+    }
+    pub fn dupes_review_page(
+        &self,
+        id: u64,
+        offset: usize,
+        limit: usize,
+        window: Option<&crate::space::DupeReviewWindow>,
+    ) -> Result<DupesPageDto, UiError> {
+        crate::space::dupes_review_page(
+            &self.dupes.get(id)?.lock_unpoisoned(),
+            offset,
+            limit,
+            window,
+        )
     }
     pub fn dupes_close(&self, id: u64) -> Result<(), UiError> {
         self.dupes.close(id)?;
@@ -232,15 +246,18 @@ impl AppState {
             .map(|p| VPath::local(p).map_err(UiError::from))
             .collect::<Result<Vec<_>, _>>()?;
         let mut checks = HashMap::new();
+        let requested: std::collections::HashSet<_> = items.iter().map(VPath::path).collect();
         for choice in &choices {
             let group = &result.groups[choice.group_index];
             let keep = group
                 .entries
                 .iter()
-                .position(|e| e.path.to_string_lossy() == choice.keep_path)
+                .position(|entry| entry.path == std::path::Path::new(&choice.keep_path))
                 .ok_or_else(invalid)?;
             for (entry, value) in group.entries.iter().enumerate() {
-                checks.insert(value.path.clone(), (choice.group_index, entry, keep));
+                if requested.contains(value.path.as_path()) {
+                    checks.insert(value.path.clone(), (choice.group_index, entry, keep));
+                }
             }
         }
         let dirs = parent_dirs(&items);
@@ -283,6 +300,58 @@ mod tests {
     struct Sink;
     impl EventSink for Sink {
         fn emit(&self, _: CoreEventDto) {}
+    }
+    #[test]
+    fn dupes_never_touch_deselected_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        for name in ["keeper", "retained", "selected", "unloaded"] {
+            std::fs::write(root.join(name), b"same").unwrap();
+        }
+        let mtime = std::fs::metadata(root.join("retained"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let state = AppState::new(Arc::new(Sink), dir.path().into(), dir.path().join("config"));
+        let id = state
+            .dupes_start(
+                &[root.to_string_lossy().into_owned()],
+                DupesOptionsDto {
+                    kinds: vec![],
+                    min_size: 1,
+                    include_projects: vec![],
+                },
+            )
+            .unwrap();
+        state.jobs.wait(id).unwrap();
+        let path = |name| root.join(name).to_string_lossy().into_owned();
+        let result = state
+            .dupes_trash(
+                id,
+                vec![KeepChoice {
+                    group_index: 0,
+                    keep_path: path("keeper"),
+                    also_keep: vec![path("retained")],
+                    trash_paths: Some(vec![path("selected")]),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            state.jobs.wait(result.job_id).unwrap().state,
+            JobState::Done
+        );
+        for name in ["keeper", "retained", "unloaded"] {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), b"same");
+        }
+        assert_eq!(
+            std::fs::metadata(root.join("retained"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            mtime
+        );
+        assert!(!root.join("selected").exists());
     }
     #[test]
     fn dupes_never_touch_excluded_files() {
@@ -444,6 +513,8 @@ mod tests {
                     id,
                     vec![KeepChoice {
                         group_index: 0,
+                        also_keep: Vec::new(),
+                        trash_paths: None,
                         keep_path: keep.to_string_lossy().into_owned()
                     }]
                 )
@@ -459,6 +530,8 @@ mod tests {
                 id,
                 vec![KeepChoice {
                     group_index: 0,
+                    also_keep: Vec::new(),
+                    trash_paths: None,
                     keep_path: keep.to_string_lossy().into_owned(),
                 }],
             )

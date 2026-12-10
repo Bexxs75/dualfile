@@ -161,6 +161,8 @@ pub fn suggest(r: &SimilarResult, rule: SimilarRuleDto) -> Vec<KeepChoice> {
         .filter_map(|(i, g)| {
             suggest_keep_similar(g, rule).map(|s| KeepChoice {
                 group_index: i,
+                also_keep: Vec::new(),
+                trash_paths: None,
                 keep_path: s.keep.path.to_string_lossy().into_owned(),
             })
         })

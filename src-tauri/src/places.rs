@@ -156,6 +156,87 @@ fn mount_table() -> &'static drives::MountTableCache {
 pub(crate) fn current_mount_table() -> Option<Arc<str>> {
     cached_mount_table()
 }
+const THUMB_MOUNT_TTL: Duration = Duration::from_secs(2);
+const THUMB_MOUNT_LIMIT: u64 = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct ThumbnailMountCache {
+    generation: u64,
+    table: Option<(Instant, Arc<str>)>,
+}
+
+impl ThumbnailMountCache {
+    fn get(&self, now: Instant) -> Option<Arc<str>> {
+        let (read_at, table) = self.table.as_ref()?;
+        (now.duration_since(*read_at) < THUMB_MOUNT_TTL).then(|| table.clone())
+    }
+
+    fn store(&mut self, generation: u64, read_at: Instant, table: String) {
+        if self.generation == generation && complete_mount_table(&table) {
+            self.table = Some((read_at, table.into()));
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.table = None;
+    }
+}
+
+fn thumbnail_mount_cache() -> &'static Mutex<ThumbnailMountCache> {
+    static CACHE: OnceLock<Mutex<ThumbnailMountCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+/// Thumbnail reads without remote permission require a current classification.
+pub(crate) fn thumbnail_mount_table() -> Option<Arc<str>> {
+    let cache = thumbnail_mount_cache();
+    let cached = || {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(Instant::now())
+    };
+    if let Some(table) = cached() {
+        return Some(table);
+    }
+
+    static POOL: OnceLock<places_pool::Pool> = OnceLock::new();
+    POOL.get_or_init(|| places_pool::Pool::new(1))
+        .run_keyed_wait("thumbnail-mountinfo".into(), Duration::from_secs(1), || {
+            let cache = thumbnail_mount_cache();
+            let read_at = Instant::now();
+            let generation = {
+                let snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if snapshot.get(read_at).is_some() {
+                    return;
+                }
+                snapshot.generation
+            };
+            let mut table = String::new();
+            if std::fs::File::open("/proc/self/mountinfo")
+                .and_then(|file| file.take(THUMB_MOUNT_LIMIT).read_to_string(&mut table))
+                .is_ok()
+            {
+                cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .store(generation, read_at, table);
+            }
+        });
+    cached()
+}
+
+pub(crate) fn complete_mount_table(table: &str) -> bool {
+    table.len() < THUMB_MOUNT_LIMIT as usize
+        && table.ends_with('\n')
+        && table.lines().all(|line| {
+            line.split_once(" - ").is_some_and(|(left, right)| {
+                left.split_whitespace().count() >= 6 && right.split_whitespace().count() >= 3
+            })
+        })
+        && drives::mount_fstype("/", table).is_some()
+}
 fn cached_mount_table() -> Option<Arc<str>> {
     mount_table().get_or_read(|| bounded_read("/proc/self/mountinfo".into(), 4 * 1024 * 1024))
 }
@@ -626,6 +707,10 @@ pub fn start(app: tauri::AppHandle, state: Arc<Places>) {
                 std::thread::sleep(Duration::from_millis(100));
             }
             if changed {
+                thumbnail_mount_cache()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .invalidate();
                 mount_table().invalidate();
                 diff.dirty(clock.elapsed());
             }
@@ -1768,5 +1853,44 @@ mod interaction_tests {
         ));
         let public = serde_json::to_string(&error).unwrap();
         assert!(!public.contains("alice") && !public.contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod review_mount_tests {
+    use super::*;
+
+    const ROOT: &str = "33 21 0:27 / / rw - ext4 /dev/root rw\n";
+
+    #[test]
+    fn thumbnail_classification_rejects_missing_mount_table() {
+        assert!(!complete_mount_table(""));
+    }
+
+    #[test]
+    fn thumbnail_classification_rejects_invalidated_mount_snapshot() {
+        assert!(complete_mount_table(ROOT));
+        assert!(!complete_mount_table(ROOT.trim_end()));
+        assert!(!complete_mount_table(&format!("{ROOT}invalid line\n")));
+    }
+
+    #[test]
+    fn thumbnail_mount_cache_expires_at_two_seconds_and_rejects_incomplete_reads() {
+        let mut cache = ThumbnailMountCache::default();
+        let start = Instant::now();
+        cache.store(0, start, ROOT.into());
+        assert_eq!(
+            cache.get(start + Duration::from_millis(1999)).as_deref(),
+            Some(ROOT)
+        );
+        let expires = start + Duration::from_secs(2);
+        assert!(cache.get(expires).is_none());
+        cache.store(0, expires, ROOT.trim_end().into());
+        assert!(cache.get(expires).is_none());
+        cache.invalidate();
+        cache.store(0, expires, ROOT.into());
+        assert!(cache.get(expires).is_none());
+        cache.store(1, expires, ROOT.into());
+        assert_eq!(cache.get(expires).as_deref(), Some(ROOT));
     }
 }

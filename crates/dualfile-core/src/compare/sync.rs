@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncMode {
@@ -75,6 +76,7 @@ pub enum SyncAction {
         from: VPath,
         to: VPath,
         source_kind: EntryKind,
+        source_modified: Option<SystemTime>,
         size: u64,
         overwrite: bool,
         expected_target: Option<TargetVersion>,
@@ -102,11 +104,15 @@ impl SyncAction {
 pub struct PlanNote {
     pub rel: String,
     pub reason: String,
-    pub code: Option<PlanNoteCode>,
+    pub code: PlanNoteCode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanNoteCode {
+    TypeMismatch,
+    ProtectedLink,
+    TargetChanged,
+    NotReplaced,
     ExcludedFolderKept,
 }
 
@@ -157,16 +163,38 @@ impl SyncPlan {
     /// A new plan (new token) with only the actions at `keep` (indices into `actions`);
     /// this is how single actions are deselected before the confirmation.
     pub fn select(&self, keep: &[usize]) -> SyncPlan {
+        if keep.windows(2).all(|pair| pair[0] <= pair[1]) {
+            return self.select_sorted(keep.iter().copied());
+        }
+        let mut sorted = keep.to_vec();
+        sorted.sort_unstable();
+        self.select_sorted(sorted.into_iter())
+    }
+
+    fn select_sorted(&self, keep: impl Iterator<Item = usize>) -> SyncPlan {
+        let mut selected = keep.peekable();
+        let actions = self
+            .actions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, action)| {
+                while selected.next_if(|selected| *selected < index).is_some() {}
+                selected.next_if_eq(&index).map(|_| action.clone())
+            })
+            .collect();
         let mut plan = SyncPlan {
             token: ops::new_token(),
-            actions: self
-                .actions
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| keep.contains(i))
-                .map(|(_, a)| a.clone())
-                .collect(),
-            ..self.clone()
+            actions,
+            mode: self.mode,
+            source: self.source.clone(),
+            target: self.target.clone(),
+            notes: self.notes.clone(),
+            incomplete: self.incomplete,
+            make_dirs: 0,
+            copies: 0,
+            replaces: 0,
+            trashes: 0,
+            bytes: 0,
         };
         plan.recount();
         plan
@@ -456,6 +484,7 @@ pub fn plan_sync_with_job(
             CompareState::TypeMismatch => note(
                 &mut plan,
                 rel,
+                PlanNoteCode::TypeMismatch,
                 "Datei, Ordner und Verknüpfung passen nicht zusammen; nicht automatisch angeglichen",
             ),
             CompareState::OnlyLeft | CompareState::OnlyRight => match (src_side, dst_side) {
@@ -467,6 +496,7 @@ pub fn plan_sync_with_job(
                             from,
                             to,
                             source_kind: kind,
+                            source_modified: info.modified,
                             size: info.size,
                             overwrite: false,
                             expected_target: None,
@@ -498,11 +528,11 @@ pub fn plan_sync_with_job(
     Ok(plan)
 }
 
-fn note(plan: &mut SyncPlan, rel: &str, reason: &str) {
+fn note(plan: &mut SyncPlan, rel: &str, code: PlanNoteCode, reason: &str) {
     plan.notes.push(PlanNote {
         rel: rel.to_string(),
         reason: reason.to_string(),
-        code: None,
+        code,
     });
 }
 
@@ -523,7 +553,12 @@ fn plan_replacement(
         return Ok(());
     };
     if src.kind != EntryKind::File || dst.kind != EntryKind::File {
-        note(plan, rel, "Verknüpfungen werden nicht ersetzt");
+        note(
+            plan,
+            rel,
+            PlanNoteCode::ProtectedLink,
+            "Verknüpfungen werden nicht ersetzt",
+        );
         return Ok(());
     }
     let source_newer = matches!(
@@ -539,7 +574,7 @@ fn plan_replacement(
         } else {
             "Das Ziel ist neuer; nicht ersetzt"
         };
-        note(plan, rel, reason);
+        note(plan, rel, PlanNoteCode::NotReplaced, reason);
         return Ok(());
     }
     let to = join_rel(target, rel)?;
@@ -548,14 +583,21 @@ fn plan_replacement(
             from: join_rel(source, rel)?,
             to,
             source_kind: EntryKind::File,
+            source_modified: src.modified,
             size: src.size,
             overwrite: true,
             expected_target: Some(version),
         }),
-        Ok(_) => note(plan, rel, "Das Ziel ist keine Datei mehr"),
+        Ok(_) => note(
+            plan,
+            rel,
+            PlanNoteCode::TypeMismatch,
+            "Das Ziel ist keine Datei mehr",
+        ),
         Err(reason) => note(
             plan,
             rel,
+            PlanNoteCode::TargetChanged,
             &format!("Zielversion nicht prüfbar, nicht ersetzt: {reason}"),
         ),
     }
@@ -578,6 +620,7 @@ fn plan_removals(
             note(
                 plan,
                 "",
+                PlanNoteCode::NotReplaced,
                 "Der Vergleich ist unvollständig; es wird nichts gelöscht",
             );
         }
@@ -590,7 +633,7 @@ fn plan_removals(
                 plan.notes.push(PlanNote {
                     rel: rel.to_owned(),
                     reason: "Der Ordner enthält ausgeschlossene Elemente; nicht gelöscht".into(),
-                    code: Some(PlanNoteCode::ExcludedFolderKept),
+                    code: PlanNoteCode::ExcludedFolderKept,
                 });
                 continue;
             }
@@ -598,6 +641,7 @@ fn plan_removals(
                 note(
                     plan,
                     rel,
+                    PlanNoteCode::NotReplaced,
                     "Der Ordnerinhalt wurde nicht erfasst; nicht gelöscht",
                 );
                 continue;
@@ -613,6 +657,7 @@ fn plan_removals(
                         note(
                             plan,
                             rel,
+                            PlanNoteCode::TypeMismatch,
                             "Der Eintrag hat seinen Typ geändert; nicht gelöscht",
                         );
                     } else if version.kind == EntryKind::Dir
@@ -625,6 +670,7 @@ fn plan_removals(
                         note(
                             plan,
                             rel,
+                            PlanNoteCode::TargetChanged,
                             "Der Ordnerinhalt hat sich seit dem Vergleich geändert; nicht gelöscht",
                         );
                     } else {
@@ -637,6 +683,7 @@ fn plan_removals(
                 Err(reason) => note(
                     plan,
                     rel,
+                    PlanNoteCode::TargetChanged,
                     &format!("Eintrag nicht prüfbar, nicht gelöscht: {reason}"),
                 ),
             }
@@ -677,13 +724,6 @@ impl ConflictResolver for PlannedOverwrite<'_> {
             *remembered = Some(answer);
         }
         answer
-    }
-}
-
-struct KeepBoth;
-impl ConflictResolver for KeepBoth {
-    fn resolve(&self, _: &Conflict) -> Resolution {
-        Resolution::KeepBoth
     }
 }
 
@@ -816,6 +856,7 @@ fn replace_by_exchange(
     expected: &TargetVersion,
     job: &JobHandle,
     report: &mut OpReport,
+    source: (EntryKind, u64, Option<SystemTime>),
 ) {
     let io_failed = |report: &mut OpReport, op: &'static str, path: &Path, e: std::io::Error| {
         job.emit(ProgressEvent::ItemFailed(to.clone()));
@@ -865,6 +906,9 @@ fn replace_by_exchange(
         skip(report, to, "Ungültiges Ziel", job);
         return;
     };
+    if verified_source(src_vfs, from, source, job, report).is_none() {
+        return;
+    }
     let skip_all = SkipConflicts;
     let part = ops::copy(
         src_vfs,
@@ -924,7 +968,12 @@ fn replace_by_exchange(
             format!("Hilfsdatei mit der alten Version konnte nicht entfernt werden: {e}"),
         ));
     }
-    merge(report, part);
+    record_replacement(report, to, part);
+}
+
+fn record_replacement(report: &mut OpReport, to: &VPath, part: OpReport) {
+    report.done.push(to.clone());
+    report.warnings.extend(part.warnings);
 }
 
 fn skip(report: &mut OpReport, path: &VPath, reason: &str, job: &JobHandle) {
@@ -1000,6 +1049,8 @@ pub fn run_sync(
                 from,
                 to,
                 source_kind,
+                source_modified,
+                size,
                 overwrite: replace,
                 expected_target,
                 ..
@@ -1007,7 +1058,7 @@ pub fn run_sync(
                 if run_copy(
                     &env,
                     (from, to),
-                    *source_kind,
+                    (*source_kind, *size, *source_modified),
                     *replace,
                     expected_target.as_ref(),
                     &mut report,
@@ -1061,7 +1112,7 @@ fn run_make_dir(env: &SyncEnv<'_>, path: &VPath, report: &mut OpReport) {
 fn run_copy(
     env: &SyncEnv<'_>,
     (from, to): (&VPath, &VPath),
-    source_kind: EntryKind,
+    source: (EntryKind, u64, Option<SystemTime>),
     replace: bool,
     expected_target: Option<&TargetVersion>,
     report: &mut OpReport,
@@ -1087,17 +1138,9 @@ fn run_copy(
     }
     // Never hand a folder to the copy: it would copy a whole tree that is
     // not itemised in the plan.
-    match src_vfs.stat(from) {
-        Ok(entry) if entry.kind == source_kind && entry.kind != EntryKind::Dir => {}
-        Ok(_) => {
-            skip(report, from, "Die Quelle hat ihren Typ geändert", job);
-            return false;
-        }
-        Err(e) => {
-            skip(report, from, &format!("Quelle nicht lesbar: {e}"), job);
-            return false;
-        }
-    }
+    let Some(source_entry) = verified_source(src_vfs, from, source, job, report) else {
+        return false;
+    };
     let part = if replace {
         let Some(expected) = expected_target else {
             skip(
@@ -1112,7 +1155,7 @@ fn run_copy(
             skip(report, to, &reason, job);
             return false;
         }
-        let (Ok(source_entry), Ok(target_entry)) = (src_vfs.stat(from), dst_vfs.stat(to)) else {
+        let Ok(target_entry) = dst_vfs.stat(to) else {
             skip(report, to, "Quelle oder Ziel nicht lesbar", job);
             return false;
         };
@@ -1129,20 +1172,23 @@ fn run_copy(
                 return false;
             }
             Resolution::Cancel => {
+                skip(report, to, "Beim Bestätigen des Ersetzens abgebrochen", job);
                 report.cancelled = true;
                 return true;
             }
-            // The target is not touched: the copy picks a free name.
-            Resolution::KeepBoth | Resolution::KeepBothAll => ops::copy(
-                src_vfs,
-                std::slice::from_ref(from),
-                dst_vfs,
-                &parent,
-                Some(&KeepBoth),
-                job,
-            ),
+            Resolution::KeepBoth | Resolution::KeepBothAll => {
+                skip(
+                    report,
+                    to,
+                    "Der alternative Zielname steht nicht im bestätigten Plan",
+                    job,
+                );
+                return false;
+            }
             Resolution::Overwrite | Resolution::OverwriteAll => {
-                replace_by_exchange(src_vfs, dst_vfs, from, to, &parent, expected, job, report);
+                replace_by_exchange(
+                    src_vfs, dst_vfs, from, to, &parent, expected, job, report, source,
+                );
                 return false;
             }
         }
@@ -1170,6 +1216,42 @@ fn run_copy(
     merge(report, part);
 
     false
+}
+
+fn verified_source(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    (kind, size, modified): (EntryKind, u64, Option<SystemTime>),
+    job: &JobHandle,
+    report: &mut OpReport,
+) -> Option<crate::vfs::Entry> {
+    let reason = match vfs.stat(path) {
+        Ok(entry) if entry.kind != kind || entry.kind == EntryKind::Dir => {
+            "Die Quelle hat ihren Typ geändert".to_owned()
+        }
+        Ok(entry)
+            if kind == EntryKind::File
+                && !copy_metadata_matches(
+                    path.scheme(),
+                    (entry.size, entry.modified),
+                    (size, modified),
+                ) =>
+        {
+            "Die Quelle hat sich seit der Planung geändert".to_owned()
+        }
+        Ok(entry) => return Some(entry),
+        Err(error) => format!("Quelle nicht lesbar: {error}"),
+    };
+    skip(report, path, &reason, job);
+    None
+}
+
+fn copy_metadata_matches(
+    scheme: Scheme,
+    current: (u64, Option<SystemTime>),
+    planned: (u64, Option<SystemTime>),
+) -> bool {
+    current.0 == planned.0 && (scheme != Scheme::Local || current.1 == planned.1)
 }
 
 fn run_trash(env: &SyncEnv<'_>, path: &VPath, expected: &TargetVersion, report: &mut OpReport) {
@@ -1222,5 +1304,67 @@ pub(super) mod hooks {
                 hook(path);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn successful_replacement_retains_staged_copy_warnings() {
+        let target = VPath::local("/target/file").unwrap();
+        let staged = VPath::local("/target/.stage/file").unwrap();
+        let mut report = OpReport::default();
+        record_replacement(
+            &mut report,
+            &target,
+            OpReport {
+                done: vec![staged.clone()],
+                warnings: vec![(staged.clone(), "metadata warning".into())],
+                ..OpReport::default()
+            },
+        );
+        assert_eq!(report.done, [target]);
+        assert_eq!(report.warnings, [(staged, "metadata warning".into())]);
+    }
+
+    #[test]
+    fn copy_source_time_is_only_checked_for_local_sources() {
+        let planned = (2, Some(SystemTime::UNIX_EPOCH));
+        for scheme in [Scheme::Sftp, Scheme::Archive] {
+            assert!(copy_metadata_matches(scheme, (2, None), planned));
+            assert!(!copy_metadata_matches(scheme, (3, None), planned));
+        }
+        assert!(!copy_metadata_matches(Scheme::Local, (2, None), planned));
+        assert!(copy_metadata_matches(Scheme::Local, planned, planned));
+    }
+
+    #[test]
+    fn selecting_ten_thousand_rows_consumes_each_sorted_index_once() {
+        let path = VPath::local("/folder").unwrap();
+        let plan = SyncPlan {
+            token: ops::new_token(),
+            mode: SyncMode::Mirror,
+            source: path.clone(),
+            target: path.clone(),
+            notes: Vec::new(),
+            incomplete: false,
+            actions: vec![SyncAction::MakeDir { path }; 10_000],
+            make_dirs: 10_000,
+            copies: 0,
+            replaces: 0,
+            trashes: 0,
+            bytes: 0,
+        };
+        let consumed = Cell::new(0);
+        let selected = plan.select_sorted(
+            (0..10_000)
+                .filter(|index| index % 20 != 0)
+                .inspect(|_| consumed.set(consumed.get() + 1)),
+        );
+        assert_eq!(consumed.get(), 9_500);
+        assert_eq!(selected.actions.len(), 9_500);
     }
 }

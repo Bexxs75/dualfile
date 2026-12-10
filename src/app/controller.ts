@@ -920,10 +920,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "dialog", dialog });
   }
 
-  function stillTargets(captured: PaneTargets): boolean {
+  function stillTargets(captured: PaneTargets, exact = false): boolean {
     const { w, path, tabIdentity, marked, focused, paths } = captured;
     const tab = activeTabOf(get(), w);
     if (tab.identity !== tabIdentity || tab.path !== path) return false;
+    if (exact) {
+      const current = new Set(targetPaths(w));
+      return current.size === paths.length && paths.every(target => current.has(target));
+    }
     if (!marked && focused) {
       const entry = entriesOf(w)[tab.selection.focus];
       return !!entry && entry.name !== ".." && paths.every(target => target === joinPath(path, entry.name));
@@ -936,7 +940,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function confirmTargets(dialog: TargetDialog): boolean {
     const captured = capturedTargets.get(dialog);
-    if (captured === null || (captured && stillTargets(captured))) return true;
+    if (captured === null || (captured && stillTargets(captured, dialog.kind === "multiRename"))) return true;
     dispatch({ type: "dialog", dialog: null });
     toast(tr("filters.selectionChanged"), "error");
     return false;
@@ -1083,8 +1087,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Einträge, die ein beendeter Umbenennen-Auftrag umbenannt hat (geplant minus `failed`; die Pfade dort sind alte Pfade). */
   function succeededItems(dir: string, items: readonly RenameItem[], status: JobStatus): RenameItem[] {
-    const failed = new Set(status.failed.map((f) => f.path));
-    return items.filter((item) => !failed.has(joinPath(dir, item.oldName)));
+    const done = new Set(status.donePaths);
+    return items.filter(item => done.has(joinPath(dir, item.newName)));
   }
 
   /** Strg+M: Ziel sind Markierung oder Fokuseintrag des aktiven Fensters (nie „..“); sonst passiert nichts. */
@@ -1098,26 +1102,27 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const names = new Set(targetNames(w));
     const sources = entriesOf(w)
       .filter((entry) => names.has(entry.name))
-      .map((entry) => ({ name: entry.name, kind: entry.kind, modified: entry.modified, tags: emptyTags }));
+      .map((entry) => ({ name: entry.name, kind: entry.kind, modified: entry.modified, size: entry.size, tags: emptyTags }));
     const dir = activeTabOf(get(), w).path;
     openTargetConfirmation({ kind: "multiRename", w, dir, sources, existing: get().listings[w].entries.map(e => e.name) },
       captureTargets(w, sources.map(({ name }) => joinPath(dir, name))));
   }
 
-  /** Führt den Auftrag aus; liefert null und eine Meldung im Dialog, wenn der Kern den Lauf ablehnt. */
-  async function submitMultiRename(items: RenameItem[]): Promise<string | null> {
-    const dialog = get().dialog;
-    if (dialog?.kind !== "multiRename" || items.length === 0 || !confirmTargets(dialog)) return null;
-    if (items.some(item => !dialog.sources.some(source => source.name === item.oldName))) return tr("filters.selectionChanged");
+  function confirmMultiRenameTargets(dialog: Extract<Dialog, { kind: "multiRename" }>): boolean {
+    return get().dialog === dialog && confirmTargets(dialog);
+  }
+
+  async function submitMultiRename(items: RenameItem[], dialog = get().dialog): Promise<number | null> {
+    if (!items.length || dialog?.kind !== "multiRename" || !confirmMultiRenameTargets(dialog)) return null;
+    const captured = new Set(dialog.sources.map(source => source.name));
+    if (items.some(item => !captured.has(item.oldName))) return null;
     const { dir } = dialog;
-    let id: number;
-    try {
-      id = await api.renameMany(dir, items);
-    } catch (error) {
-      return describeError(error, { path: dir });
-    }
+    const id = await api.renameMany(dir, items);
     dispatch({ type: "jobKind", id, kind: "rename" });
-    dispatch({ type: "dialog", dialog: null });
+    return id;
+  }
+
+  async function finishMultiRename(dir: string, items: RenameItem[], id: number): Promise<JobStatus | null> {
     const status = await waitForJob(id);
     if (!status) return null;
     const done = succeededItems(dir, items, status);
@@ -1125,7 +1130,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     else if (done.length === 0) toast(tr("toast.multiRenameFailed", { reason: status.failed[0]?.message ?? "" }), "error");
     else toast(tr("toast.multiRenamePartial", { done: done.length, failed: status.failed.length }), "error");
     reloadMatching(dir);
-    return null;
+    return status;
   }
 
   function savePresetNamed(name: string, rules: MultiRenameRules): void {
@@ -2168,7 +2173,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     extractArchiveFile,
     submitPack,
     inArchive,
+    confirmMultiRenameTargets,
     submitMultiRename,
+    finishMultiRename,
     savePresetNamed,
     deletePresetNamed,
     setRenamePresets,

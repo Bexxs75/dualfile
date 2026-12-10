@@ -12,18 +12,18 @@ import type {
   SyncAction,
   SyncMode,
   SyncPlan,
+  SyncPlanNote,
 } from "../ipc/types";
 import { naturalCompare } from "./sort";
-import { isArchivePath } from "./paths";
+import { isArchivePath, joinPath, parseRemotePath } from "./paths";
+import { PLAN_ROW_LIMIT, type PlanRow } from "./planReview";
 
 /** Einträge je Seite der Ergebnisliste (der Kern liefert höchstens `MAX_COMPARE_PAGE`). */
 export const COMPARE_PAGE_SIZE = 100;
-/** Aktionen je Seite der Sync-Vorschau (nur Anzeige; geladen wird in Kernseiten). */
-export const SYNC_VIEW_PAGE_SIZE = 100;
 /** Seitengröße beim Nachladen der Aktionen (`syncPlanPage`). */
 export const SYNC_FETCH_PAGE = 1000;
-/** Obergrenze der Aktionen, die die Oberfläche zum Abwählen lädt; darüber kein Einzelabwählen. */
-export const SYNC_LOAD_LIMIT = 20_000;
+/** Obergrenze der geladenen und ausführbaren Aktionen. */
+export const SYNC_LOAD_LIMIT = PLAN_ROW_LIMIT;
 
 // ---------------------------------------------------------------- Zustandsmarken
 
@@ -66,15 +66,13 @@ export interface SyncSession {
   /** Vollständiger Plan ohne Abwahl; seine Aktionen stehen in `actions`. */
   base: SyncPlan | null;
   actions: readonly SyncAction[];
-  /** Zu wenige geladen (mehr als `SYNC_LOAD_LIMIT`): Einzelabwahl nicht möglich. */
+  /** The review only includes the loaded prefix of the plan. */
   actionsPartial: boolean;
   /** Abgewählte Aktionen (Pfad relativ zum Zielordner). */
   unchecked: ReadonlySet<string>;
   /** Der Plan, der ausgeführt würde (Basisplan oder Neuplan mit Auswahl). */
   effective: SyncPlan | null;
-  /** Anzahl der Neupläne seit dem Basisplan (die Kernseite behält nur wenige Pläne). */
-  replans: number;
-  viewOffset: number;
+  confirmedRows: readonly PlanRow[];
   jobId: number | null;
   status: JobStatus | null;
   error: string | null;
@@ -136,22 +134,20 @@ export const isDestructive = (action: SyncAction): boolean => action.kind === "r
  * Ordner, die nur als Voraussetzung für gewählte Aktionen angelegt werden: der Kern führt sie bei
  * Auswahl mit; die Liste zeigt sie als „benötigt“.
  */
-export function neededDirs(actions: readonly SyncAction[], unchecked: ReadonlySet<string>): Set<string> {
+export function neededDirs(actions: readonly SyncAction[], unchecked: ReadonlySet<string>, blocked: ReadonlySet<string> = new Set()): Set<string> {
   const needed = new Set<string>();
-  const dirs = new Set(actions.filter((a) => a.kind === "makeDir").map((a) => a.rel));
+  const dirs = new Set(actions.filter(action => action.kind === "makeDir").map(action => action.rel));
   for (const action of actions) {
-    if (action.kind === "makeDir" || action.kind === "trash" || unchecked.has(action.rel)) continue;
+    if (action.kind === "trash" || unchecked.has(action.rel) || blocked.has(action.rel)) continue;
     for (let up = action.rel; up.includes("/"); ) {
       up = up.slice(0, up.lastIndexOf("/"));
-      if (dirs.has(up)) needed.add(up);
+      if (!dirs.has(up)) continue;
+      if (needed.has(up)) break;
+      needed.add(up);
     }
   }
   return needed;
 }
-
-/** Pfade der Aktionen, die ausgeführt werden sollen (nicht abgewählt). */
-export const checkedRels = (actions: readonly SyncAction[], unchecked: ReadonlySet<string>): string[] =>
-  actions.filter((action) => !unchecked.has(action.rel)).map((action) => action.rel);
 
 export interface ConfirmParts {
   copies: number;
@@ -237,4 +233,58 @@ export function presentComparePage(snapshot: ComparePage, includeHidden: boolean
 export function hiddenSyncAction(action: SyncAction, hiddenPaths: readonly string[]): boolean {
   const { rel, kind } = action;
   return hiddenComparePath(rel) || ((kind === "trash" || kind === "replace") && hiddenPaths.some(path => rel === "" || path.startsWith(`${rel}/`)));
+}
+
+/** The backend orders removals bottom-up. A retained descendant protects every ancestor. */
+export function syncNoteConflictCode(note: SyncPlanNote): NonNullable<PlanRow["blocked"]>["code"] {
+  return note.code === "excludedFolderKept" ? "notReplaced" : note.code;
+}
+
+export function syncReviewRows(plan: SyncPlan, actions: readonly SyncAction[], unchecked: ReadonlySet<string>): PlanRow[] {
+  const retained = new Set<string>();
+  const visible = new Set(actions.map(action => action.rel));
+  const absentDirs = new Set(plan.actions.filter(action => action.kind === "makeDir" && !visible.has(action.rel)).map(action => action.rel));
+  const rows = actions.map((action): PlanRow => {
+    const { rel, kind, entryKind, size } = action;
+    let blocked: PlanRow["blocked"] = null;
+    if (kind === "trash") {
+      if (entryKind === "dir" && retained.has(rel)) blocked = { code: "childrenKept" };
+      if (blocked || unchecked.has(rel)) {
+        for (let path = rel; path.includes("/"); ) {
+          path = path.slice(0, path.lastIndexOf("/"));
+          if (retained.has(path)) break;
+          retained.add(path);
+        }
+      }
+    }
+    const source = kind === "copy" || kind === "replace";
+    // A selected child may never cause a directory outside the review to be created.
+    if (kind !== "trash" && absentDirs.size) {
+      for (let path = rel; path.includes("/"); ) {
+        path = path.slice(0, path.lastIndexOf("/"));
+        if (absentDirs.has(path)) {
+          blocked = { code: "dependsOnBlocked" };
+          break;
+        }
+      }
+    }
+    return {
+      id: rel, label: rel, action: kind, kind: entryKind, size,
+      source: source ? reviewPath(plan.source, rel) : undefined,
+      sourcePath: source ? reviewPath(plan.source, rel) : undefined,
+      target: reviewPath(plan.target, rel), targetPath: reviewPath(plan.target, rel),
+      modified: action.modified, targetModified: action.targetModified, targetSize: action.targetSize,
+      danger: isDestructive(action), required: false, editable: false, blocked,
+    };
+  });
+  const blocked = new Set(rows.filter(row => row.blocked).map(row => row.id));
+  const required = neededDirs(actions, unchecked, blocked);
+  for (const row of rows) {
+    if (row.action === "makeDir" && !row.blocked) row.required = required.has(row.id);
+  }
+  return rows;
+}
+
+function reviewPath(root: string, rel: string): string {
+  return parseRemotePath(root) ? root.replace(/\/$/, "") + "/" + rel : joinPath(root, rel);
 }

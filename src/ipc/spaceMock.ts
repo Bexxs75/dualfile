@@ -252,14 +252,30 @@ export function createSpaceMock(h: Hooks): ScanApi {
       dupes.set(id, page);
       return id;
     },
-    async dupesPage(id, offset, limit) {
+    async dupesPage(id, offset, limit, review) {
       const page = dupes.get(id);
       if (!page) throw gone();
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) throw invalid();
-      return structuredClone({
-        ...page,
-        groups: page.groups.slice(offset, offset + Math.min(limit, 100))
-      });
+      const groups = page.groups.slice(offset, offset + Math.min(limit, 100));
+      if (!review) return structuredClone({ ...page, groups });
+      let remaining = Math.min(review.rowLimit, 20_000);
+      let nextOffset = offset;
+      const slice = [];
+      for (const [index, group] of groups.entries()) {
+        const keeper = group.entries.find(entry => entry.path === review.keepPaths?.[index]);
+        if (review.keepPaths && !keeper) {
+          nextOffset = offset + index + 1;
+          continue;
+        }
+        if (remaining < 3) break;
+        nextOffset = offset + index + 1;
+        const start = index === 0 ? review.memberOffset ?? 0 : 0;
+        const entries = group.entries.slice(start, start + remaining - 1);
+        if (start === 0 && keeper && entries.length < group.entries.length && !entries.includes(keeper)) entries[entries.length - 1] = keeper;
+        slice.push({ ...group, entries, entriesTotal: group.entries.length });
+        remaining -= entries.length + 1;
+      }
+      return structuredClone({ ...page, groups: slice, nextOffset });
     },
     async dupesClose(id) {
       if (!dupes.delete(id)) throw gone();
@@ -290,6 +306,7 @@ export function createSpaceMock(h: Hooks): ScanApi {
           path: string;
           reason: string;
         }[] = [];
+      const retained = new Set(choices.flatMap(choice => [choice.keepPath, ...(choice.alsoKeep ?? [])]));
       for (const c of choices) {
         const g = p.groups[c.groupIndex];
         if (!g || !g.confirmed || seen.has(c.groupIndex) || !g.entries.some(e => e.path === c.keepPath)) throw invalid();
@@ -303,8 +320,13 @@ export function createSpaceMock(h: Hooks): ScanApi {
           }
         };
         const keeper = g.entries.find(e => e.path === c.keepPath)!;
+        const members = new Map(g.entries.map(entry => [entry.path, entry]));
+        const alsoKeep = new Set(c.alsoKeep);
+        if (alsoKeep.size !== (c.alsoKeep?.length ?? 0) || alsoKeep.has(c.keepPath) || [...alsoKeep].some(path => !members.has(path))) throw invalid();
+        const wanted = c.trashPaths ? new Set(c.trashPaths) : null;
+        if (wanted && (wanted.size !== c.trashPaths?.length || [...wanted].some(path => retained.has(path) || !members.has(path)))) throw invalid();
         for (const e of g.entries) {
-          if (e.path === c.keepPath) continue;
+          if (retained.has(e.path) || (wanted && !wanted.has(e.path))) continue;
           const reason = !valid(keeper) ? "keeperChanged" : e.protected ? "hardlink" : !valid(e) ? "changed" : null;
           if (reason) skipped.push({
             path: e.path,

@@ -10,8 +10,8 @@ use crate::connections::{
 };
 use crate::convert::{
     ConflictAnswerDto, DeletePlanDto, DeletePlanInput, DirectionDto, FileInfoDto, JobStatusDto,
-    ListingDto, LoadedSettingsDto, PackFormatDto, RenameDto, RenameItemDto, SearchResultDto,
-    SettingsDto, UiError,
+    ListingDto, LoadedSettingsDto, PackFormatDto, RenameDto, RenameExpectedDto, RenameItemDto,
+    SearchResultDto, SettingsDto, UiError,
 };
 use crate::plugins::{PluginColumnValuesDto, PluginInfoDto, PluginPreviewDto};
 use crate::regex_tools::{self, RegexResultDto};
@@ -218,8 +218,13 @@ pub async fn rename_many(
     state: Shared<'_>,
     folder: String,
     items: Vec<RenameItemDto>,
+    expected: Option<Vec<RenameExpectedDto>>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| s.rename_many(&folder, &items)).await
+    run(state, move |s| match expected {
+        Some(expected) => s.rename_many_reviewed(&folder, &items, &expected),
+        None => s.rename_many(&folder, &items),
+    })
+    .await
 }
 
 /// Regular expressions are evaluated here (linear-time engine), never in the web view.
@@ -401,8 +406,16 @@ pub async fn plan_sync(
     mode: SyncModeDto,
     options: SyncOptionsDto,
     selection: Option<Vec<String>>,
+    base_token: Option<String>,
 ) -> Result<SyncPlanDto, UiError> {
     run(state, move |s| {
+        if let Some(token) = base_token {
+            return s.select_sync_plan(
+                compare_id,
+                &token,
+                selection.as_deref().unwrap_or_default(),
+            );
+        }
         s.plan_sync(compare_id, mode, &options, selection.as_deref())
     })
     .await
@@ -853,9 +866,14 @@ pub async fn dupes_page(
     id: u64,
     offset: usize,
     limit: usize,
+    review: Option<crate::space::DupeReviewWindow>,
 ) -> Result<crate::space::DupesPageDto, UiError> {
     job_main_window(window.label())?;
-    run(state, move |s| s.dupes_page(id, offset, limit)).await
+    run(state, move |s| match review {
+        Some(review) => s.dupes_review_page(id, offset, limit, Some(&review)),
+        None => s.dupes_page(id, offset, limit),
+    })
+    .await
 }
 
 #[tauri::command]

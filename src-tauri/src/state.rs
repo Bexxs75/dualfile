@@ -136,6 +136,15 @@ impl Shared {
         dto.title = lock(&self.metas)
             .get(&id)
             .and_then(|meta| meta.title.clone());
+        if dto
+            .title
+            .as_ref()
+            .is_some_and(|title| matches!(title.kind.as_str(), "rename" | "sync" | "dupesTrash"))
+        {
+            if let Some(report) = status.report.as_ref() {
+                dto.done_paths = report.done.iter().map(vpath_text).collect();
+            }
+        }
         if lock(&self.metas).get(&id).is_some_and(|meta| meta.undo) {
             if let Some(report) = status.report.as_ref() {
                 dto.failed = report
@@ -1671,6 +1680,15 @@ impl AppState {
     /// answer and again by the core, which also checks duplicates, collisions and sources.
     /// The job's `failed` list holds old paths; `done` the new ones.
     pub fn rename_many(&self, folder: &str, items: &[RenameItemDto]) -> Result<u64, UiError> {
+        self.rename_many_reviewed(folder, items, &[])
+    }
+
+    pub fn rename_many_reviewed(
+        &self,
+        folder: &str,
+        items: &[RenameItemDto],
+        expected: &[crate::convert::RenameExpectedDto],
+    ) -> Result<u64, UiError> {
         if items.is_empty() {
             return Err(UiError::new(
                 "invalidInput",
@@ -1702,6 +1720,17 @@ impl AppState {
             old_paths.push(folder.join(&item.old_name)?);
             pairs.push((item.old_name.clone(), item.new_name.clone()));
         }
+        if !expected.is_empty() && expected.len() != items.len() {
+            return Err(UiError::new(
+                "invalidInput",
+                "Quellversionen sind unvollständig",
+            ));
+        }
+        let expected = items
+            .iter()
+            .zip(expected)
+            .map(|(item, version)| (item.old_name.clone(), version.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
         let name = describe("Umbenennen", &old_paths);
         let title = title_of("rename", &old_paths);
         let dirs = vec![vpath_text(&folder)];
@@ -1748,7 +1777,26 @@ impl AppState {
                         ..OpReport::default()
                     };
                 }
-                match multirename::rename_many(&*vfs, &folder, &pairs, job) {
+                let check_source = |old: &str, entry: &dualfile_core::vfs::Entry| {
+                    expected.get(old).is_some_and(|version| {
+                        version.kind == crate::convert::kind_name(entry.kind)
+                            && version.size == entry.size
+                            && version.modified == entry.modified.map(crate::convert::millis)
+                    })
+                };
+                let result = if expected.is_empty() {
+                    multirename::rename_many(&*vfs, &folder, &pairs, job)
+                } else {
+                    multirename::rename_reviewed(
+                        &*vfs,
+                        &folder,
+                        &pairs,
+                        job,
+                        &check_source,
+                        profile == NameProfile::Compatible,
+                    )
+                };
+                match result {
                     Ok(report) => {
                         let pairs = report
                             .renamed

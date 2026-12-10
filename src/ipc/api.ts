@@ -96,7 +96,7 @@ export interface DualfileApi extends SystemApi {
   thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
   thumbnailCacheClear(): Promise<void>;
   dupesStart(roots: string[], options: { minSize: number; includeProjects?: string[]; kinds?: import("./types").FileKindId[] }): Promise<number>;
-  dupesPage(id: number, offset: number, limit: number): Promise<DupesPage>;
+  dupesPage(id: number, offset: number, limit: number, review?: import("./types").DupeReviewWindow): Promise<DupesPage>;
   dupesClose(id: number): Promise<void>;
   dupesSuggest(id: number, rule: KeepRule, folder: string): Promise<KeepSuggestion[]>;
   dupesTrash(id: number, choices: KeepChoice[]): Promise<DupesTrashResult>;
@@ -268,7 +268,7 @@ export interface DualfileApi extends SystemApi {
    * Eintrag, der nicht im Plan steht, lehnt den Aufruf ab. Löschen gibt es nur beim Spiegeln, nur in
    * den Papierkorb und nie bei unvollständigem Ergebnis.
    */
-  planSync(compareId: number, mode: SyncMode, options: SyncOptions, selection?: string[]): Promise<SyncPlan>;
+  planSync(compareId: number, mode: SyncMode, options: SyncOptions, selection?: string[], baseToken?: string): Promise<SyncPlan>;
   /** Weitere Aktionen eines Plans (höchstens `MAX_COMPARE_PAGE`); der Plan bleibt gültig. */
   syncPlanPage(token: string, offset: number, limit: number): Promise<SyncPlanPage>;
   /**

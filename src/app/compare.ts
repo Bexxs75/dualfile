@@ -2,8 +2,9 @@
 // `createController`): Zustand liegt in `AppState.compare`/`AppState.diff`, alles Asynchrone hier.
 // Sicherheit: ausgeführt wird nur das Token des Plans, den der Nutzer in der Vorschau sieht
 // (`SyncSession.effective`); jede Änderung der Auswahl erzeugt einen neuen Plan mit neuem Token.
+import { executableRows } from "../state/planReview";
 import { CoreError, type DualfileApi } from "../ipc/api";
-import type { ComparePage, CompareOptions, CompareState, DiffOptions, JobStatus, SyncMode, SyncPlan } from "../ipc/types";
+import type { ComparePage, CompareOptions, CompareState, DiffOptions, JobStatus, SyncMode } from "../ipc/types";
 import { MSG_DIFF_BINARY, MSG_DIFF_TOO_LARGE } from "../ipc/types";
 import type { TranslationKey, TranslationParams } from "../i18n";
 import {
@@ -11,7 +12,7 @@ import {
   presentComparePage,
   hiddenComparePath,
   hiddenSyncAction,
-  checkedRels,
+  syncReviewRows,
   newCompareSession,
   stepDifference,
   SYNC_FETCH_PAGE,
@@ -227,6 +228,8 @@ export function createCompareFeature(deps: CompareDeps) {
     seq === syncSeq && get().compare?.jobId === compareId && get().compare?.sync != null;
 
   /** Plant ohne Abwahl, lädt alle Aktionen und wendet danach die Zeilenauswahl des Vergleichs an. */
+  let replanTimer: ReturnType<typeof setTimeout> | undefined;
+
   async function planBase(): Promise<void> {
     const session = get().compare;
     const sync = session?.sync;
@@ -234,22 +237,18 @@ export function createCompareFeature(deps: CompareDeps) {
     const compareId = session.jobId;
     const seq = ++syncSeq;
     ++replanSeq;
-    patchSync((s) => ({ ...s, phase: "planning", error: null, base: null, effective: null, actions: [], unchecked: new Set(), replans: 0 }));
+    patchSync((s) => ({ ...s, phase: "planning", error: null, base: null, effective: null, actions: [], unchecked: new Set(), confirmedRows: [] }));
     try {
       const plan = await api.planSync(compareId, sync.mode, { replaceNewer: sync.replaceNewer });
       const actions = [...plan.actions];
       while (actions.length < plan.totalActions && actions.length < SYNC_LOAD_LIMIT) {
-        const page = await api.syncPlanPage(plan.token, actions.length, SYNC_FETCH_PAGE);
+        const page = await api.syncPlanPage(plan.token, actions.length, Math.min(SYNC_FETCH_PAGE, SYNC_LOAD_LIMIT - actions.length));
         if (page.actions.length === 0) break;
         actions.push(...page.actions);
       }
       if (!isPlanCurrent(seq, compareId)) return;
       const partial = actions.length < plan.totalActions;
       const selected = session.selected;
-      if (partial && (selected.size > 0 || !session.includeHidden)) {
-        patchSync((s) => ({ ...s, phase: "error", error: tr("sync.error.selectionTooLarge") }));
-        return;
-      }
       const hiddenPaths = snapshot?.entries.filter(entry => hiddenComparePath(entry.rel)).map(entry => entry.rel) ?? [];
       const excluded = new Set(!session.includeHidden ? actions.filter(a => hiddenSyncAction(a, hiddenPaths)).map(a => a.rel) : []);
       const unchecked = new Set(actions.filter(a => excluded.has(a.rel) || (selected.size > 0 && !selected.has(a.rel))).map(a => a.rel));
@@ -260,41 +259,42 @@ export function createCompareFeature(deps: CompareDeps) {
         actions: actions.filter(a => !excluded.has(a.rel)),
         actionsPartial: partial,
         unchecked,
-        effective: unchecked.size > 0 ? null : plan,
-        replans: 0,
-        viewOffset: 0,
+        effective: unchecked.size > 0 || partial ? null : plan,
+        confirmedRows: [],
       }));
-      if (unchecked.size > 0 || excluded.size > 0) await replan();
+      if (unchecked.size > 0 || partial) replan();
     } catch (error) {
       if (seq === syncSeq) patchSync((s) => ({ ...s, phase: "error", error: describeError(error) }));
     }
   }
 
-  /** Neuer Plan für die angehakten Aktionen; ohne Abwahl gilt der Basisplan, solange sein Token sicher lebt. */
-  async function replan(): Promise<void> {
+  function replan(): void {
+    clearTimeout(replanTimer);
     const session = get().compare;
     const sync = session?.sync;
-    if (!session || !sync || session.jobId === null || !sync.base || sync.actionsPartial) return;
+    if (!session || !sync || session.jobId === null || !sync.base) return;
     const compareId = session.jobId;
+    const base = sync.base;
     const seq = ++replanSeq;
-    const checked = [...new Set(checkedRels(sync.actions, sync.unchecked))];
-    if (checked.length === 0) {
-      patchSync((s) => ({ ...s, effective: null, error: null }));
-      return;
-    }
-    if (checked.length === sync.base.totalActions && sync.unchecked.size === 0 && sync.replans === 0) {
-      patchSync((s) => ({ ...s, effective: s.base, error: null }));
-      return;
-    }
-    patchSync(s => ({ ...s, effective: null }));
-    try {
-      const plan: SyncPlan = await api.planSync(compareId, sync.mode, { replaceNewer: sync.replaceNewer }, checked);
-      if (seq !== replanSeq || get().compare?.sync == null) return;
-      patchSync((s) => ({ ...s, effective: plan, replans: s.replans + 1, error: null }));
-    } catch (error) {
-      if (seq !== replanSeq) return;
-      patchSync((s) => ({ ...s, effective: null, error: describeError(error) }));
-    }
+    patchSync(state => ({ ...state, effective: null, error: null }));
+    replanTimer = setTimeout(async () => {
+      if (seq !== replanSeq || get().compare?.sync?.base !== base) return;
+      const selection = executableRows(syncReviewRows(base, sync.actions, sync.unchecked), sync.unchecked).map(row => row.id);
+      if (selection.length === 0) return;
+      if (selection.length === base.totalActions && !sync.actionsPartial) {
+        patchSync(state => ({ ...state, effective: base }));
+        return;
+      }
+      try {
+        const plan = await api.planSync(compareId, sync.mode, { replaceNewer: sync.replaceNewer }, selection, base.token);
+        if (seq !== replanSeq || get().compare?.sync?.base !== base) return;
+        if (plan.totalActions !== selection.length) throw new Error(tr("sync.error.invalidToken"));
+        patchSync(state => ({ ...state, effective: plan, error: null }));
+      } catch (error) {
+        if (seq !== replanSeq) return;
+        patchSync(state => ({ ...state, effective: null, error: describeError(error) }));
+      }
+    }, 300);
   }
 
   function openSync(): void {
@@ -312,8 +312,7 @@ export function createCompareFeature(deps: CompareDeps) {
       actionsPartial: false,
       unchecked: new Set(),
       effective: null,
-      replans: 0,
-      viewOffset: 0,
+      confirmedRows: [],
       jobId: null,
       status: null,
       error: null,
@@ -335,32 +334,20 @@ export function createCompareFeature(deps: CompareDeps) {
     void planBase();
   }
 
-  function toggleSyncAction(rel: string): void {
-    patchSync((s) => {
-      if (s.phase !== "preview" || s.actionsPartial) return s;
-      const unchecked = new Set(s.unchecked);
-      if (unchecked.has(rel)) unchecked.delete(rel);
-      else unchecked.add(rel);
-      return { ...s, unchecked };
-    });
-    void replan();
+  function setSyncSelection(unchecked: ReadonlySet<string>): void {
+    if (get().compare?.sync?.phase !== "preview") return;
+    patchSync(state => ({ ...state, unchecked: new Set(unchecked) }));
+    replan();
   }
-
-  function setSyncAll(on: boolean): void {
-    patchSync((s) =>
-      s.phase !== "preview" || s.actionsPartial ? s : { ...s, unchecked: on ? new Set() : new Set(s.actions.map((a) => a.rel)) },
-    );
-    void replan();
-  }
-
-  const setSyncViewOffset = (offset: number): void => patchSync((s) => ({ ...s, viewOffset: Math.max(0, offset) }));
 
   /** Führt genau den Plan aus, den die Vorschau zeigt. Ohne Aktion oder in anderer Phase passiert nichts. */
   async function confirmSync(): Promise<void> {
     const sync = get().compare?.sync;
-    if (!sync || sync.phase !== "preview" || !sync.effective || sync.effective.totalActions === 0) return;
+    if (!sync || sync.phase !== "preview" || !sync.base || !sync.effective || sync.effective.totalActions === 0) return;
+    const confirmedRows = executableRows(syncReviewRows(sync.base, sync.actions, sync.unchecked), sync.unchecked);
+    if (confirmedRows.length !== sync.effective.totalActions) return;
     const token = sync.effective.token;
-    patchSync((s) => ({ ...s, phase: "running", error: null, status: null }));
+    patchSync((s) => ({ ...s, phase: "running", error: null, status: null, confirmedRows }));
     try {
       const id = await api.runSync(token);
       markKind(id, "sync");
@@ -496,9 +483,7 @@ export function createCompareFeature(deps: CompareDeps) {
     openSync,
     setSyncMode,
     setSyncReplaceNewer,
-    toggleSyncAction,
-    setSyncAll,
-    setSyncViewOffset,
+    setSyncSelection,
     confirmSync,
     cancelSync,
     closeSync,

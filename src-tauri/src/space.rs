@@ -226,6 +226,10 @@ pub fn usage_page(slot: &Slot<UsageResult>, path: Option<&Path>) -> Result<Usage
 pub struct KeepChoice {
     pub group_index: usize,
     pub keep_path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_keep: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash_paths: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -250,6 +254,7 @@ pub struct DupeGroupDto {
     pub size: u64,
     pub reclaimable_bytes: u64,
     pub entries: Vec<DupeEntryDto>,
+    pub entries_total: usize,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,14 +267,36 @@ pub struct DupesPageDto {
     pub total: usize,
     pub reclaimable_bytes: u64,
     pub groups: Vec<DupeGroupDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
     pub incomplete: bool,
     pub cancelled: bool,
     pub issues: Vec<(String, String)>,
 }
-pub fn dupes_page(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupeReviewWindow {
+    pub row_limit: usize,
+    #[serde(default)]
+    pub member_offset: usize,
+    #[serde(default)]
+    pub keep_paths: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+fn dupes_page(
     slot: &Slot<DupeResult>,
     offset: usize,
     limit: usize,
+) -> Result<DupesPageDto, UiError> {
+    dupes_review_page(slot, offset, limit, None)
+}
+
+pub fn dupes_review_page(
+    slot: &Slot<DupeResult>,
+    offset: usize,
+    limit: usize,
+    window: Option<&DupeReviewWindow>,
 ) -> Result<DupesPageDto, UiError> {
     if let Some(e) = &slot.error {
         return Err(e.clone());
@@ -282,6 +309,7 @@ pub fn dupes_page(
         total: 0,
         reclaimable_bytes: 0,
         groups: vec![],
+        next_offset: window.map(|_| offset),
         incomplete: false,
         cancelled: false,
         issues: vec![],
@@ -306,29 +334,70 @@ pub fn dupes_page(
             .iter()
             .map(|(p, e)| (p.clone(), crate::convert::scan_issue(*e).into()))
             .collect();
-        page.groups = r
+        let mut budget = window.map_or(usize::MAX, |window| window.row_limit.min(20_000));
+        for (i, group) in r
             .groups
             .iter()
             .enumerate()
             .skip(offset)
             .take(limit.clamp(1, 100))
-            .map(|(i, g)| DupeGroupDto {
-                // Core results contain only full-hash matches.
+        {
+            let keeper = if let Some(paths) = window.and_then(|window| window.keep_paths.as_ref()) {
+                let keeper = paths.get(i - offset).and_then(|path| {
+                    group
+                        .entries
+                        .iter()
+                        .find(|entry| entry.path == Path::new(path))
+                });
+                if keeper.is_none() {
+                    page.next_offset = Some(i + 1);
+                    continue;
+                }
+                keeper
+            } else {
+                None
+            };
+            if budget < 3 {
+                break;
+            }
+            if window.is_some() {
+                page.next_offset = Some(i + 1);
+            }
+            let start = if i == offset {
+                window.map_or(0, |window| window.member_offset)
+            } else {
+                0
+            };
+            let mut members = group
+                .entries
+                .iter()
+                .skip(start)
+                .take(budget - 1)
+                .collect::<Vec<_>>();
+            if let Some(keeper) = keeper {
+                if start == 0 && !members.iter().any(|entry| entry.path == keeper.path) {
+                    if let Some(last) = members.last_mut() {
+                        *last = keeper;
+                    }
+                }
+            }
+            budget -= members.len() + 1;
+            page.groups.push(DupeGroupDto {
                 confirmed: true,
                 group_index: i,
-                size: g.size,
-                reclaimable_bytes: g.reclaimable_bytes,
-                entries: g
-                    .entries
-                    .iter()
-                    .map(|e| DupeEntryDto {
-                        path: e.path.to_string_lossy().into_owned(),
-                        modified: e.modified.map(crate::convert::millis),
-                        protected: e.hard_links > 1 || !e.linked_paths.is_empty(),
+                size: group.size,
+                reclaimable_bytes: group.reclaimable_bytes,
+                entries_total: group.entries.len(),
+                entries: members
+                    .into_iter()
+                    .map(|entry| DupeEntryDto {
+                        path: entry.path.to_string_lossy().into_owned(),
+                        modified: entry.modified.map(crate::convert::millis),
+                        protected: entry.hard_links > 1 || !entry.linked_paths.is_empty(),
                     })
                     .collect(),
-            })
-            .collect();
+            });
+        }
     }
     Ok(page)
 }
@@ -372,6 +441,8 @@ pub fn suggestions(
                     confirmed: true,
                     choice: KeepChoice {
                         group_index: i,
+                        also_keep: Vec::new(),
+                        trash_paths: None,
                         keep_path: s.keep.path.to_string_lossy().into_owned(),
                     },
                     redundant_count: count,
@@ -434,20 +505,54 @@ pub fn trash_candidates(
     let mut groups = HashSet::new();
     let mut paths = HashSet::new();
     let mut skipped = vec![];
+    let retained: HashSet<_> = choices
+        .iter()
+        .flat_map(|choice| {
+            std::iter::once(Path::new(&choice.keep_path))
+                .chain(choice.also_keep.iter().map(Path::new))
+        })
+        .collect();
     for c in choices {
         if !groups.insert(c.group_index) {
             return Err(invalid());
         }
         let g = result.groups.get(c.group_index).ok_or_else(invalid)?;
-        let keep = g
+        let members: std::collections::HashMap<&Path, _> = g
             .entries
             .iter()
-            .find(|e| e.path == Path::new(&c.keep_path))
+            .map(|entry| (entry.path.as_path(), entry))
+            .collect();
+        let keep = members
+            .get(Path::new(&c.keep_path))
+            .copied()
             .ok_or_else(invalid)?;
-        for e in &g.entries {
-            if e.path == keep.path {
-                continue;
+        let mut exclusions = HashSet::new();
+        for path in &c.also_keep {
+            if Path::new(path) == keep.path
+                || !members.contains_key(Path::new(path))
+                || !exclusions.insert(Path::new(path))
+            {
+                return Err(invalid());
             }
+        }
+        let candidates: Vec<_> = if let Some(wanted) = &c.trash_paths {
+            let mut seen = HashSet::new();
+            wanted
+                .iter()
+                .map(|path| {
+                    if retained.contains(Path::new(path)) || !seen.insert(Path::new(path)) {
+                        return Err(invalid());
+                    }
+                    members.get(Path::new(path)).copied().ok_or_else(invalid)
+                })
+                .collect::<Result<_, _>>()?
+        } else {
+            g.entries
+                .iter()
+                .filter(|entry| !retained.contains(entry.path.as_path()))
+                .collect()
+        };
+        for e in candidates {
             let reason = candidate_reason(g.size, e, keep);
             let path = e.path.to_string_lossy().into_owned();
             if let Some(reason) = reason {
@@ -460,11 +565,7 @@ pub fn trash_candidates(
             }
         }
     }
-    let keepers: HashSet<&str> = choices.iter().map(|c| c.keep_path.as_str()).collect();
-    let mut paths: Vec<_> = paths
-        .into_iter()
-        .filter(|p| !keepers.contains(p.as_str()))
-        .collect();
+    let mut paths: Vec<_> = paths.into_iter().collect();
     paths.sort();
     Ok((paths, skipped))
 }
@@ -529,9 +630,119 @@ mod tests {
     fn choice(r: &DupeResult) -> KeepChoice {
         KeepChoice {
             group_index: 0,
+            also_keep: Vec::new(),
+            trash_paths: None,
             keep_path: r.groups[0].entries[0].path.to_string_lossy().into_owned(),
         }
     }
+    #[test]
+    fn trash_candidates_validates_also_keep() {
+        let (_dir, result) = fixture();
+        let path = |index: usize| {
+            result.groups[0].entries[index]
+                .path
+                .to_string_lossy()
+                .into_owned()
+        };
+        for also_keep in [vec![path(0)], vec![path(1), path(1)], vec!["/other".into()]] {
+            let choice = KeepChoice {
+                also_keep,
+                ..choice(&result)
+            };
+            assert_eq!(
+                trash_candidates(&result, &[choice]).unwrap_err().kind,
+                "invalidInput"
+            );
+        }
+        let choice = KeepChoice {
+            also_keep: vec![path(1)],
+            ..choice(&result)
+        };
+        let (candidates, skipped) = trash_candidates(&result, &[choice]).unwrap();
+        assert_eq!(candidates, [path(2)]);
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn trash_candidates_ignores_groups_not_in_choices() {
+        let (_first_dir, mut first) = fixture();
+        let (_second_dir, mut second) = fixture();
+        first.groups.append(&mut second.groups);
+        let (candidates, skipped) = trash_candidates(&first, &[choice(&first)]).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(skipped.is_empty());
+        for entry in &first.groups[1].entries {
+            assert!(!candidates.iter().any(|path| Path::new(path) == entry.path));
+        }
+    }
+
+    #[test]
+    fn dupes_review_pages_bound_members_and_show_the_keeper() {
+        let (_dir, result) = fixture();
+        let path = result.groups[0].entries[2]
+            .path
+            .to_string_lossy()
+            .into_owned();
+        let slot = Slot {
+            result: Some(result),
+            ..Default::default()
+        };
+        let page = dupes_review_page(
+            &slot,
+            0,
+            100,
+            Some(&DupeReviewWindow {
+                row_limit: 3,
+                member_offset: 0,
+                keep_paths: Some(vec![path.clone()]),
+            }),
+        )
+        .unwrap();
+        assert_eq!(page.groups[0].entries_total, 3);
+        assert_eq!(page.groups[0].entries.len(), 2);
+        assert_eq!(page.groups[0].entries[1].path, path);
+        let page = dupes_review_page(
+            &slot,
+            0,
+            100,
+            Some(&DupeReviewWindow {
+                row_limit: 3,
+                member_offset: 2,
+                keep_paths: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(page.groups[0].entries.len(), 1);
+        assert_eq!(page.groups[0].entries[0].path, path);
+    }
+    #[test]
+    fn dupes_review_budget_skips_groups_without_a_review_keeper() {
+        let (_first_dir, mut first) = fixture();
+        let (_second_dir, mut second) = fixture();
+        let keeper = second.groups[0].entries[0]
+            .path
+            .to_string_lossy()
+            .into_owned();
+        first.groups.append(&mut second.groups);
+        let slot = Slot {
+            result: Some(first),
+            ..Default::default()
+        };
+        let window = DupeReviewWindow {
+            row_limit: 3,
+            member_offset: 0,
+            keep_paths: Some(vec![String::new(), keeper]),
+        };
+        let empty = dupes_review_page(&slot, 0, 1, Some(&window)).unwrap();
+        assert!(empty.groups.is_empty());
+        assert_eq!(empty.next_offset, Some(1));
+        let page = dupes_review_page(&slot, 0, 2, Some(&window)).unwrap();
+        assert_eq!(page.next_offset, Some(2));
+        assert_eq!(page.groups.len(), 1);
+        assert_eq!(page.groups[0].group_index, 1);
+        assert_eq!(page.groups[0].entries.len(), 2);
+    }
+
     #[test]
     fn held_limit_and_close_running_cannot_resurrect() {
         let store = ScanStore::<u8>::default();

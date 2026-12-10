@@ -971,6 +971,7 @@ interface PlannedAction {
   rel: string;
   entryKind: EntryKind;
   size: number;
+  modified?: number | null;
   from: string | null;
   to: string;
   /** Überschreiben und Löschen: Stand des Ziels beim Planen. */
@@ -2220,7 +2221,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     }
     const actions: PlannedAction[] = [];
     const notes: SyncPlanNote[] = [];
-    const note = (rel: string, reason: string): void => void notes.push({ rel, reason });
+    const note = (rel: string, code: SyncPlanNote["code"], reason: string): void => void notes.push({ rel, code, reason });
     const removals: { rel: string; info: CompareSide; listed: boolean; hasExcluded?: boolean }[] = [];
     for (const entry of result.entries) {
       const rel = entry.rel;
@@ -2232,7 +2233,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         case "same":
           break;
         case "typeMismatch":
-          note(rel, "Datei, Ordner und Verknüpfung passen nicht zusammen; nicht automatisch angeglichen");
+          note(rel, "typeMismatch", "Datei, Ordner und Verknüpfung passen nicht zusammen; nicht automatisch angeglichen");
           break;
         case "onlyLeft":
         case "onlyRight":
@@ -2240,20 +2241,21 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             actions.push(
               srcSide.kind === "dir"
                 ? { kind: "makeDir", rel, entryKind: "dir", size: 0, from: null, to, expected: null }
-                : { kind: "copy", rel, entryKind: srcSide.kind, size: srcSide.size, from: joinRel(source, rel), to, expected: null },
+                : { kind: "copy", rel, entryKind: srcSide.kind, size: srcSide.size, modified: srcSide.modified, from: joinRel(source, rel), to, expected: null },
             );
           } else if (!srcSide && dstSide && mode === "mirror") removals.push({ rel, info: dstSide, listed: entry.listed, hasExcluded: entry.hasExcluded });
           break;
         default: {
           if (!srcSide || !dstSide) break;
           if (srcSide.kind !== "file" || dstSide.kind !== "file") {
-            note(rel, "Verknüpfungen werden nicht ersetzt");
+            note(rel, "protectedLink", "Verknüpfungen werden nicht ersetzt");
             break;
           }
           const sourceNewer = (entry.state === "leftNewer") === srcIsLeft && entry.state !== "different";
           if (!(options.replaceNewer && (sourceNewer || mode === "mirror"))) {
             note(
               rel,
+              "notReplaced",
               sourceNewer
                 ? "Die Quelle ist neuer; nicht ersetzt (nur Fehlendes ergänzen)"
                 : entry.state === "different"
@@ -2264,13 +2266,13 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           }
           const node = find(to);
           if (node && node.entry.kind === "file") {
-            actions.push({ kind: "replace", rel, entryKind: "file", size: srcSide.size, from: joinRel(source, rel), to, expected: versionOf(node) });
-          } else note(rel, "Das Ziel ist keine Datei mehr");
+            actions.push({ kind: "replace", rel, entryKind: "file", size: srcSide.size, modified: srcSide.modified, from: joinRel(source, rel), to, expected: versionOf(node) });
+          } else note(rel, "typeMismatch", "Das Ziel ist keine Datei mehr");
         }
       }
     }
     if (incomplete) {
-      if (mode === "mirror") note("", "Der Vergleich ist unvollständig; es wird nichts gelöscht");
+      if (mode === "mirror") note("", "notReplaced", "Der Vergleich ist unvollständig; es wird nichts gelöscht");
     } else {
       // Eintrag für Eintrag, von unten nach oben (im sortierten Ergebnis folgen Kinder ihrem Ordner).
       for (const { rel, info, listed, hasExcluded } of removals.reverse()) {
@@ -2279,20 +2281,20 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           continue;
         }
         if (info.kind === "dir" && !listed) {
-          note(rel, "Der Ordnerinhalt wurde nicht erfasst; nicht gelöscht");
+          note(rel, "notReplaced", "Der Ordnerinhalt wurde nicht erfasst; nicht gelöscht");
           continue;
         }
         const to = joinRel(target, rel);
         const node = find(to);
-        if (!node) note(rel, "Eintrag nicht prüfbar, nicht gelöscht: nicht gefunden");
-        else if (node.entry.kind !== info.kind) note(rel, "Der Eintrag hat seinen Typ geändert; nicht gelöscht");
+        if (!node) note(rel, "targetChanged", "Eintrag nicht prüfbar, nicht gelöscht: nicht gefunden");
+        else if (node.entry.kind !== info.kind) note(rel, "typeMismatch", "Der Eintrag hat seinen Typ geändert; nicht gelöscht");
         else if (
           node.children &&
           [...node.children.keys()].sort().join("\0") !== [...(childNames.get(rel) ?? [])].sort().join("\0")
         ) {
-          note(rel, "Der Ordnerinhalt hat sich seit dem Vergleich geändert; nicht gelöscht");
+          note(rel, "targetChanged", "Der Ordnerinhalt hat sich seit dem Vergleich geändert; nicht gelöscht");
         } else {
-          actions.push({ kind: "trash", rel, entryKind: info.kind, size: info.kind === "file" ? info.size : 0, from: null, to, expected: versionOf(node) });
+          actions.push({ kind: "trash", rel, entryKind: info.kind, size: info.kind === "file" ? info.size : 0, modified: info.modified, from: null, to, expected: versionOf(node) });
         }
       }
     }
@@ -2337,6 +2339,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     rel: action.rel,
     entryKind: action.entryKind,
     size: action.size,
+    modified: action.modified,
+    targetSize: action.kind === "replace" ? action.expected?.size : undefined,
+    targetModified: action.kind === "replace" ? action.expected?.modified : undefined,
   });
 
   const planDto = (plan: MockSyncPlan): SyncPlan => {
@@ -2369,10 +2374,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         skipped: [...statusOf(job.id).skipped, path],
         warnings: [...statusOf(job.id).warnings, { path, message: `Übersprungen: ${reason}` }],
       });
-    const done = (bytes = 0): void =>
+    const done = (path: string, bytes = 0): void =>
       publish(job.id, {
         state: "running",
         filesDone: statusOf(job.id).filesDone + 1,
+        donePaths: [...(statusOf(job.id).donePaths ?? []), path],
         bytesDone: statusOf(job.id).bytesDone + bytes,
         bytesPerSecond: BYTES_PER_SECOND,
       });
@@ -2389,11 +2395,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         touched.add(parentPath);
         const existing = parent.children.get(name);
         if (action.kind === "makeDir") {
-          if (existing?.children) done();
+          if (existing?.children) done(action.to);
           else if (existing) skip(action.to, "Am Ziel liegt inzwischen etwas anderes");
           else {
             parent.children.set(name, { entry: makeEntry(name, "dir", 0, clock()), children: new Map() });
-            done();
+            done(action.to);
           }
           continue;
         }
@@ -2407,7 +2413,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           let key = `trash://${job.id}/${name}`;
           for (let n = 2; trashed.has(key); n += 1) key = `trash://${job.id}/${name} (${n})`;
           trashed.set(key, { originalPath: action.to, node: existing! });
-          done();
+          done(action.to);
           continue;
         }
         const source = find(action.from!);
@@ -2415,11 +2421,20 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           skip(action.from!, source ? "Die Quelle hat ihren Typ geändert" : "Quelle nicht lesbar: nicht gefunden");
           continue;
         }
+        const sourceChanged = () => {
+          const live = find(action.from!);
+          return !live || live.entry.kind !== action.entryKind || (action.entryKind === "file" &&
+            (live.entry.size !== action.size || (action.from!.startsWith("/") && live.entry.modified !== action.modified)));
+        };
+        if (sourceChanged()) {
+          skip(action.from!, "Die Quelle hat sich seit der Planung geändert");
+          continue;
+        }
         if (action.kind === "copy") {
           if (existing) skip(action.to, "Am Ziel liegt inzwischen etwas");
           else {
             parent.children.set(name, cloneNode(source, name));
-            done(source.entry.size);
+            done(action.to, source.entry.size);
           }
           continue;
         }
@@ -2433,11 +2448,13 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         if (answer.resolution === "cancel") throw new CancelledSignal();
         if (answer.resolution === "skip") {
           publish(job.id, { skipped: [...statusOf(job.id).skipped, action.from!] });
+        } else if (answer.resolution === "keepBoth") {
+          skip(action.to, "Der alternative Zielname steht nicht im bestätigten Plan");
+        } else if (sourceChanged() || changedSince(action.to, action.expected!) !== null) {
+          skip(action.to, "Der Eintrag hat sich seit der Planung geändert");
         } else {
-          const finalName =
-            answer.resolution === "keepBoth" ? keepBothName(name, (c) => parent.children?.has(c) ?? false) : name;
-          parent.children.set(finalName, cloneNode(source, finalName));
-          done(source.entry.size);
+          parent.children.set(name, cloneNode(source, name));
+          done(action.to, source.entry.size);
         }
       }
       publish(job.id, { state: statusOf(job.id).failed.length > 0 ? "failed" : "done", bytesPerSecond: 0 });
@@ -2466,6 +2483,30 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   let folderEnabled = false;
   let startMenuExists = true;
   let autostart: import("./system").AutostartMode = "off";
+  async function trashItems(items: string[], reviewed: boolean): Promise<number> {
+    refuseServerTrash(items);
+    const paths = items.map(resolvePath);
+    refuseArchiveWrite(...paths);
+    for (const path of paths) {
+      if (isRootPath(path)) throw new CoreError("Die Wurzel kann nicht entfernt werden", "invalidPath");
+      need(path);
+    }
+    const job = newJob(describe("Papierkorb", paths), 0, null, titleOf(reviewed ? "dupesTrash" : "trash", paths));
+    const pairs: [string, string][] = [];
+    for (const path of paths) {
+      const node = need(path);
+      need(parentOf(path)).children?.delete(basename(path));
+      let key = `trash://${job.id}/${basename(path)}`;
+      for (let n = 2; trashed.has(key); n += 1) key = `trash://${job.id}/${basename(path)} (${n})`;
+      trashed.set(key, { originalPath: path, node });
+      pairs.push([path, key]);
+      changed(parentOf(path));
+    }
+    recordUndo("trash", pairs);
+    publish(job.id, { state: "done", filesDone: paths.length, ...(reviewed ? { donePaths: paths } : {}) });
+    return job.id;
+  }
+
   const api: MockApi = {
     ...createTerminalMock(),
     appimageRelocationStatus: async () => ({ needed: false, source: null, target: null }),
@@ -2497,7 +2538,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       checkpoint: async id => { const job=jobs.get(id)!;await checkpoint(job);await pause(job); },
       report: (id, filesDone, bytesDone) => publish(id, {filesDone, bytesDone}),
       cancel: id => {void api.cancelJob(id);},
-      trash: paths => api.trash(paths),
+      trash: paths => trashItems(paths, true),
     }),
     ...createThumbMock({
       resolve: resolvePath, entry: path => need(path).entry,
@@ -2892,29 +2933,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return job.id;
     },
 
-    async trash(items): Promise<number> {
-      refuseServerTrash(items);
-      const paths = items.map(resolvePath);
-      refuseArchiveWrite(...paths);
-      for (const path of paths) {
-        if (isRootPath(path)) throw new CoreError("Die Wurzel kann nicht entfernt werden", "invalidPath");
-        need(path);
-      }
-      const job = newJob(describe("Papierkorb", paths), 0, null, titleOf("trash", paths));
-      const pairs: [string, string][] = [];
-      for (const path of paths) {
-        const node = need(path);
-        need(parentOf(path)).children?.delete(basename(path));
-        let key = `trash://${job.id}/${basename(path)}`;
-        for (let n = 2; trashed.has(key); n += 1) key = `trash://${job.id}/${basename(path)} (${n})`;
-        trashed.set(key, { originalPath: path, node });
-        pairs.push([path, key]);
-        changed(parentOf(path));
-      }
-      recordUndo("trash", pairs);
-      publish(job.id, { state: "done", filesDone: paths.length });
-      return job.id;
-    },
+    trash: items => trashItems(items, false),
 
     // Wiederherstellen per Papierkorb-Schlüssel (`trash://<Auftrag>/<Name>`) oder Originalpfad.
     async restoreFromTrash(items): Promise<void> {
@@ -3051,7 +3070,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       for (const item of items) {
         if (item.oldName !== item.newName) targetCount.set(item.newName, (targetCount.get(item.newName) ?? 0) + 1);
       }
-      const movers: RenameItem[] = [];
+      let movers: RenameItem[] = [];
+      const skipped = new Map<string, string>();
       const missing: string[] = [];
       for (const item of items) {
         const oldPath = join(folderPath, item.oldName);
@@ -3060,8 +3080,26 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         if (item.oldName === item.newName) continue;
         if ((targetCount.get(item.newName) ?? 0) > 1) {
           planFailures.set(oldPath, "Doppelter Zielname in der Auswahl");
-        } else if (!dir.children?.has(item.oldName)) missing.push(oldPath);
-        else movers.push(item);
+        } else {
+          const entry = dir.children?.get(item.oldName)?.entry;
+          if (!entry || (item.expected && (entry.kind !== item.expected.kind || entry.size !== item.expected.size || entry.modified !== item.expected.modified))) {
+            if (item.expected) skipped.set(item.oldName, entry ? "Die Quelle hat sich seit der Prüfung geändert" : "Die Quelle fehlt");
+            else missing.push(oldPath);
+          } else movers.push(item);
+        }
+      }
+      if (skipped.size) {
+        const key = check.profile === "compatible" ? (name: string) => name.toLowerCase() : (name: string) => name;
+        const byTarget = new Map(movers.map(item => [key(item.newName), item.oldName]));
+        const queue = [...skipped.keys()];
+        for (const old of queue) {
+          const dependent = byTarget.get(key(old));
+          if (dependent && !skipped.has(dependent)) {
+            skipped.set(dependent, "Eine abhängige Quelle hat sich geändert");
+            queue.push(dependent);
+          }
+        }
+        movers = movers.filter(item => !skipped.has(item.oldName));
       }
       const renamedNames = new Set(movers.map((item) => item.oldName));
       for (const item of movers) {
@@ -3091,6 +3129,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       publish(job.id, {
         state: failed.length > 0 && lifted.length === 0 ? "failed" : "done",
         filesDone: lifted.length,
+        donePaths: lifted.map(({ item }) => join(folderPath, item.newName)),
+        skipped: [...skipped.keys()].map(name => join(folderPath, name)),
+        warnings: [...skipped].map(([name, message]) => ({ path: join(folderPath, name), message })),
         failed,
       });
       return job.id;
@@ -3490,14 +3531,23 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!searches.delete(id)) throw searchGone();
     },
 
-    async planSync(compareId, mode, options, selection): Promise<SyncPlan> {
+    async planSync(compareId, mode, options, selection, baseToken): Promise<SyncPlan> {
       if (!["leftToRight", "rightToLeft", "mirror"].includes(mode)) {
         throw new CoreError("Ungültige Eingabe: Abgleichsart", "invalidInput");
       }
       const result = compares.get(compareId);
       if (!result) throw compareGone();
-      let plan = buildPlan(result, mode, options);
-      if (selection) plan = selectActions(plan, selection);
+      const base = baseToken ? syncPlans.get(baseToken) : undefined;
+      if (baseToken && base?.compareId !== compareId) throw planGone();
+      let plan = base ?? buildPlan(result, mode, options);
+      if (selection || base) plan = selectActions(plan, selection ?? []);
+      if (base && (plan.actions.length !== selection?.length || new Set(selection).size !== selection.length)) {
+        throw new CoreError("Die Auswahl stimmt nicht mit dem Plan überein", "invalidInput");
+      }
+      if (baseToken && base) {
+        syncPlans.delete(baseToken);
+        syncPlans.set(baseToken, base);
+      }
       plan.token = `sync-${nextSyncPlan++}-${Math.random().toString(36).slice(2, 10)}`;
       syncPlans.set(plan.token, plan);
       while (syncPlans.size > MAX_SYNC_PLANS) syncPlans.delete(syncPlans.keys().next().value!);
