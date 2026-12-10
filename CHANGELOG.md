@@ -3,6 +3,12 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [0.6.1] - 2026-12-10
+
+### Fixed
+
+- On exit the session was saved incorrectly when a window only had Trash, server or plugin tabs open. The next start showed the message ‘The settings were repaired’. This no longer happens.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

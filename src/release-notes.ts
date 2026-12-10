@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.6.1": {
+    date: "2026-12-10",
+    de: {
+      new: [],
+      improved: [],
+      fixed: ["Beim Beenden wurde die Sitzung falsch gespeichert, wenn in einem Fenster nur Papierkorb-, Server- oder Plugin-Reiter offen waren. Beim nächsten Start erschien die Meldung „Die Einstellungen wurden repariert“. Das passiert jetzt nicht mehr."],
+    },
+    en: {
+      new: [],
+      improved: [],
+      fixed: ["On exit the session was saved incorrectly when a window only had Trash, server or plugin tabs open. The next start showed the message ‘The settings were repaired’. This no longer happens."],
+    },
+  },
   "0.6.0": {
     date: "2026-12-10",
     de: {
