@@ -858,7 +858,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const trackOver = (event: globalThis.DragEvent): void => { overShift = event.shiftKey; };
   function replayInternalDrop(x: number, y: number): void {
     const target = document.elementFromPoint(x, y);
-    if (target) target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey: overShift }));
+    if (target) target.dispatchEvent(new (typeof DragEvent === "function" ? DragEvent : MouseEvent)("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey: overShift }));
   }
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
@@ -1714,7 +1714,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!selectionOf(w).selected.has(entry.name)) select(w, (s, entries) => sel.click(s, entries, index));
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
     const dir = activeTabOf(get(), w).path;
-    return inArchive(w) || parseRemotePath(dir) ? [] : targetPaths(w);
+    const paths = inArchive(w) || parseRemotePath(dir) ? [] : targetPaths(w);
+    // Rust ersetzt damit die uri-list für mehrere Dateien (WebKitGTK reicht aus setData nur eine Adresse durch).
+    if (paths.length > 1) void api.dragOutSet(paths).catch(() => {});
+    return paths;
   }
   function dragOver(w: WinIdx, shift: boolean, x: number, y: number): void {
     const drag = get().drag;
@@ -1729,6 +1732,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   const dragEnd = (): void => {
     cancelSpring();
+    if (get().drag && !get().drag?.external) void api.dragOutSet([]).catch(() => {});
     if (get().drag) dispatch({ type: "drag", drag: null });
   };
   function drop(w: WinIdx, shift: boolean): void {

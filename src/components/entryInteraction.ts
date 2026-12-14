@@ -30,8 +30,10 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
       if (event.dataTransfer) {
         event.dataTransfer.effectAllowed = "copyMove";
         event.dataTransfer.setData("text/plain", entry.name);
-        // Andere Programme (Dolphin, Telegram ...) nehmen Dateien über text/uri-list an; Pfade prozent-kodiert (RFC 3986).
-        if (paths.length > 0) event.dataTransfer.setData("text/uri-list", paths.map((p) => "file://" + p.split("/").map(encodeURIComponent).join("/")).join("\r\n"));
+        // Andere Programme (Dolphin, Telegram ...) nehmen Dateien über text/uri-list an. WebKitGTK reicht hier nur EINE
+        // Adresse durch (mehrere Zeilen würden zu einer URL verklebt): die erste, prozent-kodiert; bei mehreren Dateien
+        // setzt der Rust-Handler `drag_out` beim Abholen die vollständige Liste (siehe controller.dragStart).
+        if (paths.length > 0) event.dataTransfer.setData("text/uri-list", "file://" + paths[0]!.split("/").map(encodeURIComponent).join("/"));
       }
     },
     onDragEnd: () => controller.dragEnd(),

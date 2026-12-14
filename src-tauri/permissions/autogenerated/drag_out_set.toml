@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-drag-out-set"
+description = "Enables the drag_out_set command without any pre-configured scope."
+commands.allow = ["drag_out_set"]
+
+[[permission]]
+identifier = "deny-drag-out-set"
+description = "Denies the drag_out_set command without any pre-configured scope."
+commands.deny = ["drag_out_set"]

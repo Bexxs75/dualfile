@@ -149,6 +149,7 @@ const COMMANDS: &[&str] = &[
     "log_open_folder",
     "report_issue_url",
     "log_frontend",
+    "drag_out_set",
 ];
 
 fn main() {
