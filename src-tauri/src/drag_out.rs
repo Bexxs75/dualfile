@@ -22,7 +22,11 @@ impl DragOut {
         *self.paths.lock().unwrap_or_else(|e| e.into_inner()) = paths;
         // The portal key must outlive the drag: Qt/KDE targets fetch the files only after their drop menu ("Copy here").
         // So it is stopped when the next drag starts (or when the app ends and the D-Bus connection closes).
-        let old = if starting { self.key.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
+        let old = if starting {
+            self.key.lock().unwrap_or_else(|e| e.into_inner()).take()
+        } else {
+            None
+        };
         #[cfg(target_os = "linux")]
         if let Some(key) = old {
             stop_transfer(&key);
@@ -40,7 +44,11 @@ fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
     let (paths, uris): (Vec<_>, Vec<_>) = paths
         .iter()
         .filter(|p| p.starts_with('/') && !p.contains('\0'))
-        .filter_map(|p| gtk::glib::filename_to_uri(p, None).ok().map(|u| (p.as_str(), u.to_string())))
+        .filter_map(|p| {
+            gtk::glib::filename_to_uri(p, None)
+                .ok()
+                .map(|u| (p.as_str(), u.to_string()))
+        })
         .unzip();
     (!uris.is_empty()).then_some((paths, uris))
 }
@@ -48,7 +56,9 @@ fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
 fn existing_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
     let (paths, uris) = local_selection(paths)?;
     let m = paths.len();
-    let (paths, uris): (Vec<_>, Vec<_>) = paths.into_iter().zip(uris)
+    let (paths, uris): (Vec<_>, Vec<_>) = paths
+        .into_iter()
+        .zip(uris)
         .filter(|(path, _)| std::fs::symlink_metadata(path).is_ok())
         .unzip();
     let n = m - paths.len();
@@ -227,16 +237,31 @@ mod tests {
     fn selection_requires_at_least_one_local_absolute_path() {
         assert!(local_selection(&[]).is_none());
         assert!(local_selection(&[
-            "relative".into(), "sftp:x!/a".into(), "archive:/tmp/a.zip!/a".into(),
-            "trash:".into(), "/invalid\0name".into(),
-        ]).is_none());
+            "relative".into(),
+            "sftp:x!/a".into(),
+            "archive:/tmp/a.zip!/a".into(),
+            "trash:".into(),
+            "/invalid\0name".into(),
+        ])
+        .is_none());
         assert!(local_selection(&["/home/t/file.txt".into()]).is_some());
 
         let path = "/home/t/mit leer#zeichen %äö.txt";
-        let mixed = ["sftp:x!/a".into(), path.into(), "relative".into(), "/home/t/folder".into()];
+        let mixed = [
+            "sftp:x!/a".into(),
+            path.into(),
+            "relative".into(),
+            "/home/t/folder".into(),
+        ];
         let (paths, uris) = local_selection(&mixed).unwrap();
         assert_eq!(paths, [path, "/home/t/folder"]);
-        assert_eq!(uris, ["file:///home/t/mit%20leer%23zeichen%20%25%C3%A4%C3%B6.txt", "file:///home/t/folder"]);
+        assert_eq!(
+            uris,
+            [
+                "file:///home/t/mit%20leer%23zeichen%20%25%C3%A4%C3%B6.txt",
+                "file:///home/t/folder"
+            ]
+        );
     }
 
     #[test]
@@ -248,11 +273,17 @@ mod tests {
         let file = file.to_str().unwrap();
         let missing = missing.to_str().unwrap();
         let folder = dir.path().to_str().unwrap();
-        let reported = ["relative".into(), file.into(), missing.into(), folder.into()];
+        let reported = [
+            "relative".into(),
+            file.into(),
+            missing.into(),
+            folder.into(),
+        ];
 
         assert_eq!(
             existing_selection(&reported),
-            local_selection(&[file.into(), folder.into()]).map(|(_, uris)| (vec![file, folder], uris))
+            local_selection(&[file.into(), folder.into()])
+                .map(|(_, uris)| (vec![file, folder], uris))
         );
         assert!(existing_selection(&[missing.into()]).is_none());
     }
@@ -277,6 +308,9 @@ mod tests {
     fn portal_key_fails_before_dbus_when_no_file_can_be_opened() {
         let state = DragOut::default();
         let error = portal_key(&state, &["/invalid\0name"]).unwrap_err();
-        assert_eq!(error.to_string(), "no files could be opened for portal transfer");
+        assert_eq!(
+            error.to_string(),
+            "no files could be opened for portal transfer"
+        );
     }
 }
