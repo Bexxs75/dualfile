@@ -848,9 +848,24 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const folder = entry && entry.kind === "dir" && entry.name !== ".." ? { name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) } : null;
     return { w, folder };
   }
+  /**
+   * Der interne Drag trägt text/uri-list, damit andere Programme die Dateien annehmen. Tauri/wry hält Drops mit
+   * uri-list im eigenen Fenster dann als „native Drops“ fest, und das HTML5-drop-Ereignis bleibt aus. Es wird
+   * deshalb aus dem nativen Drop nachgereicht: auf das Element unter dem Zeiger, mit der zuletzt gesehenen
+   * Umschalttaste (Capture am Fenster, vor den React-Handlern). Die drop-Handler prüfen selbst, ob das Ziel gilt.
+   */
+  let overShift = false;
+  const trackOver = (event: globalThis.DragEvent): void => { overShift = event.shiftKey; };
+  function replayInternalDrop(x: number, y: number): void {
+    const target = document.elementFromPoint(x, y);
+    if (target) target.dispatchEvent(new (typeof DragEvent === "function" ? DragEvent : MouseEvent)("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey: overShift }));
+  }
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
-    if (drag && !drag.external) return; // internal drags use the HTML5 path
+    if (drag && !drag.external) { // internal drags use the HTML5 path; wry swallows the final drop, so replay it
+      if (event.type === "drop") replayInternalDrop(event.x, event.y);
+      return;
+    }
     if (event.type === "leave") { if (drag) dispatch({ type: "drag", drag: null }); return; }
     const target = nativeTarget(event.x, event.y);
     if (event.type === "over") {
@@ -1687,13 +1702,22 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (event.key === "Escape" && drag && !drag.external) dragEnd();
   }
 
-  function dragStart(w: WinIdx, index: number): void {
+  /**
+   * Startet den internen Drag; liefert die Pfade der gezogenen Einträge für den Drag in andere Programme
+   * (text/uri-list). Nur echte lokale Pfade: Archiv, Papierkorb und Remote-Ordner liefern nichts.
+   */
+  function dragStart(w: WinIdx, index: number): string[] {
     cancelSpring();
     const entry = entriesOf(w)[index];
-    if (!entry || entry.name === "..") return;
+    if (!entry || entry.name === "..") return [];
     dispatch({ type: "active", w });
     if (!selectionOf(w).selected.has(entry.name)) select(w, (s, entries) => sel.click(s, entries, index));
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
+    const dir = activeTabOf(get(), w).path;
+    const paths = inArchive(w) || parseRemotePath(dir) ? [] : targetPaths(w);
+    // Rust liefert die vollständige uri-list und den Portal-Schlüssel.
+    if (paths.length > 0) void api.dragOutSet(paths).catch(() => {});
+    return paths;
   }
   function dragOver(w: WinIdx, shift: boolean, x: number, y: number): void {
     const drag = get().drag;
@@ -1708,6 +1732,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   const dragEnd = (): void => {
     cancelSpring();
+    if (get().drag && !get().drag?.external) void api.dragOutSet([]).catch(() => {});
     if (get().drag) dispatch({ type: "drag", drag: null });
   };
   function drop(w: WinIdx, shift: boolean): void {
@@ -2087,6 +2112,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       window.addEventListener("focus", focusPlaces);
       document.addEventListener("visibilitychange", visibilityPlaces);
       document.addEventListener("keydown", dragKey, true);
+      window.addEventListener("dragover", trackOver, true);
       later(pollPlaces, 60000);
       await Promise.all([refreshPlaces(), refreshDiscovery()]);
       lastSaved = currentSnapshot();
@@ -2118,6 +2144,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     disposed = true;
     cancelSpring();
     document.removeEventListener("keydown", dragKey, true);
+    window.removeEventListener("dragover", trackOver, true);
     window.removeEventListener("focus", focusPlaces);
     document.removeEventListener("visibilitychange", visibilityPlaces);
     void api.placesSetVisible(false).catch(() => {});

@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.7.0": {
+    date: "2026-12-14",
+    de: {
+      new: ["Ziehe eine oder mehrere lokale Dateien und Ordner aus einem Dualfile-Fenster in Programme wie Nautilus, Dolphin, Firefox oder Kate. Das geht unter Linux auf KDE und GNOME mit X11 und Wayland. Das Zielprogramm erhält die Dateien und Ordner. Ein Textfeld erhält die Dateiadresse (file://…) anstelle des Dateinamens. Einträge in Archiven, auf Servern (SFTP, WebDAV, FTP, SMB) und im Papierkorb lassen sich nicht herausziehen."],
+      improved: [],
+      fixed: [],
+    },
+    en: {
+      new: ["Drag one or more local files and folders from a Dualfile window into apps like Nautilus, Dolphin, Firefox or Kate. This works on Linux with KDE and GNOME on X11 and Wayland. The receiving app gets the files and folders. A text field receives the file address (file://…) in place of the file name. Entries in archives, on servers (SFTP, WebDAV, FTP, SMB) and in the trash cannot be dragged out."],
+      improved: [],
+      fixed: [],
+    },
+  },
   "0.6.1": {
     date: "2026-12-10",
     de: {

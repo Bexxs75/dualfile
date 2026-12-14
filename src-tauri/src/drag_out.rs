@@ -1,0 +1,316 @@
+//! Dateien aus dem Fenster in andere Programme ziehen (Spike #129).
+//!
+//! Der Drag selbst bleibt der HTML5-Drag der Oberfläche: WebKit startet ihn bei der echten Mausgeste (unter
+//! Wayland braucht ein Drag deren Seriennummer, darum wird hier keiner eigenhändig gestartet). WebKitGTK gibt
+//! aber über `DataTransfer.setData("text/uri-list")` nur EINE Adresse weiter (die Zeilen werden zu einer URL
+//! verklebt). Die Oberfläche meldet deshalb die Pfade des laufenden Drags (`drag_out_set`); ein
+//! `drag-data-get`-Handler, der NACH dem von WebKit läuft, ersetzt die uri-list durch alle Pfade.
+
+use std::sync::{Arc, Mutex};
+
+/// Pfade des gerade laufenden Drags; leer, wenn keiner läuft.
+#[derive(Default)]
+pub struct DragOut {
+    paths: Mutex<Vec<String>>,
+    /// Portal transfer key of the running drag (created on first request, reused, stopped at the end).
+    key: Mutex<Option<String>>,
+}
+
+impl DragOut {
+    pub fn set(&self, paths: Vec<String>) {
+        let starting = !paths.is_empty();
+        *self.paths.lock().unwrap_or_else(|e| e.into_inner()) = paths;
+        // The portal key must outlive the drag: Qt/KDE targets fetch the files only after their drop menu ("Copy here").
+        // So it is stopped when the next drag starts (or when the app ends and the D-Bus connection closes).
+        let old = if starting {
+            self.key.lock().unwrap_or_else(|e| e.into_inner()).take()
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(key) = old {
+            stop_transfer(&key);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = old;
+    }
+    pub fn get(&self) -> Vec<String> {
+        self.paths.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Nur absolute lokale Pfade; Prozent-Kodierung übernimmt `glib::filename_to_uri`.
+fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
+    let (paths, uris): (Vec<_>, Vec<_>) = paths
+        .iter()
+        .filter(|p| p.starts_with('/') && !p.contains('\0'))
+        .filter_map(|p| {
+            gtk::glib::filename_to_uri(p, None)
+                .ok()
+                .map(|u| (p.as_str(), u.to_string()))
+        })
+        .unzip();
+    (!uris.is_empty()).then_some((paths, uris))
+}
+
+fn existing_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
+    let (paths, uris) = local_selection(paths)?;
+    let m = paths.len();
+    let (paths, uris): (Vec<_>, Vec<_>) = paths
+        .into_iter()
+        .zip(uris)
+        .filter(|(path, _)| std::fs::symlink_metadata(path).is_ok())
+        .unzip();
+    let n = m - paths.len();
+    if n > 0 {
+        eprintln!("drag-out: {n} of {m} paths no longer exist");
+    }
+    (!paths.is_empty()).then_some((paths, uris))
+}
+
+#[tauri::command]
+pub fn drag_out_set(state: tauri::State<'_, Arc<DragOut>>, paths: Vec<String>) {
+    state.set(paths);
+}
+
+/// Registers the files with the document portal (org.freedesktop.portal.FileTransfer) and returns the transfer key.
+#[cfg(target_os = "linux")]
+fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::Error>> {
+    // The portal ties a transfer to the D-Bus connection that started it: keep one for the app's lifetime.
+    static CONNECTION: std::sync::OnceLock<zbus::blocking::Connection> = std::sync::OnceLock::new();
+    if CONNECTION.get().is_none() {
+        let _ = CONNECTION.set(zbus::blocking::Connection::session()?);
+    }
+    let connection = CONNECTION.get().ok_or("no session bus")?;
+    Ok(zbus::blocking::Proxy::new(
+        connection,
+        "org.freedesktop.portal.Documents",
+        "/org/freedesktop/portal/documents",
+        "org.freedesktop.portal.FileTransfer",
+    )?)
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn stop_transfer(key: &str) {
+    if let Ok(proxy) = portal_proxy() {
+        let _ = proxy.call::<_, _, ()>("StopTransfer", &(key,));
+    }
+}
+
+// Unit tests exercise the key lifetime without contacting the session bus.
+#[cfg(all(target_os = "linux", test))]
+fn stop_transfer(_key: &str) {}
+
+#[cfg(target_os = "linux")]
+fn portal_key(state: &DragOut, paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    use std::collections::HashMap;
+    use std::os::fd::{AsFd, OwnedFd};
+    use zbus::zvariant::{Fd, Value};
+    if let Some(key) = state.key.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(key);
+    }
+    let owned: Vec<OwnedFd> = paths.iter().filter_map(|p| open_path(p)).collect();
+    if owned.is_empty() {
+        return Err("no files could be opened for portal transfer".into());
+    }
+    let proxy = portal_proxy()?;
+    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+    options.insert("writable", false.into());
+    options.insert("autostop", false.into());
+    let key: String = proxy.call("StartTransfer", &(options,))?;
+    let fds: Vec<Fd<'_>> = owned.iter().map(|fd| Fd::from(fd.as_fd())).collect();
+    let none: HashMap<&str, Value<'_>> = HashMap::new();
+    proxy.call::<_, _, ()>("AddFiles", &(key.as_str(), fds, none))?;
+    *state.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
+    Ok(key)
+}
+
+/// O_PATH works for files and folders alike and needs no read permission on the content.
+#[cfg(target_os = "linux")]
+fn open_path(path: &str) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let c = std::ffi::CString::new(path).ok()?;
+    // SAFETY: plain open(2); the descriptor is owned right away.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use gtk::glib::translate::{from_glib_borrow, ToGlibPtr};
+    use gtk::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn data_get(
+        _widget: *mut gtk::ffi::GtkWidget,
+        _context: *mut gtk::gdk::ffi::GdkDragContext,
+        data: *mut gtk::ffi::GtkSelectionData,
+        _info: u32,
+        _time: u32,
+        user: gtk::glib::ffi::gpointer,
+    ) {
+        let state: &DragOut = &*(user as *const Arc<DragOut>);
+        let selection: gtk::glib::translate::Borrowed<gtk::SelectionData> = from_glib_borrow(data);
+        let paths = state.get();
+        let target = selection.target();
+        let Some((paths, uris)) = existing_selection(&paths) else {
+            // Never hand out the frontend's placeholder URI (dualfile-drag:out).
+            if matches!(target.name().as_str(), "text/uri-list" | "_NETSCAPE_URL") {
+                selection.set(&target, 8, b"");
+            }
+            return;
+        };
+        match target.name().as_str() {
+            // WebKit fills this from the placeholder URL; give the first real file instead.
+            "_NETSCAPE_URL" => {
+                let name = paths[0].rsplit('/').next().unwrap_or_default();
+                selection.set(&target, 8, format!("{}\n{}", uris[0], name).as_bytes());
+            }
+            "text/uri-list" => {
+                let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
+                selection.set_uris(&refs);
+            }
+            // Plain text: the URIs, one per line (as Dolphin does), so Firefox & Co. do not treat a bare file name as a URL.
+            "text/plain" | "text/plain;charset=utf-8" | "UTF8_STRING" | "STRING" => {
+                selection.set_text(&uris.join("\n"));
+            }
+            // KDE/Qt (and GTK 4) prefer the portal target, which needs a transfer key.
+            "application/vnd.portal.filetransfer" | "application/vnd.portal.files" => {
+                match portal_key(state, &paths) {
+                    Ok(key) => {
+                        selection.set(&selection.target(), 8, key.as_bytes());
+                    }
+                    // This target keeps WebKit's data; URI list and plain text still work.
+                    Err(error) => eprintln!("drag-out: portal transfer failed: {error}"),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Hängt den Handler hinter den von WebKit (`G_CONNECT_AFTER`; WebKit setzt die Daten im Klassen-Handler).
+    pub fn install(window: &tauri::WebviewWindow, state: Arc<DragOut>) {
+        if INSTALLED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let _ = window.with_webview(move |webview| {
+            let widget: gtk::Widget = webview.inner().clone().upcast();
+            let user = Box::into_raw(Box::new(state)) as gtk::glib::ffi::gpointer;
+            // SAFETY: data_get matches the GTK drag-data-get C signature, including the user data argument.
+            // The Box<Arc<DragOut>> is intentionally leaked so user data stays valid for the webview's lifetime.
+            // Setup installs this handler once for the "main" window, with INSTALLED guarding duplicate calls.
+            unsafe {
+                gtk::glib::gobject_ffi::g_signal_connect_data(
+                    ToGlibPtr::<*mut gtk::ffi::GtkWidget>::to_glib_none(&widget).0 as *mut _,
+                    c"drag-data-get".as_ptr(),
+                    Some(std::mem::transmute::<
+                        unsafe extern "C" fn(
+                            *mut gtk::ffi::GtkWidget,
+                            *mut gtk::gdk::ffi::GdkDragContext,
+                            *mut gtk::ffi::GtkSelectionData,
+                            u32,
+                            u32,
+                            gtk::glib::ffi::gpointer,
+                        ),
+                        unsafe extern "C" fn(),
+                    >(data_get)),
+                    user,
+                    None,
+                    gtk::glib::gobject_ffi::G_CONNECT_AFTER,
+                );
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::install;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_requires_at_least_one_local_absolute_path() {
+        assert!(local_selection(&[]).is_none());
+        assert!(local_selection(&[
+            "relative".into(),
+            "sftp:x!/a".into(),
+            "archive:/tmp/a.zip!/a".into(),
+            "trash:".into(),
+            "/invalid\0name".into(),
+        ])
+        .is_none());
+        assert!(local_selection(&["/home/t/file.txt".into()]).is_some());
+
+        let path = "/home/t/mit leer#zeichen %äö.txt";
+        let mixed = [
+            "sftp:x!/a".into(),
+            path.into(),
+            "relative".into(),
+            "/home/t/folder".into(),
+        ];
+        let (paths, uris) = local_selection(&mixed).unwrap();
+        assert_eq!(paths, [path, "/home/t/folder"]);
+        assert_eq!(
+            uris,
+            [
+                "file:///home/t/mit%20leer%23zeichen%20%25%C3%A4%C3%B6.txt",
+                "file:///home/t/folder"
+            ]
+        );
+    }
+
+    #[test]
+    fn existing_selection_keeps_paths_and_uris_in_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file name");
+        let missing = dir.path().join("missing");
+        std::fs::write(&file, "").unwrap();
+        let file = file.to_str().unwrap();
+        let missing = missing.to_str().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let reported = [
+            "relative".into(),
+            file.into(),
+            missing.into(),
+            folder.into(),
+        ];
+
+        assert_eq!(
+            existing_selection(&reported),
+            local_selection(&[file.into(), folder.into()])
+                .map(|(_, uris)| (vec![file, folder], uris))
+        );
+        assert!(existing_selection(&[missing.into()]).is_none());
+    }
+
+    #[test]
+    fn transfer_key_survives_drag_end_until_the_next_start() {
+        let state = DragOut::default();
+        state.set(vec!["/first".into()]);
+        assert_eq!(state.get(), ["/first"]);
+        *state.key.lock().unwrap() = Some("old-key".into());
+
+        state.set(vec![]);
+        assert!(state.get().is_empty());
+        assert_eq!(state.key.lock().unwrap().as_deref(), Some("old-key"));
+
+        state.set(vec!["/next".into(), "/another".into()]);
+        assert!(state.key.lock().unwrap().is_none());
+        assert_eq!(state.get(), ["/next", "/another"]);
+    }
+
+    #[test]
+    fn portal_key_fails_before_dbus_when_no_file_can_be_opened() {
+        let state = DragOut::default();
+        let error = portal_key(&state, &["/invalid\0name"]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "no files could be opened for portal transfer"
+        );
+    }
+}

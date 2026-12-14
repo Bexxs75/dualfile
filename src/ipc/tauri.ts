@@ -148,6 +148,7 @@ export function createTauriApi(): DualfileApi {
     dupesClose: (id) => call("dupes_close", { id }),
     dupesSuggest: (id, rule, folder) => call("dupes_suggest", { id, rule, folder }),
     dupesTrash: (id, choices) => call("dupes_trash", { id, choices }),
+    dragOutSet: (paths) => call("drag_out_set", { paths }),
     appCloseNow: () => call("app_close_now"),
     appConfirmClose: () => call("app_confirm_close"),
     answerItemError: (jobId, decision) => call("answer_item_error", { jobId, decision }),

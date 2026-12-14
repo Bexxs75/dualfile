@@ -42,6 +42,7 @@ Dualfile is a two-pane file manager for Linux with tabs, keyboard controls and b
 ## Features
 
 - Two panes with tabs, bookmarks, filtering, hidden-file controls and keyboard navigation.
+- Drag local files and folders from Dualfile into other Linux apps on X11 and Wayland.
 - Copy, move, rename and delete with background jobs, pause/resume, progress and configurable SHA-256 transfer verification. Trash and permanent deletion are separate actions.
 - Undo and operation history where supported; not every operation is reversible.
 - ZIP, 7Z and TAR archives (including GZ/BZ2/XZ); RAR read support through an external helper. Search and file previews.

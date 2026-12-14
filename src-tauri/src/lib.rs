@@ -19,6 +19,7 @@ mod desktop_entry;
 mod devices;
 mod diagnostics;
 mod discovery;
+mod drag_out;
 mod exclusions;
 #[cfg(target_os = "linux")]
 mod filemanager1;
@@ -92,6 +93,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     places::start(app.handle().clone(), places.clone());
     app.manage(places);
     app.manage(Arc::new(settings_window::SettingsRelay::default()));
+    let drag_out = Arc::new(drag_out::DragOut::default());
+    app.manage(drag_out.clone());
+    #[cfg(target_os = "linux")]
+    if let Some(window) = app.get_webview_window("main") {
+        drag_out::install(&window, drag_out);
+    }
     // Title bar / task bar icon (X11 and XWayland; Wayland desktops take
     // it from the start-menu entry that matches the application id).
     if let (Some(window), Some(icon)) = (app.get_webview_window("main"), app.default_window_icon())
@@ -455,6 +462,7 @@ pub fn run() {
             diagnostics::log_open_folder,
             diagnostics::report_issue_url,
             diagnostics::log_frontend,
+            drag_out::drag_out_set,
         ])
         .build(tauri::generate_context!())
         .expect("Dualfile konnte nicht gestartet werden");

@@ -115,6 +115,7 @@
     "allow-log-open-folder",
     "allow-report-issue-url",
     "allow-log-frontend",
+    "allow-drag-out-set",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-is-maximized",

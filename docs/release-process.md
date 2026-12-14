@@ -27,8 +27,27 @@ Das Gast-Skript setzt die Sitzungsumgebung selbst: unter GNOME/Wayland `DISPLAY=
 
 Bei Änderungen an Updater, Datenformat, Remote-Protokollen oder Terminal reicht das nicht: zusätzlich von Hand testen (Update von der Vorversion, betroffene Funktion; Hinweise in `docs/release-checklist.md`). KDE nutzt Wayland; X11- und Autostart-Fälle sind nicht Teil des Kurztests. Stolpersteine: der Prozess heißt klein `dualfile`; eine noch laufende Instanz lässt neue Starts mit Exit 0 enden.
 
+## Drag-out-Test
+
+Für Releases, die den nativen Datei-Drag aus Dualfile in andere Programme berühren (Forgejo #129, `src-tauri/src/drag_out.rs`, `src/components/entryInteraction.ts`), und vor jedem Release, das ihn enthält: `scripts/vmtest-dragout.sh` auf dem Host der Test-VMs (Ahsoka, `/mnt/nvme2/vms/linux`; anderer Ort über `VMSH=<pfad>/vm.sh`). Das Binary ist das AppImage aus dem Entwurf (oder ein Roh-Build mit `--features tauri/custom-protocol`). Eine VM zur Zeit, Aufruf mit `bash` (Fremdshell kann fish sein):
+
+    bash scripts/vmtest-dragout.sh kubuntu-kde  Dualfile-X.Y.Z-x86_64.AppImage x11     ./austausch/drag-kde-x11
+    bash scripts/vmtest-dragout.sh kubuntu-kde  Dualfile-X.Y.Z-x86_64.AppImage wayland  ./austausch/drag-kde-wl
+    bash scripts/vmtest-dragout.sh ubuntu-gnome Dualfile-X.Y.Z-x86_64.AppImage wayland  ./austausch/drag-gnome-wl
+    bash scripts/vmtest-dragout.sh ubuntu-gnome Dualfile-X.Y.Z-x86_64.AppImage x11      ./austausch/drag-gnome-xorg
+
+Das Skript startet die VM, wechselt die Sitzung (`vm.sh <vm> session wayland|x11`), kopiert Binary und die Gast-Helfer aus `scripts/vmtest-dragout/` (uinput-Dienst `uind.py`, Client `uin.py`, `guest.sh`), startet Dualfile mit leerem XDG-Ordner und dem Testbaum `~/quelle` (`test1-4.txt`, `ordner1/in.txt`) und Nautilus (GNOME) bzw. Dolphin (KDE) auf `~/ziel`. Geprüft wird mit Soll/Ist-Vergleich im Gast (Dateiliste per `find`, Inhalt per `cmp` gegen die Quelle), je Fall ein Screenshot im Ergebnisordner:
+
+- Drag-out nach Nautilus/Dolphin: 1 Datei, 1 Ordner (mit Inhalt), 3 Dateien, Mischauswahl (Ordner + 4 Dateien), 2 Einzeldateien hintereinander in dasselbe Fenster; danach ist die Quelle unverändert (nur kopiert). Zusätzlich je Fall die Portal-Aufrufe (`StartTransfer`, `AddFiles`, `RetrieveFiles`) aus `busctl --user monitor`.
+- Regression interner Drag: Datei auf einen Ordner der anderen Pane; der Kopierdialog wird bestätigt, danach muss die Datei im Zielordner liegen (maschinell). Dass der Dialog sichtbar war und die Fenster richtig liegen, ist nur **Sichtprüfung** per Screenshot (Zeilen mit `SICHT`); schlagen Fälle fehl, zuerst `*-0-layout.png` ansehen.
+
+Exit 0 = alle `OK`-Zeilen, `== 0 FAIL`; zuletzt fährt das Skript die VM herunter und belegt das (`KEEP_VM=1` lässt sie für die Fehlersuche an). Voraussetzungen: Test-VMs wie beim Kurz-VM-Test, `sudo` in der VM ohne Passwort (ACL auf `/dev/uinput`), `xdotool` in der VM; pro Lauf rund 5 Minuten.
+
+Bekannte Artefakte (kein Dualfile-Fehler, siehe `docs/plans/spike-drag-out.md`): VNC-Drags sind für Drag-Tests unbrauchbar (Dolphin: „Invalid transfer“), darum Maus per uinput (Wayland) bzw. `xdotool` (X11; uinput löst in WebKit unter X11 keinen Drag aus); Dolphin nimmt in einem leeren Zielordner nichts an (Platzhalterdatei `_platzhalter.txt`); ein uinput-Klick auf „Copy Here“ im Dolphin-Menü wirkt nur beim ersten Mal (Taste `c` per VNC); `/tmp/uind.sock` muss für den Testnutzer beschreibbar sein (chmod 666 im Gast-Skript); die Fensteraufteilung unter Wayland kommt von KWin-Regeln (KDE) bzw. der versetzten mutter-Stapelung mit per gsettings vergrößertem Nautilus (GNOME) und ist nicht maschinell belegt; eine noch laufende Dualfile-Instanz im Gast (anderer Name, Flatpak) lässt den Start mit Exit 0 enden und der Lauf meldet „Dualfile-Start“ als FAIL. Nicht geprüft: Telegram, Firefox/Kate, Flatpak/Sandbox, menschliche Handbedienung.
+
 ## Werkzeug
 
 - `scripts/release-preflight.sh <pre|draft|post> X.Y.Z` (siehe oben), Voraussetzung `gh` angemeldet; Version nur `X.Y.Z` oder `X.Y.Z-N`, sonst Abbruch. Selbsttest: `scripts/test_release_preflight.sh` (läuft auch in der CI).
 - `scripts/check-release-notes.py X.Y.Z` (CHANGELOG-Abschnitt und `src/release-notes.ts`, Test: `scripts/test_check_release_notes.py`).
 - `scripts/vmtest-dualfile.sh <vm> <AppImage> [Ordner]`.
+- `scripts/vmtest-dragout.sh <vm> <Binary|AppImage> [wayland|x11] [Ordner]` (Drag-out-Test, siehe oben).

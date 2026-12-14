@@ -3190,6 +3190,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return "https://github.com/Bexxs75/dualfile/issues/new?title=&body=Dualfile";
     },
     async logFrontend(): Promise<void> {},
+    async dragOutSet(): Promise<void> {},
 
     async openExternal(path): Promise<void> {
       if (isRemotePath(path)) {
