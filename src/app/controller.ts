@@ -1715,8 +1715,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
     const dir = activeTabOf(get(), w).path;
     const paths = inArchive(w) || parseRemotePath(dir) ? [] : targetPaths(w);
-    // Rust ersetzt damit die uri-list für mehrere Dateien (WebKitGTK reicht aus setData nur eine Adresse durch).
-    if (paths.length > 1) void api.dragOutSet(paths).catch(() => {});
+    // Rust liefert die vollständige uri-list und den Portal-Schlüssel.
+    if (paths.length > 0) void api.dragOutSet(paths).catch(() => {});
     return paths;
   }
   function dragOver(w: WinIdx, shift: boolean, x: number, y: number): void {

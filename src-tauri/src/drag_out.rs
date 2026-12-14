@@ -36,12 +36,13 @@ impl DragOut {
 }
 
 /// Nur absolute lokale Pfade; Prozent-Kodierung übernimmt `glib::filename_to_uri`.
-fn uris(paths: &[String]) -> Vec<String> {
-    paths
+fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
+    let (paths, uris): (Vec<_>, Vec<_>) = paths
         .iter()
-        .filter(|p| p.starts_with('/'))
-        .filter_map(|p| gtk::glib::filename_to_uri(p, None).ok().map(|u| u.to_string()))
-        .collect()
+        .filter(|p| p.starts_with('/') && !p.contains('\0'))
+        .filter_map(|p| gtk::glib::filename_to_uri(p, None).ok().map(|u| (p.as_str(), u.to_string())))
+        .unzip();
+    (!uris.is_empty()).then_some((paths, uris))
 }
 
 #[tauri::command]
@@ -74,22 +75,22 @@ fn stop_transfer(key: &str) {
 }
 
 #[cfg(target_os = "linux")]
-fn portal_key(state: &DragOut, paths: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+fn portal_key(state: &DragOut, paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
     use std::collections::HashMap;
     use std::os::fd::{AsFd, OwnedFd};
     use zbus::zvariant::{Fd, Value};
     if let Some(key) = state.key.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok(key);
     }
+    let owned: Vec<OwnedFd> = paths.iter().filter_map(|p| open_path(p)).collect();
+    if owned.is_empty() {
+        return Err("no files could be opened for portal transfer".into());
+    }
     let proxy = portal_proxy()?;
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("writable", false.into());
     options.insert("autostop", false.into());
     let key: String = proxy.call("StartTransfer", &(options,))?;
-    let owned: Vec<OwnedFd> = paths
-        .iter()
-        .filter_map(|p| open_path(p))
-        .collect();
     let fds: Vec<Fd<'_>> = owned.iter().map(|fd| Fd::from(fd.as_fd())).collect();
     let none: HashMap<&str, Value<'_>> = HashMap::new();
     proxy.call::<_, _, ()>("AddFiles", &(key.as_str(), fds, none))?;
@@ -124,20 +125,19 @@ mod linux {
         let state: &DragOut = &*(user as *const Arc<DragOut>);
         let selection: gtk::glib::translate::Borrowed<gtk::SelectionData> = from_glib_borrow(data);
         let paths = state.get();
-        if paths.len() < 2 {
-            return; // one file: WebKit's own data is complete
-        }
+        let Some((paths, uris)) = local_selection(&paths) else {
+            return;
+        };
         match selection.target().name().as_str() {
             "text/uri-list" => {
-                let list = uris(&paths);
-                let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+                let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
                 selection.set_uris(&refs);
             }
             // Plain text: the URIs, one per line (as Dolphin does), so Firefox & Co. do not treat a bare file name as a URL.
             "text/plain" | "text/plain;charset=utf-8" | "UTF8_STRING" | "STRING" => {
-                selection.set_text(&uris(&paths).join("\n"));
+                selection.set_text(&uris.join("\n"));
             }
-            // KDE/Qt (and GTK 4) prefer the file-transfer portal key over the URI list; WebKit registered only the first file.
+            // KDE/Qt (and GTK 4) prefer the portal target, which needs a transfer key.
             "application/vnd.portal.filetransfer" | "application/vnd.portal.files" => {
                 match portal_key(state, &paths) {
                     Ok(key) => {
@@ -188,8 +188,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uris_are_percent_encoded_and_local_only() {
-        let list = uris(&["/home/t/mit leer#zeichen %äö.txt".into(), "relative".into(), "sftp:x!/a".into()]);
-        assert_eq!(list, vec!["file:///home/t/mit%20leer%23zeichen%20%25%C3%A4%C3%B6.txt".to_string()]);
+    fn selection_requires_at_least_one_local_absolute_path() {
+        assert!(local_selection(&[]).is_none());
+        assert!(local_selection(&[
+            "relative".into(), "sftp:x!/a".into(), "archive:/tmp/a.zip!/a".into(),
+            "trash:".into(), "/invalid\0name".into(),
+        ]).is_none());
+        assert!(local_selection(&["/home/t/file.txt".into()]).is_some());
+
+        let path = "/home/t/mit leer#zeichen %äö.txt";
+        let mixed = ["sftp:x!/a".into(), path.into(), "relative".into(), "/home/t/folder".into()];
+        let (paths, uris) = local_selection(&mixed).unwrap();
+        assert_eq!(paths, [path, "/home/t/folder"]);
+        assert_eq!(uris, ["file:///home/t/mit%20leer%23zeichen%20%25%C3%A4%C3%B6.txt", "file:///home/t/folder"]);
+    }
+
+    #[test]
+    fn portal_key_fails_before_dbus_when_no_file_can_be_opened() {
+        let state = DragOut::default();
+        let error = portal_key(&state, &["/invalid\0name"]).unwrap_err();
+        assert_eq!(error.to_string(), "no files could be opened for portal transfer");
     }
 }
