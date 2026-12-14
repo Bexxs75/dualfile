@@ -145,10 +145,20 @@ mod linux {
         let state: &DragOut = &*(user as *const Arc<DragOut>);
         let selection: gtk::glib::translate::Borrowed<gtk::SelectionData> = from_glib_borrow(data);
         let paths = state.get();
+        let target = selection.target();
         let Some((paths, uris)) = existing_selection(&paths) else {
+            // Never hand out the frontend's placeholder URI (dualfile-drag:out).
+            if matches!(target.name().as_str(), "text/uri-list" | "_NETSCAPE_URL") {
+                selection.set(&target, 8, b"");
+            }
             return;
         };
-        match selection.target().name().as_str() {
+        match target.name().as_str() {
+            // WebKit fills this from the placeholder URL; give the first real file instead.
+            "_NETSCAPE_URL" => {
+                let name = paths[0].rsplit('/').next().unwrap_or_default();
+                selection.set(&target, 8, format!("{}\n{}", uris[0], name).as_bytes());
+            }
             "text/uri-list" => {
                 let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
                 selection.set_uris(&refs);

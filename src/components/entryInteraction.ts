@@ -4,6 +4,9 @@ import type { WinIdx } from "../app/state";
 import type { Entry } from "../ipc/types";
 import { dragLeaveKind, handleDragHover } from "./dragInteraction";
 
+/** Must be a valid, non-file URL (DataTransfer drops invalid uri-lists); never loaded, replaced in drag_out.rs. */
+const DRAG_OUT_PLACEHOLDER = "dualfile-drag:out";
+
 /**
  * Maus- und Ziehverhalten eines Eintrags, gleich für Zeile (Details) und Kachel (Miniaturen):
  * Klick/Strg/Umschalt markieren, Doppelklick öffnet, Rechtsklick öffnet das Kontextmenü, Ordner sind Ablageziele.
@@ -35,7 +38,10 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
         // setzt der Rust-Handler `drag_out` beim Abholen die vollständige Liste (siehe controller.dragStart).
         if (paths.length > 0) {
           const uri = "file://" + paths[0]!.split("/").map(encodeURIComponent).join("/");
-          event.dataTransfer.setData("text/uri-list", uri);
+          // WebKitGTK >= 2.54.4 drops file: URLs written by web content (WebKit commit ccc6284c), so the
+          // drag would offer no text/uri-list and no portal targets. A non-file placeholder keeps the targets in the
+          // GTK target list; the Rust drag-data-get handler (drag_out.rs) replaces the content with the real URIs.
+          event.dataTransfer.setData("text/uri-list", DRAG_OUT_PLACEHOLDER);
           // Firefox & Co. lesen sonst text/plain (nur der Dateiname) und suchen/öffnen "http://test1.txt"; Dolphin liefert hier die URI.
           event.dataTransfer.setData("text/plain", uri);
         }
