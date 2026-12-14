@@ -133,6 +133,10 @@ mod linux {
                 let refs: Vec<&str> = list.iter().map(String::as_str).collect();
                 selection.set_uris(&refs);
             }
+            // Plain text: the URIs, one per line (as Dolphin does), so Firefox & Co. do not treat a bare file name as a URL.
+            "text/plain" | "text/plain;charset=utf-8" | "UTF8_STRING" | "STRING" => {
+                selection.set_text(&uris(&paths).join("\n"));
+            }
             // KDE/Qt (and GTK 4) prefer the file-transfer portal key over the URI list; WebKit registered only the first file.
             "application/vnd.portal.filetransfer" | "application/vnd.portal.files" => {
                 match portal_key(state, &paths) {

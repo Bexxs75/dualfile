@@ -33,7 +33,12 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
         // Andere Programme (Dolphin, Telegram ...) nehmen Dateien über text/uri-list an. WebKitGTK reicht hier nur EINE
         // Adresse durch (mehrere Zeilen würden zu einer URL verklebt): die erste, prozent-kodiert; bei mehreren Dateien
         // setzt der Rust-Handler `drag_out` beim Abholen die vollständige Liste (siehe controller.dragStart).
-        if (paths.length > 0) event.dataTransfer.setData("text/uri-list", "file://" + paths[0]!.split("/").map(encodeURIComponent).join("/"));
+        if (paths.length > 0) {
+          const uri = "file://" + paths[0]!.split("/").map(encodeURIComponent).join("/");
+          event.dataTransfer.setData("text/uri-list", uri);
+          // Firefox & Co. lesen sonst text/plain (nur der Dateiname) und suchen/öffnen "http://test1.txt"; Dolphin liefert hier die URI.
+          event.dataTransfer.setData("text/plain", uri);
+        }
       }
     },
     onDragEnd: () => controller.dragEnd(),
