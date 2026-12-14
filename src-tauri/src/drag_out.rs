@@ -45,6 +45,19 @@ fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
     (!uris.is_empty()).then_some((paths, uris))
 }
 
+fn existing_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
+    let (paths, uris) = local_selection(paths)?;
+    let m = paths.len();
+    let (paths, uris): (Vec<_>, Vec<_>) = paths.into_iter().zip(uris)
+        .filter(|(path, _)| std::fs::symlink_metadata(path).is_ok())
+        .unzip();
+    let n = m - paths.len();
+    if n > 0 {
+        eprintln!("drag-out: {n} of {m} paths no longer exist");
+    }
+    (!paths.is_empty()).then_some((paths, uris))
+}
+
 #[tauri::command]
 pub fn drag_out_set(state: tauri::State<'_, Arc<DragOut>>, paths: Vec<String>) {
     state.set(paths);
@@ -67,12 +80,16 @@ fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::
     )?)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(test)))]
 fn stop_transfer(key: &str) {
     if let Ok(proxy) = portal_proxy() {
         let _ = proxy.call::<_, _, ()>("StopTransfer", &(key,));
     }
 }
+
+// Unit tests exercise the key lifetime without contacting the session bus.
+#[cfg(all(target_os = "linux", test))]
+fn stop_transfer(_key: &str) {}
 
 #[cfg(target_os = "linux")]
 fn portal_key(state: &DragOut, paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
@@ -113,6 +130,9 @@ mod linux {
     use super::*;
     use gtk::glib::translate::{from_glib_borrow, ToGlibPtr};
     use gtk::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn data_get(
         _widget: *mut gtk::ffi::GtkWidget,
@@ -125,7 +145,7 @@ mod linux {
         let state: &DragOut = &*(user as *const Arc<DragOut>);
         let selection: gtk::glib::translate::Borrowed<gtk::SelectionData> = from_glib_borrow(data);
         let paths = state.get();
-        let Some((paths, uris)) = local_selection(&paths) else {
+        let Some((paths, uris)) = existing_selection(&paths) else {
             return;
         };
         match selection.target().name().as_str() {
@@ -143,6 +163,7 @@ mod linux {
                     Ok(key) => {
                         selection.set(&selection.target(), 8, key.as_bytes());
                     }
+                    // This target keeps WebKit's data; URI list and plain text still work.
                     Err(error) => eprintln!("drag-out: portal transfer failed: {error}"),
                 }
             }
@@ -152,10 +173,15 @@ mod linux {
 
     /// Hängt den Handler hinter den von WebKit (`G_CONNECT_AFTER`; WebKit setzt die Daten im Klassen-Handler).
     pub fn install(window: &tauri::WebviewWindow, state: Arc<DragOut>) {
+        if INSTALLED.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let _ = window.with_webview(move |webview| {
             let widget: gtk::Widget = webview.inner().clone().upcast();
             let user = Box::into_raw(Box::new(state)) as gtk::glib::ffi::gpointer;
-            // SAFETY: the callback has the `drag-data-get` signature; the boxed Arc lives as long as the app.
+            // SAFETY: data_get matches the GTK drag-data-get C signature, including the user data argument.
+            // The Box<Arc<DragOut>> is intentionally leaked so user data stays valid for the webview's lifetime.
+            // Setup installs this handler once for the "main" window, with INSTALLED guarding duplicate calls.
             unsafe {
                 gtk::glib::gobject_ffi::g_signal_connect_data(
                     ToGlibPtr::<*mut gtk::ffi::GtkWidget>::to_glib_none(&widget).0 as *mut _,
@@ -201,6 +227,40 @@ mod tests {
         let (paths, uris) = local_selection(&mixed).unwrap();
         assert_eq!(paths, [path, "/home/t/folder"]);
         assert_eq!(uris, ["file:///home/t/mit%20leer%23zeichen%20%25%C3%A4%C3%B6.txt", "file:///home/t/folder"]);
+    }
+
+    #[test]
+    fn existing_selection_keeps_paths_and_uris_in_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file name");
+        let missing = dir.path().join("missing");
+        std::fs::write(&file, "").unwrap();
+        let file = file.to_str().unwrap();
+        let missing = missing.to_str().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let reported = ["relative".into(), file.into(), missing.into(), folder.into()];
+
+        assert_eq!(
+            existing_selection(&reported),
+            local_selection(&[file.into(), folder.into()]).map(|(_, uris)| (vec![file, folder], uris))
+        );
+        assert!(existing_selection(&[missing.into()]).is_none());
+    }
+
+    #[test]
+    fn transfer_key_survives_drag_end_until_the_next_start() {
+        let state = DragOut::default();
+        state.set(vec!["/first".into()]);
+        assert_eq!(state.get(), ["/first"]);
+        *state.key.lock().unwrap() = Some("old-key".into());
+
+        state.set(vec![]);
+        assert!(state.get().is_empty());
+        assert_eq!(state.key.lock().unwrap().as_deref(), Some("old-key"));
+
+        state.set(vec!["/next".into(), "/another".into()]);
+        assert!(state.key.lock().unwrap().is_none());
+        assert_eq!(state.get(), ["/next", "/another"]);
     }
 
     #[test]
