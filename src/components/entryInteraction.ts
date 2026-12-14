@@ -26,11 +26,13 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
       controller.openContextMenu(w, index, event.clientX, event.clientY);
     },
     onDragStart: (event: DragEvent) => {
+      const paths = controller.dragStart(w, index);
       if (event.dataTransfer) {
         event.dataTransfer.effectAllowed = "copyMove";
         event.dataTransfer.setData("text/plain", entry.name);
+        // Andere Programme (Dolphin, Telegram ...) nehmen Dateien über text/uri-list an; Pfade prozent-kodiert (RFC 3986).
+        if (paths.length > 0) event.dataTransfer.setData("text/uri-list", paths.map((p) => "file://" + p.split("/").map(encodeURIComponent).join("/")).join("\r\n"));
       }
-      controller.dragStart(w, index);
     },
     onDragEnd: () => controller.dragEnd(),
     ...(isDir && entry.name !== ".."
