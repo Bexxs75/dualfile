@@ -11,6 +11,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <img alt="Platform: Linux x86_64 and arm64" src="https://img.shields.io/badge/platform-Linux%20x86__64%20%7C%20arm64-555">
   <img alt="Made with Rust and Tauri 2" src="https://img.shields.io/badge/Made%20with-Rust%20%26%20Tauri%202-orange">
+  <a href="https://discord.gg/CutTkXaJBf"><img alt="Join the Dualfile Discord" src="https://img.shields.io/badge/chat-Discord-5865F2?logo=discord&logoColor=white"></a>
 </p>
 
 Dualfile is a two-pane file manager for Linux with tabs, keyboard controls and background file jobs. It combines a Rust core, a Tauri 2 desktop shell and a React/TypeScript interface, and the interface is available in English and German.
