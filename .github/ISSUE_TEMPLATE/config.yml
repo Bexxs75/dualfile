@@ -3,6 +3,9 @@ contact_links:
   - name: Documentation and project status
     url: https://github.com/Bexxs75/dualfile#readme
     about: Read the documentation before opening an issue.
+  - name: Questions, ideas and feedback
+    url: https://discord.gg/CutTkXaJBf
+    about: Ask usage questions and share ideas on the Dualfile Discord. Report bugs here on GitHub.
   - name: Security policy
     url: https://github.com/Bexxs75/dualfile/security/policy
     about: Report vulnerabilities privately through GitHub Security Advisories.
