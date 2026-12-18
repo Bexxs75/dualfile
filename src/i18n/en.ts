@@ -810,6 +810,7 @@ const en: Record<keyof typeof de, string> = {
   "action.reload": "Reload",
   "action.home": "Home folder",
   "action.newTab": "New tab",
+  "action.moveTab": "Move to the other pane",
   "action.closeTab": "Close tab",
   "action.closeOtherTabs": "Close other tabs",
   "action.lockTab": "Lock to this folder",

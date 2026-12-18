@@ -806,6 +806,7 @@ const de = {
   "action.reload": "Neu laden",
   "action.home": "Persönlicher Ordner",
   "action.newTab": "Neuer Tab",
+  "action.moveTab": "In das andere Pane verschieben",
   "action.closeTab": "Tab schließen",
   "action.closeOtherTabs": "Andere Tabs schließen",
   "action.lockTab": "Auf diesen Ordner beschränken",

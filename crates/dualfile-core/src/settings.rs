@@ -334,13 +334,43 @@ pub struct Tab {
     pub path: String,
     pub sort: String,
     pub filter: String,
+    #[serde(
+        rename = "lockRoot",
+        deserialize_with = "read_lock_root",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_root: Option<String>,
 }
+
+// Ein Typfehler der optionalen Sperre darf nicht die gesamte Sitzung verwerfen.
+// Wie eine leere Wurzel behandeln, damit die Validierung die Reparatur meldet.
+fn read_lock_root<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(root) => Some(root),
+        _ => Some(String::new()),
+    })
+}
+
+/// Neben lokalen Pfaden sind Archivorte und gespeicherte Verbindungsprofile
+/// dauerhaft gültig. Die Parser kennen die jeweiligen Präfixe und Pfadregeln.
+pub fn valid_lock_root(root: &str) -> bool {
+    use crate::vfs::{parse_ipc_path, Scheme};
+    !root.contains('\0')
+        && (Path::new(root).is_absolute()
+            || crate::connections::parse_profile_path(root).is_ok()
+            || parse_ipc_path(root).is_ok_and(|path| path.scheme() == Scheme::Archive))
+}
+
 impl Default for Tab {
     fn default() -> Self {
         Self {
             path: String::new(),
             sort: "name".into(),
             filter: String::new(),
+            lock_root: None,
         }
     }
 }
@@ -854,6 +884,16 @@ pub fn load_with_diagnostics(
         s.session.active_window = 0;
     }
     for (index, w) in s.session.windows.iter_mut().enumerate() {
+        for (i, tab) in w.tabs.iter_mut().enumerate() {
+            if tab
+                .lock_root
+                .as_deref()
+                .is_some_and(|root| !valid_lock_root(root))
+            {
+                tab.lock_root = None;
+                fixes.push(format!("session: window {index} tab {i} invalid lockRoot"));
+            }
+        }
         let count = w.tabs.len();
         if count == 0 {
             fixes.push(format!("session: window {index} has no tabs (tabs=0)"));
@@ -1588,6 +1628,7 @@ mod tests {
             path: "/tmp".into(),
             sort: "size".into(),
             filter: "*.rs".into(),
+            lock_root: Some("/tmp".into()),
         });
         s.session.windows[1].active_tab = 1;
         s.session.active_window = 1;
@@ -1660,6 +1701,57 @@ mod tests {
     }
 
     #[test]
+    fn tab_locks_roundtrip_and_unlocked_tabs_omit_the_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = sample();
+        save(dir.path(), &s, false).unwrap();
+        let data = fs::read(dir.path().join("settings.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        let tabs = &json["session"]["windows"][1]["tabs"];
+        assert!(tabs[0].get("lockRoot").is_none());
+        assert_eq!(tabs[1]["lockRoot"], "/tmp");
+        assert_eq!(load(dir.path()), (s, LoadOutcome::Loaded));
+    }
+
+    #[test]
+    fn archive_and_profile_tab_locks_roundtrip_without_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        for (window, root) in settings
+            .session
+            .windows
+            .iter_mut()
+            .zip(["archive:/tmp/a.zip!/", "conn:p1!/home"])
+        {
+            let tab = &mut window.tabs[0];
+            tab.path = root.into();
+            tab.lock_root = Some(root.into());
+        }
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()), (settings, LoadOutcome::Loaded));
+    }
+
+    #[test]
+    fn invalid_tab_locks_keep_the_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            r#"{"version":9,"session":{"windows":[{"tabs":[
+            {"path":"/a","lockRoot":""},{"path":"/b","lockRoot":"relative"},{"path":"/c","lockRoot":42},
+            {"path":"/d","lockRoot":"/bad\u0000root"}
+        ]}]}}"#,
+        );
+        let (s, outcome) = load(dir.path());
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        let tabs = &s.session.windows[0].tabs;
+        assert_eq!(
+            tabs.iter().map(|tab| tab.path.as_str()).collect::<Vec<_>>(),
+            ["/a", "/b", "/c", "/d"]
+        );
+        assert!(tabs.iter().all(|t| t.lock_root.is_none()));
+    }
+
+    #[test]
     fn unknown_fields_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
         write(
@@ -1673,6 +1765,7 @@ mod tests {
         assert_eq!(s.theme, "papier");
         assert_eq!(s.bookmarks[0].name, "x");
         assert_eq!(s.session.windows[0].tabs[0].path, "/a");
+        assert_eq!(s.session.windows[0].tabs[0].lock_root, None);
     }
 
     #[test]

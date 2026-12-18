@@ -1366,6 +1366,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const newTab = (w: WinIdx = get().active): void => windowCommand(w, tabs.newTab, false);
   const closeTab = (w: WinIdx = get().active, index?: number): void =>
     windowCommand(w, (win) => tabs.closeTab(win, index), true);
+  function moveTab(from: WinIdx, index: number, to = otherWindow(from), slot = get().windows[to].tabs.length): void {
+    const before = get();
+    dispatch({ type: "moveTab", from, index, to, slot });
+    for (const w of [0, 1] as const) {
+      if (activeTabOf(before, w).identity !== activeTabOf(get(), w).identity) {
+        reqSeq[w]++; // Auch beim Wechsel zum Papierkorb ausstehende Anfragen verwerfen.
+        void reload(w);
+      }
+    }
+  }
   const closeOtherTabs = (w: WinIdx, keep: number): void =>
     windowCommand(w, (win) => tabs.closeOthers(win, keep), true);
   const toggleTabLock = (w: WinIdx, index: number): void =>
@@ -2275,6 +2285,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     setFilter, setChips, clearFilter, applySavedFilter,
     newTab,
     closeTab,
+    moveTab,
     closeOtherTabs,
     toggleTabLock,
     openTabMenu,

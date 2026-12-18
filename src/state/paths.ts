@@ -100,6 +100,9 @@ export const isTrashPath = (path: string): boolean => path === TRASH_PATH;
 
 export function normalizePath(path: string): string {
   if (isTrashPath(path)) return path;
+  // Bei gespeicherten Profilen gehört der Schrägstrich in „conn:id!/“ zur Wurzel.
+  const profile = /^(conn:[^!]+!)(\/.*)$/.exec(path);
+  if (profile) return profile[1] + normalizeLocal(profile[2]!);
   const remote = parseRemotePath(path);
   if (remote) return `${remote.root}${normalizeLocal(remote.inner)}`;
   const parsed = parseArchivePath(path);

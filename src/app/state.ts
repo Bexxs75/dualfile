@@ -10,7 +10,7 @@ import { reconcile, type SelectionState } from "../state/selection";
 import { visibleSort, sortEntries } from "../state/sort";
 import { joinPath } from "../state/paths";
 import { defaultPaneView, type PaneView } from "../state/viewModes";
-import { activeTab, createWindow, fromSession, setSelection, type WindowState } from "../state/tabs";
+import { activeTab, createWindow, fromSession, moveTab, setSelection, type WindowState } from "../state/tabs";
 
 export type WinIdx = 0 | 1;
 export const otherWindow = (w: WinIdx): WinIdx => (w === 0 ? 1 : 0);
@@ -344,6 +344,7 @@ export type Action =
   | { type: "selection"; w: WinIdx; update: (selection: SelectionState, entries: readonly Entry[]) => SelectionState }
   | { type: "pendingFocus"; w: WinIdx; name: string | null }
   | { type: "active"; w: WinIdx }
+  | { type: "moveTab"; from: WinIdx; index: number; to: WinIdx; slot: number }
   | { type: "swap" }
   | { type: "view"; w: WinIdx; patch: Partial<PaneView> }
   | { type: "settingsBase"; base: import("../ipc/types").SettingsBase | null }
@@ -486,6 +487,16 @@ export function reducer(state: AppState, action: Action): AppState {
       return withPending(state, action.w, action.name);
     case "active":
       return state.active === action.w ? state : { ...state, active: action.w };
+    case "moveTab": {
+      const { from, index, to, slot } = action;
+      const windows = moveTab(state.windows, from, index, to, slot);
+      if (windows === state.windows) return state;
+      let next: AppState = { ...state, windows, active: to };
+      for (const w of [0, 1] as const) {
+        if (windows[w] !== state.windows[w]) next = reconcileWindow(resetContentKinds(next, w), w);
+      }
+      return next;
+    }
     case "swap": {
       const caches0 = caches[0];
       caches[0] = caches[1];

@@ -973,11 +973,21 @@ fn settings_load_fresh_save_validate_and_round_trip() {
     let mut changed = loaded.settings.clone();
     changed.theme = "papier".into();
     changed.show_parent_entry = false;
+    for (window, root) in changed
+        .session
+        .windows
+        .iter_mut()
+        .zip(["archive:/tmp/a.zip!/", "conn:p1!/"])
+    {
+        window.tabs[0].path = root.into();
+        window.tabs[0].lock_root = Some(root.into());
+    }
     f.state.save_settings(&changed).unwrap();
     let again = f.state.load_settings();
     assert_eq!(again.outcome, crate::convert::LoadOutcomeDto::Loaded);
     assert_eq!(again.settings.theme, "papier");
     assert!(!again.settings.show_parent_entry);
+    assert_eq!(again.settings.session, changed.session);
     changed.accent = "rot".into();
     assert_eq!(
         f.state.save_settings(&changed).unwrap_err().kind,
