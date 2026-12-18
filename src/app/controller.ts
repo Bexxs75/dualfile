@@ -278,7 +278,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return { path: place.path };
   }
   function dropOnPlace(key: string, shift: boolean) {
-    const drag = get().drag; dragEnd();
+    const drag = get().drag; finishDrop();
     if (!drag) return;
     const place = findPlace(key);
     if (!place) return;
@@ -309,7 +309,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return entriesOf(w).find(e => e.name === names[0])?.kind === "dir" ? joinPath(dir, names[0]!) : null;
   }
   function pinDraggedBookmark(index: number) {
-    const drag = get().drag; dragEnd();
+    const drag = get().drag; finishDrop();
     if (!drag) return;
     const plan = planOperation("copy", snapshot(drag.from), snapshot(otherWindow(drag.from)));
     if (!plan || plan.count !== 1 || plan.folderCount !== 1) { toast(tr("sidebar.pinFolder"), "error"); return; }
@@ -855,6 +855,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
    * Umschalttaste (Capture am Fenster, vor den React-Handlern). Die drop-Handler prüfen selbst, ob das Ziel gilt.
    */
   let overShift = false;
+  let internal: { handled: boolean; paths: string[]; ended?: DragState } | null = null;
+  const resetDrop = () => { internal = null; overShift = false; };
+  // Capture sees both real and replayed drops before React can end the drag.
+  const captureDrop = (event: globalThis.DragEvent) => {
+    if (!internal) return;
+    if (internal.handled) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    } else internal.handled = true;
+  };
   const trackOver = (event: globalThis.DragEvent): void => { overShift = event.shiftKey; };
   function replayInternalDrop(x: number, y: number): void {
     const target = document.elementFromPoint(x, y);
@@ -863,8 +873,25 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
     if (drag && !drag.external) { // internal drags use the HTML5 path; wry swallows the final drop, so replay it
-      if (event.type === "drop") replayInternalDrop(event.x, event.y);
+      if (event.type === "drop" && !internal?.handled) replayInternalDrop(event.x, event.y);
       return;
+    }
+    // wry can deliver drop after dragend, without a drag ID or even paths. Keep the
+    // finished gesture until the next drag, replay briefly only with unchanged sources.
+    if (event.type === "over") resetDrop();
+    if (event.type === "drop" && internal) {
+      const { ended, paths, handled } = internal;
+      const sources = new Set(paths);
+      if (event.paths.every(path => sources.has(path))) {
+        if (handled || !ended) return;
+        const current = targetPaths(ended.from);
+        if (current.length !== paths.length || current.some((path, i) => path !== paths[i])) return;
+        dispatch({ type: "drag", drag: ended });
+        try { replayInternalDrop(event.x, event.y); }
+        finally { if (get().drag === ended) dispatch({ type: "drag", drag: null }); }
+        return;
+      }
+      resetDrop(); // A different external selection can arrive without a preceding over.
     }
     if (event.type === "leave") { if (drag) dispatch({ type: "drag", drag: null }); return; }
     const target = nativeTarget(event.x, event.y);
@@ -1699,7 +1726,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   /** Escape bricht einen internen Drag ab (und damit die Wartezeit). */
   function dragKey(event: KeyboardEvent): void {
     const drag = get().drag;
-    if (event.key === "Escape" && drag && !drag.external) dragEnd();
+    if (event.key === "Escape" && drag && !drag.external) finishDrop();
   }
 
   /**
@@ -1715,6 +1742,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
     const dir = activeTabOf(get(), w).path;
     const paths = inArchive(w) || parseRemotePath(dir) ? [] : targetPaths(w);
+    overShift = false;
+    internal = { handled: false, paths };
     // Rust liefert die vollständige uri-list und den Portal-Schlüssel.
     if (paths.length > 0) void api.dragOutSet(paths).catch(() => {});
     return paths;
@@ -1732,12 +1761,24 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   const dragEnd = (): void => {
     cancelSpring();
-    if (get().drag && !get().drag?.external) void api.dragOutSet([]).catch(() => {});
+    const drag = get().drag;
+    if (drag && !drag.external) {
+      if (!internal?.ended) void api.dragOutSet([]).catch(() => {});
+      if (internal && !internal.handled) {
+        const session = internal;
+        session.ended = drag;
+        later(() => { if (internal === session && !session.handled) resetDrop(); }, 500);
+      }
+    }
     if (get().drag) dispatch({ type: "drag", drag: null });
   };
+  function finishDrop(): void {
+    if (internal) internal.handled = true;
+    dragEnd();
+  }
   function drop(w: WinIdx, shift: boolean): void {
     const drag = get().drag;
-    dragEnd();
+    finishDrop();
     if (!drag || w === drag.from) return;
     openTransfer(shift ? "move" : "copy", drag.from);
   }
@@ -1787,7 +1828,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const drag = get().drag;
     // Kein Ziel: der Drag bleibt unberührt, das Fenster übernimmt wie bisher.
     if (!drag || !folder) return false;
-    dragEnd();
+    finishDrop();
     // In einen der gezogenen Ordner selbst: kein Transfer (das Overlay sagte „nicht ablegbar“), auch nicht ins Fenster.
     if (!drag.external && insideDragged(drag, folder.path)) return true;
     openTransfer(shift ? "move" : "copy", drag.from, folder.path);
@@ -1826,7 +1867,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function dropOnPath(w: WinIdx, path: string, shift: boolean): boolean {
     const drag = crumbTarget(w, path);
     if (!drag) return false;
-    dragEnd();
+    finishDrop();
     if (insideDragged(drag, path)) return true;
     const kind = dragMode(shift);
     const block = crumbBlock(kind, drag.from, path);
@@ -2113,6 +2154,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       document.addEventListener("visibilitychange", visibilityPlaces);
       document.addEventListener("keydown", dragKey, true);
       window.addEventListener("dragover", trackOver, true);
+      window.addEventListener("dragstart", resetDrop, true);
+      window.addEventListener("drop", captureDrop, true);
       later(pollPlaces, 60000);
       await Promise.all([refreshPlaces(), refreshDiscovery()]);
       lastSaved = currentSnapshot();
@@ -2145,6 +2188,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     cancelSpring();
     document.removeEventListener("keydown", dragKey, true);
     window.removeEventListener("dragover", trackOver, true);
+    window.removeEventListener("dragstart", resetDrop, true);
+    window.removeEventListener("drop", captureDrop, true);
     window.removeEventListener("focus", focusPlaces);
     document.removeEventListener("visibilitychange", visibilityPlaces);
     void api.placesSetVisible(false).catch(() => {});
