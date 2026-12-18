@@ -3,6 +3,13 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [0.7.1] - 2026-12-18
+
+### Fixed
+
+- Dragging files out of Dualfile no longer freezes the window when the desktop's file portal does not answer; after two seconds Dualfile continues without it (#131).
+- A drag between the two panes can no longer start the copy or move dialog twice (#132).
+
 ## [0.7.0] - 2026-12-14
 
 ### Added
