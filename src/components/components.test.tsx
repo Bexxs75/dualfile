@@ -209,6 +209,82 @@ describe("DeleteDialog und ConflictDialog (Standardknöpfe)", () => {
     expect(within(dlg).getByText("Gesamtgröße: 2,0 KB")).toBeInTheDocument();
   });
 
+  async function renderDelete(reason: "permanent" | "trashFailed" = "permanent") {
+    const { rt } = await runtime();
+    const confirm = vi.spyOn(rt.controller, "confirmDelete").mockResolvedValue(true);
+    const close = vi.spyOn(rt.controller, "closeDialog");
+    const model = deleteDialogModel({ token: "plan-42", files: 1, dirs: 0, links: 0, bytes: 42, firstNames: ["a"], incomplete: false });
+    const onKeyDown = vi.fn();
+    render(withRuntime(rt, <div onKeyDown={onKeyDown}><DeleteDialog model={model} reason={reason} /></div>));
+    return { confirm, close, onKeyDown, cancel: screen.getByRole("button", { name: "Abbrechen" }) };
+  }
+
+  test.each(["permanent", "trashFailed"] as const)("Löschdialog (%s): Umschalt+Enter bestätigt den Plan genau einmal", async reason => {
+    const user = userEvent.setup();
+    const { confirm, close, cancel, onKeyDown } = await renderDelete(reason);
+    expect(cancel).toHaveFocus();
+    expect(screen.getByText("Umschalt+Enter: endgültig löschen")).toBeVisible();
+    expect(fireEvent.keyDown(cancel, { key: "Enter", shiftKey: true })).toBe(false);
+    expect(onKeyDown).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledWith("plan-42");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(cancel).toHaveFocus();
+    expect(close).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Endgültig löschen" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  test("Löschdialog: erst nach abgelehnter Bestätigung ist ein neuer Versuch möglich", async () => {
+    const { confirm, cancel } = await renderDelete();
+    const button = screen.getByRole("button", { name: "Endgültig löschen" });
+    let resolve!: (accepted: boolean) => void;
+    const pending = new Promise<boolean>(done => { resolve = done; });
+    confirm.mockReturnValueOnce(pending);
+
+    fireEvent.keyDown(cancel, { key: "Enter", shiftKey: true });
+    fireEvent.click(button);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    resolve(false);
+    await pending;
+
+    fireEvent.click(button);
+    expect(confirm).toHaveBeenNthCalledWith(2, "plan-42");
+    await userEvent.setup().keyboard("{Shift>}{Enter}{/Shift}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  test("Löschdialog: nach einem Fehler kann Umschalt+Enter erneut bestätigen", async () => {
+    const user = userEvent.setup();
+    const { confirm } = await renderDelete();
+    confirm.mockRejectedValueOnce(new Error("Bestätigung fehlgeschlagen"));
+    await user.keyboard("{Shift>}{Enter}{Enter}{/Shift}");
+    expect(confirm).toHaveBeenNthCalledWith(2, "plan-42");
+  });
+
+  test("Löschdialog: Enter allein bricht ab", async () => {
+    const user = userEvent.setup();
+    const { confirm, close } = await renderDelete();
+    await user.keyboard("{Enter}");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  test("Löschdialog: weitere Modifikatoren und Tastenwiederholung bestätigen auch auf dem Löschen-Knopf nicht", async () => {
+    const user = userEvent.setup();
+    const { confirm } = await renderDelete();
+    await user.tab();
+    const button = screen.getByRole("button", { name: "Endgültig löschen" });
+    expect(button).toHaveFocus();
+    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { repeat: true }]) {
+      for (const shiftKey of [false, true]) {
+        expect(fireEvent.keyDown(button, { key: "Enter", shiftKey, ...modifier })).toBe(false);
+      }
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(confirm).toHaveBeenCalledWith("plan-42");
+  });
+
   test("Konfliktdialog: Standardfokus „Überspringen“, Antwort geht mit „Für alle“ an die API", async () => {
     const { api, rt } = await runtime();
     const answer = vi.spyOn(api, "answerConflict").mockResolvedValue();

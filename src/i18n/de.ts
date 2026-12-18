@@ -913,6 +913,7 @@ const de = {
   // Endgültig löschen
   "dialog.delete.title": "Endgültig löschen?",
   "dialog.delete.warning": "Diese Löschung kann nicht rückgängig gemacht werden.",
+  "dialog.delete.shortcut": "Umschalt+Enter: endgültig löschen",
   "dialog.delete.partialWarning": "Tritt mittendrin ein Fehler auf, kann ein Teil bereits endgültig entfernt sein.",
   "dialog.delete.files.one": "{count} Datei",
   "dialog.delete.files.other": "{count} Dateien",

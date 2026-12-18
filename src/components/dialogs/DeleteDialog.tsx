@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type KeyboardEvent } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
 import { formatBytes } from "../../i18n";
 import type { DeleteDialogModel } from "../../state/operations";
@@ -11,6 +11,7 @@ import { selectText } from "./selectText";
  */
 export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reason: "permanent" | "trashFailed" }) {
   const textRegion = useRef<HTMLDivElement>(null);
+  const confirmedToken = useRef<string | null>(null);
   const controller = useController();
   const tr = useT();
   const language = useLanguage();
@@ -19,8 +20,33 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
     model.dirs > 0 ? tr("dialog.delete.dirs", { count: model.dirs }) : null,
     model.links > 0 ? tr("dialog.delete.links", { count: model.links }) : null,
   ].filter((part): part is string => part !== null);
+
+  async function confirm(): Promise<void> {
+    const { token } = model;
+    if (confirmedToken.current === token) return;
+    confirmedToken.current = token;
+    try {
+      if (await controller.confirmDelete(token)) return;
+    } catch {
+      // Auch nach einem Fehler darf der offene Dialog erneut bestätigen.
+    }
+    if (confirmedToken.current === token) confirmedToken.current = null;
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    selectText(event, textRegion.current);
+    if (event.key !== "Enter") return;
+    // Einfaches Enter aktiviert weiterhin den fokussierten Knopf.
+    const blocked = event.ctrlKey || event.altKey || event.metaKey || event.repeat;
+    if (!event.shiftKey && !blocked) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!blocked) void confirm();
+  }
+
   return (
-    <Modal onKeyDown={event => selectText(event, textRegion.current)}
+    <Modal
+      onKeyDown={onKeyDown}
       role="alertdialog"
       title={tr("dialog.delete.title")}
       onClose={() => controller.closeDialog()}
@@ -29,7 +55,7 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
           <button type="button" className="tb primary" data-autofocus onClick={() => controller.closeDialog()}>
             {tr("action.cancel")}
           </button>
-          <button type="button" className="tb warn" onClick={() => void controller.confirmDelete(model.token)}>
+          <button type="button" className="tb warn" onClick={confirm}>
             {tr("dialog.delete.confirm")}
           </button>
         </>
@@ -49,6 +75,7 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
       </ul>
       <p className="field-error">{tr(model.warningKey)}</p>
       <p className="muted">{tr("dialog.delete.partialWarning")}</p>
+      <p className="muted">{tr("dialog.delete.shortcut")}</p>
     </div></Modal>
   );
 }
