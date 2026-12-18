@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.7.1": {
+    date: "2026-12-18",
+    de: {
+      new: [],
+      improved: [],
+      fixed: ["Beim Herausziehen von Dateien friert das Fenster nicht mehr ein, wenn das Datei-Portal des Desktops nicht antwortet. Nach zwei Sekunden macht Dualfile ohne das Portal weiter.", "Ein Ziehen zwischen den beiden Fenstern öffnet den Kopieren- oder Verschieben-Dialog nicht mehr doppelt."],
+    },
+    en: {
+      new: [],
+      improved: [],
+      fixed: ["Dragging files out no longer freezes the window when the desktop's file portal does not answer. After two seconds Dualfile carries on without it.", "Dragging between the two panes no longer opens the copy or move dialog twice."],
+    },
+  },
   "0.7.0": {
     date: "2026-12-14",
     de: {

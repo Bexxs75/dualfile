@@ -12,8 +12,15 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct DragOut {
     paths: Mutex<Vec<String>>,
-    /// Portal transfer key of the running drag (created on first request, reused, stopped at the end).
-    key: Mutex<Option<String>>,
+    transfer: Mutex<Transfer>,
+}
+
+#[derive(Default)]
+enum Transfer {
+    #[default]
+    New,
+    Attempted,
+    Ready(String),
 }
 
 impl DragOut {
@@ -22,17 +29,13 @@ impl DragOut {
         *self.paths.lock().unwrap_or_else(|e| e.into_inner()) = paths;
         // The portal key must outlive the drag: Qt/KDE targets fetch the files only after their drop menu ("Copy here").
         // So it is stopped when the next drag starts (or when the app ends and the D-Bus connection closes).
-        let old = if starting {
-            self.key.lock().unwrap_or_else(|e| e.into_inner()).take()
-        } else {
-            None
-        };
-        #[cfg(target_os = "linux")]
-        if let Some(key) = old {
-            stop_transfer(&key);
+        if starting {
+            let old = std::mem::take(&mut *self.transfer.lock().unwrap_or_else(|e| e.into_inner()));
+            if let Transfer::Ready(key) = old {
+                // StopTransfer can stall on the same bus as StartTransfer.
+                let _ = std::thread::Builder::new().spawn(move || stop_transfer(&key));
+            }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = old;
     }
     pub fn get(&self) -> Vec<String> {
         self.paths.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -79,7 +82,11 @@ fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::
     // The portal ties a transfer to the D-Bus connection that started it: keep one for the app's lifetime.
     static CONNECTION: std::sync::OnceLock<zbus::blocking::Connection> = std::sync::OnceLock::new();
     if CONNECTION.get().is_none() {
-        let _ = CONNECTION.set(zbus::blocking::Connection::session()?);
+        // Bound worker lifetime (including open descriptors) even after GTK stops waiting.
+        let connection = zbus::blocking::connection::Builder::session()?
+            .method_timeout(std::time::Duration::from_secs(5))
+            .build()?;
+        let _ = CONNECTION.set(connection);
     }
     let connection = CONNECTION.get().ok_or("no session bus")?;
     Ok(zbus::blocking::Proxy::new(
@@ -101,14 +108,45 @@ fn stop_transfer(key: &str) {
 #[cfg(all(target_os = "linux", test))]
 fn stop_transfer(_key: &str) {}
 
+const PORTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[cfg(target_os = "linux")]
-fn portal_key(state: &DragOut, paths: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+fn portal_key(state: &DragOut, paths: &[&str]) -> Result<String, String> {
+    let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+    request_key(state, PORTAL_TIMEOUT, move || {
+        start_transfer(&paths).map_err(|e| e.to_string())
+    })
+}
+
+fn request_key<F>(state: &DragOut, timeout: std::time::Duration, start: F) -> Result<String, String>
+where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
+    let mut transfer = state.transfer.lock().unwrap_or_else(|e| e.into_inner());
+    match &*transfer {
+        Transfer::Ready(key) => return Ok(key.clone()),
+        Transfer::Attempted => return Err("portal transfer unavailable".into()),
+        Transfer::New => *transfer = Transfer::Attempted,
+    }
+    // Rendezvous: if GTK times out, even a simultaneous late key stays with the worker.
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+    std::thread::Builder::new()
+        .spawn(move || {
+            if let Err(std::sync::mpsc::SendError(Ok(key))) = tx.send(start()) {
+                stop_transfer(&key);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let key = rx.recv_timeout(timeout).map_err(|e| e.to_string())??;
+    *transfer = Transfer::Ready(key.clone());
+    Ok(key)
+}
+
+#[cfg(target_os = "linux")]
+fn start_transfer(paths: &[String]) -> Result<String, Box<dyn std::error::Error>> {
     use std::collections::HashMap;
     use std::os::fd::{AsFd, OwnedFd};
     use zbus::zvariant::{Fd, Value};
-    if let Some(key) = state.key.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        return Ok(key);
-    }
     let owned: Vec<OwnedFd> = paths.iter().filter_map(|p| open_path(p)).collect();
     if owned.is_empty() {
         return Err("no files could be opened for portal transfer".into());
@@ -120,8 +158,12 @@ fn portal_key(state: &DragOut, paths: &[&str]) -> Result<String, Box<dyn std::er
     let key: String = proxy.call("StartTransfer", &(options,))?;
     let fds: Vec<Fd<'_>> = owned.iter().map(|fd| Fd::from(fd.as_fd())).collect();
     let none: HashMap<&str, Value<'_>> = HashMap::new();
-    proxy.call::<_, _, ()>("AddFiles", &(key.as_str(), fds, none))?;
-    *state.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
+    let result = proxy.call::<_, _, ()>("AddFiles", &(key.as_str(), fds, none));
+    drop(owned);
+    if let Err(error) = result {
+        stop_transfer(&key);
+        return Err(error.into());
+    }
     Ok(key)
 }
 
@@ -293,24 +335,49 @@ mod tests {
         let state = DragOut::default();
         state.set(vec!["/first".into()]);
         assert_eq!(state.get(), ["/first"]);
-        *state.key.lock().unwrap() = Some("old-key".into());
+        assert_eq!(
+            request_key(&state, PORTAL_TIMEOUT, || Ok("old-key".into())).unwrap(),
+            "old-key"
+        );
 
         state.set(vec![]);
         assert!(state.get().is_empty());
-        assert_eq!(state.key.lock().unwrap().as_deref(), Some("old-key"));
+        assert_eq!(
+            request_key(&state, PORTAL_TIMEOUT, || Err("duplicate".into())).unwrap(),
+            "old-key"
+        );
 
         state.set(vec!["/next".into(), "/another".into()]);
-        assert!(state.key.lock().unwrap().is_none());
+        assert!(matches!(*state.transfer.lock().unwrap(), Transfer::New));
         assert_eq!(state.get(), ["/next", "/another"]);
+    }
+
+    #[test]
+    fn stalled_portal_times_out_once_per_drag() {
+        use std::time::{Duration, Instant};
+        let state = DragOut::default();
+        state.set(vec!["/first".into()]);
+        let (release, wait) = std::sync::mpsc::channel();
+        let before = Instant::now();
+        let result = request_key(&state, Duration::from_millis(20), move || {
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+            Ok("late".into())
+        });
+        assert!(result.is_err());
+        assert!(before.elapsed() < Duration::from_secs(1));
+        assert!(request_key(&state, PORTAL_TIMEOUT, || Ok("duplicate".into())).is_err());
+        release.send(()).unwrap();
+        state.set(vec!["/second".into()]);
+        assert_eq!(
+            request_key(&state, PORTAL_TIMEOUT, || Ok("fresh".into())).unwrap(),
+            "fresh"
+        );
     }
 
     #[test]
     fn portal_key_fails_before_dbus_when_no_file_can_be_opened() {
         let state = DragOut::default();
         let error = portal_key(&state, &["/invalid\0name"]).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "no files could be opened for portal transfer"
-        );
+        assert_eq!(error, "no files could be opened for portal transfer");
     }
 }

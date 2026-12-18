@@ -59,10 +59,17 @@ test.each([
   }
 });
 
-test.each([true, false])("replays the native drop with the last dragover shiftKey (%s)", async (shiftKey) => {
+test.each([
+  { order: "replay only", shiftKey: true },
+  { order: "replay only", shiftKey: false },
+  { order: "replay first", shiftKey: true },
+  { order: "HTML first", shiftKey: true },
+  { order: "dragend first", shiftKey: true },
+])("handles one internal drop ($order, shiftKey=$shiftKey)", async ({ order, shiftKey }) => {
   const { controller, store } = createRuntime(createMockApi());
   const target = document.createElement("div");
-  const onDrop = vi.fn<(event: MouseEvent) => void>();
+  target.dataset.pane = "1";
+  const onDrop = vi.fn((event: MouseEvent) => controller.drop(1, event.shiftKey));
   const elementFromPoint = vi.fn(() => target);
   const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: elementFromPoint });
@@ -77,11 +84,22 @@ test.each([true, false])("replays the native drop with the last dragover shiftKe
 
     target.dispatchEvent(new MouseEvent("dragover", { bubbles: true, shiftKey: !shiftKey }));
     target.dispatchEvent(new MouseEvent("dragover", { bubbles: true, shiftKey }));
-    controller.nativeDropEvent({ type: "drop", x: 23, y: 41, paths: [] });
+    const htmlDrop = () => target.dispatchEvent(new MouseEvent("drop", { bubbles: true, shiftKey }));
+    if (order === "HTML first") htmlDrop();
+    if (order === "dragend first") controller.dragEnd();
+    controller.nativeDropEvent({ type: "drop", x: 23, y: 41, paths: order === "HTML first" ? [`${dir}/Datei1.txt`] : [] });
+    if (order === "replay first") htmlDrop();
 
-    expect(elementFromPoint).toHaveBeenCalledExactlyOnceWith(23, 41);
+    if (order === "HTML first") expect(elementFromPoint).not.toHaveBeenCalled();
+    else expect(elementFromPoint).toHaveBeenCalledExactlyOnceWith(23, 41);
+    expect(store.getState().dialog?.kind).toBe("transfer");
     expect(onDrop).toHaveBeenCalledTimes(1);
     expect(onDrop.mock.calls[0]?.[0].shiftKey).toBe(shiftKey);
+
+    const previous = store.getState().dialog;
+    controller.nativeDropEvent({ type: "drop", x: 23, y: 41, paths: ["/tmp/external.txt"] });
+    expect(store.getState().dialog).not.toBe(previous);
+    expect(store.getState().dialog).toMatchObject({ kind: "transfer", plan: { sources: ["/tmp/external.txt"] } });
   } finally {
     controller.dispose();
     target.remove();
