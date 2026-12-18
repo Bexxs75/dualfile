@@ -8,6 +8,8 @@ import {
   closeOthers,
   toggleLock,
   createWindow,
+  createTab,
+  moveTab,
   forward,
   fromSession,
   goUp,
@@ -224,5 +226,47 @@ describe("Sitzung", () => {
     });
     const w = fromSession({ tabs: [{ path: "/a", sort: "name", filter: "" }], activeTab: 9 }, "/h");
     expect(w.activeTab).toBe(0);
+  });
+});
+
+describe("Tabs verschieben", () => {
+  const left = { tabs: [createTab("/a"), createTab("/b"), createTab("/c")], activeTab: 1 };
+  const right = createWindow("/d");
+
+  it.each([
+    [2, 0, ["/c", "/a", "/b"]],
+    [0, 2, ["/b", "/a", "/c"]],
+    [0, 3, ["/b", "/c", "/a"]],
+  ] as const)("verschiebt Tab %i in Lücke %i und speichert die Reihenfolge", (index, slot, paths) => {
+    const [next, other] = moveTab([left, right], 0, index, 0, slot);
+    expect(toSession(next).tabs.map(t => t.path)).toEqual(paths);
+    expect(activeTab(next)).toBe(left.tabs[index]);
+    expect(other).toBe(right);
+  });
+
+  it("erhält Verlauf, Sperre und Sitzung und aktiviert rechts den verschobenen Tab", () => {
+    const source = navigate(toggleLock(left, 1), "/b/unterordner");
+    const [a, b] = moveTab([source, right], 0, 1, 1, 0);
+    expect(activeTab(a)).toBe(left.tabs[2]);
+    expect(activeTab(b)).toBe(activeTab(source));
+    expect(activeTab(b).back).toEqual(["/b"]);
+    expect(activeTab(fromSession(toSession(b), "/")).lockRoot).toBe("/b");
+  });
+
+  it.each(["trash:", "sftp:demo!/", "archive:/a.zip!/"])("übernimmt %s unverändert", path => {
+    const tab = createTab(path, "size", "abc", path);
+    const [a, b] = moveTab([left, { tabs: [tab, ...right.tabs], activeTab: 1 }], 1, 0, 0, 1);
+    expect(activeTab(a)).toBe(tab);
+    expect(activeTab(b)).toBe(activeTab(right));
+  });
+
+  it.each(["archive:/tmp/a.zip!/", "conn:p1!/"])("erhält die Sperrwurzel %s beim Sitzungswechsel", path => {
+    const session = { tabs: [{ path, lockRoot: path, sort: "name", filter: "" }], activeTab: 0 };
+    expect(toSession(fromSession(session, "/"))).toEqual(session);
+  });
+
+  it("lässt den letzten Tab im Fenster", () => {
+    const windows = [left, right] as const;
+    expect(moveTab(windows, 1, 0, 0, 1)).toBe(windows);
   });
 });

@@ -4,6 +4,19 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.7.2": {
+    date: "2026-12-18",
+    de: {
+      new: ["Ziehe Tabs mit der Maus, um sie umzuordnen, oder auf das andere Pane, um sie dorthin zu verschieben. Das Tab-Menü hat dafür auch „In das andere Pane verschieben“.", "Im Dialog „Endgültig löschen“ bestätigt Umschalt+Enter das Löschen. Enter allein bricht weiter ab."],
+      improved: [],
+      fixed: ["Gesperrte Tabs (Ordnersperren) bleiben gesperrt, wenn du Dualfile schließt und wieder öffnest."],
+    },
+    en: {
+      new: ["Drag tabs with the mouse to reorder them, or onto the other pane to move them there. The tab menu also has “Move to other pane”.", "In the “Delete permanently” dialog, Shift+Enter confirms the deletion. Enter alone still cancels."],
+      improved: [],
+      fixed: ["Locked tabs (folder locks) stay locked when you close and reopen Dualfile."],
+    },
+  },
   "0.7.1": {
     date: "2026-12-18",
     de: {

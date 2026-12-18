@@ -1,3 +1,4 @@
+import { useTabDrag } from "./useTabDrag";
 import { dragLeaveKind, handleDragHover } from "./dragInteraction";
 import { FilterControls } from "./FilterChips";
 import { hasChips } from "../state/filter";
@@ -22,9 +23,10 @@ function Tabs({ w }: { w: WinIdx }) {
   const controller = useController();
   const tr = useT();
   const connections = useAppState(state => state.remoteConnections);
+  const tabEvents = useTabDrag(w);
   const windowState = useAppState((state) => state.windows[w]);
   return (
-    <div className="tabs" role="tablist" aria-label={tr("pane.tabsLabel")}>
+    <div className="tabs" data-tab-pane={w} role="tablist" aria-label={tr("pane.tabsLabel")}>
       {windowState.tabs.map((tab, index) => {
         const selected = index === windowState.activeTab;
         const remoteTab = parseRemotePath(tab.path);
@@ -42,8 +44,17 @@ function Tabs({ w }: { w: WinIdx }) {
               aria-selected={selected}
               tabIndex={selected ? 0 : -1}
               title={trashTab ? label : displayPath(tab.path, connections)}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => controller.selectTab(w, index)}
+              {...tabEvents(tab.identity, index)}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                if (event.button === 0) event.stopPropagation();
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                controller.openTabMenu(w, index, rect.left, rect.bottom);
+              }}
             >
               {remoteTab ? <Icon name="server" className="tab-remote" /> : null}
               {trashTab ? <Icon name="trash" className="tab-remote" /> : null}

@@ -78,6 +78,28 @@ export function closeTab(w: WindowState, index: number = w.activeTab): WindowSta
   return { tabs, activeTab: active };
 }
 
+type Windows = readonly [WindowState, WindowState];
+
+/** Die Einfügelücke bezieht sich auf die Reihenfolge vor dem Entfernen des Tabs. */
+export function moveTab(windows: Windows, from: 0 | 1, index: number, to: 0 | 1, slot: number): Windows {
+  const source = windows[from], target = windows[to];
+  const tab = source.tabs[index];
+  if (!tab || !Number.isInteger(slot) || slot < 0 || slot > target.tabs.length) return windows;
+  if (from !== to && source.tabs.length === 1) return windows;
+
+  const next: [WindowState, WindowState] = [...windows];
+  const tabs = target.tabs.slice();
+  if (from === to) {
+    tabs.splice(index, 1);
+    if (slot > index) slot--;
+  } else {
+    next[from] = closeTab(source, index);
+  }
+  tabs.splice(slot, 0, tab);
+  next[to] = { tabs, activeTab: slot };
+  return next;
+}
+
 export function closeOthers(w: WindowState, keep: number): WindowState {
   if (keep < 0 || keep >= w.tabs.length || w.tabs.length <= 1) return w;
   return { tabs: [w.tabs[keep]!], activeTab: 0 };

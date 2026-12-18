@@ -68,6 +68,7 @@ export function ContextMenu() {
   const groups: Item[][] = menu.tab !== undefined ? [[
     { text: tabLocked ? "action.unlockTab" : "action.lockTab", action: () => controller.toggleTabLock(menu.w, menu.tab!) },
     { text: "action.newTab", command: "newTab", action: () => controller.newTab(menu.w) },
+    { text: "action.moveTab", action: () => controller.moveTab(menu.w, menu.tab!), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
     { text: "action.closeTab", command: "closeTab", action: () => controller.closeTab(menu.w, menu.tab), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
     { text: "action.closeOtherTabs", action: () => controller.closeOtherTabs(menu.w, menu.tab!), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
   ]] : menu.background ? [

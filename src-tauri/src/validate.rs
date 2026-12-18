@@ -323,6 +323,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
         }
         for tab in &window.tabs {
             if !settings_path(&tab.path)
+                || tab.lock_root.as_deref().is_some_and(|root| {
+                    root.len() > MAX_PATH_BYTES || !dualfile_core::settings::valid_lock_root(root)
+                })
                 || !plain_text(&tab.sort, 64)
                 || !plain_text(&tab.filter, 1024)
             {
@@ -743,6 +746,7 @@ mod tests {
                         path: "/x".into(),
                         sort: "name".into(),
                         filter: String::new(),
+                        lock_root: None,
                     }],
                     active_tab: 0,
                 }],

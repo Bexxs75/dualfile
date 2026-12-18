@@ -810,6 +810,7 @@ const en: Record<keyof typeof de, string> = {
   "action.reload": "Reload",
   "action.home": "Home folder",
   "action.newTab": "New tab",
+  "action.moveTab": "Move to the other pane",
   "action.closeTab": "Close tab",
   "action.closeOtherTabs": "Close other tabs",
   "action.lockTab": "Lock to this folder",
@@ -916,6 +917,7 @@ const en: Record<keyof typeof de, string> = {
   // Permanent delete
   "dialog.delete.title": "Delete permanently?",
   "dialog.delete.warning": "This deletion cannot be undone.",
+  "dialog.delete.shortcut": "Shift+Enter: delete permanently",
   "dialog.delete.partialWarning": "If an error occurs partway through, some items may already be permanently removed.",
   "dialog.delete.files.one": "{count} file",
   "dialog.delete.files.other": "{count} files",

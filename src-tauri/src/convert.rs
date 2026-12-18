@@ -699,6 +699,8 @@ pub struct TabDto {
     pub path: String,
     pub sort: String,
     pub filter: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_root: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -962,6 +964,7 @@ impl From<&settings::Settings> for SettingsDto {
                                 path: t.path.clone(),
                                 sort: t.sort.clone(),
                                 filter: t.filter.clone(),
+                                lock_root: t.lock_root.clone(),
                             })
                             .collect(),
                         active_tab: w.active_tab,
@@ -1051,6 +1054,7 @@ impl From<&SettingsDto> for settings::Settings {
                                 path: t.path.clone(),
                                 sort: t.sort.clone(),
                                 filter: t.filter.clone(),
+                                lock_root: t.lock_root.clone(),
                             })
                             .collect(),
                         active_tab: w.active_tab,
@@ -1720,11 +1724,16 @@ mod tests {
                 path: "/home/x".into(),
                 sort: "size-desc".into(),
                 filter: "a".into(),
+                lock_root: Some("/home".into()),
             }],
             active_tab: 0,
         }];
         let dto = SettingsDto::from(&core);
         let value = serde_json::to_value(&dto).unwrap();
+        assert_eq!(
+            value["session"]["windows"][0]["tabs"][0]["lockRoot"],
+            "/home"
+        );
         assert_eq!(value["sidebarDiscovery"], true);
         assert!(settings::Settings::from(&dto).sidebar_discovery);
         let mut legacy_discovery = value.clone();

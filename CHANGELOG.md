@@ -3,6 +3,17 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [0.7.2] - 2026-12-18
+
+### Added
+
+- Drag tabs with the mouse to reorder them, or onto the other pane to move them there; the tab context menu also has ‘Move to other pane’ (#135).
+- In the ‘Delete permanently’ dialog, Shift+Enter confirms the deletion. Enter still cancels (#136).
+
+### Fixed
+
+- Locked tabs (folder locks) stay locked after you close and reopen Dualfile (#134).
+
 ## [0.7.1] - 2026-12-18
 
 ### Fixed
