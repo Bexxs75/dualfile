@@ -12,6 +12,7 @@ import { useGlobalKeys } from "./app/keyboard";
 import { createRuntime, type AppRuntime } from "./app/runtime";
 import type { ControllerOptions } from "./app/controller";
 import { ConflictDialog } from "./components/dialogs/ConflictDialog";
+import { TransferReviewDialog } from "./components/dialogs/TransferReviewDialog";
 import { ConfirmTransferDialog } from "./components/dialogs/ConfirmTransferDialog";
 import { TrashPurgeDialog } from "./components/dialogs/TrashPurgeDialog";
 import { BookmarkDialog } from "./components/dialogs/BookmarkDialog";
@@ -60,7 +61,9 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "thumbCacheClear" ? <ThumbCacheDialog busy={dialog.busy === true} /> : null}
       {dialog?.kind === "placeConfirm" ? <PlaceConfirmDialog dialog={dialog} /> : null}
       {dialog?.kind === "placeProperties" ? <PlacePropertiesDialog placeKey={dialog.key} /> : null}
-      {dialog?.kind === "transfer" ? <ConfirmTransferDialog plan={dialog.plan} /> : null}
+      {dialog?.kind === "transfer" ? dialog.review || dialog.checking === "review"
+        ? <TransferReviewDialog key={dialog.review?.token ?? "checking"} plan={dialog.plan} initial={dialog.review} />
+        : <ConfirmTransferDialog plan={dialog.plan} checking={dialog.checking === "confirm"} /> : null}
       {dialog?.kind === "delete" ? <DeleteDialog model={dialog.model} reason={dialog.reason} /> : null}
       {dialog?.kind === "rename" ? <RenameDialog parent={dialog.dir} name={dialog.name} existing={dialog.existing} /> : null}
       {dialog?.kind === "sort" ? <SortDialog dialog={dialog} /> : null}

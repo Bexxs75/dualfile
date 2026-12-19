@@ -694,6 +694,7 @@ mod tests {
             settings_window_size_mode: "ask".into(),
             settings_window_size: Default::default(),
             version: 1,
+            transfer_review: Default::default(),
             verify_policy: Default::default(),
             theme: "schiefer".into(),
             accent: "#4f8cff".into(),

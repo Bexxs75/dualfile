@@ -137,12 +137,14 @@ impl Shared {
         dto.title = lock(&self.metas)
             .get(&id)
             .and_then(|meta| meta.title.clone());
-        if dto.title.as_ref().is_some_and(|title| {
-            matches!(
-                title.kind.as_str(),
-                "rename" | "sync" | "dupesTrash" | "sort"
-            )
-        }) {
+        if status.report.as_ref().is_some_and(|r| r.reviewed_transfer)
+            || dto.title.as_ref().is_some_and(|title| {
+                matches!(
+                    title.kind.as_str(),
+                    "rename" | "sync" | "dupesTrash" | "sort"
+                )
+            })
+        {
             if let Some(report) = status.report.as_ref() {
                 dto.done_paths = report.done.iter().map(vpath_text).collect();
             }
@@ -621,6 +623,7 @@ mod similar_impl;
 mod sort_impl;
 mod space_impl;
 mod thumbs_impl;
+mod transfer_impl;
 mod undo_impl;
 
 /// Where previews are cached: the app's cache folder when the configuration is in its normal
@@ -655,6 +658,7 @@ pub struct AppState {
     config_dir: PathBuf,
     jobs: Arc<JobManager>,
     shared: Arc<Shared>,
+    transfers: transfer_impl::Store,
     plans: PlanStore,
     usage: crate::space::ScanStore<dualfile_core::usage::UsageResult>,
     dupes: crate::space::ScanStore<dualfile_core::dupes::DupeResult>,
@@ -738,6 +742,7 @@ impl AppState {
             config_dir,
             jobs,
             shared,
+            transfers: Default::default(),
             plans: PlanStore::default(),
             usage: Default::default(),
             dupes: Default::default(),
@@ -1125,6 +1130,7 @@ impl AppState {
         destination: &str,
         moving: bool,
         new_folder: Option<&str>,
+        reviewed: Option<transfer_impl::Stored>,
     ) -> Result<u64, UiError> {
         let sources = self.paths(sources)?;
         reject_roots(&sources)?;
@@ -1139,7 +1145,25 @@ impl AppState {
         // Source and destination each get their own back end (local, archive or server).
         let source_vfs = self.source_vfs(&sources)?;
         let dest_vfs = self.vfs(&destination)?;
-        self.require_dir(&destination, &*dest_vfs)?;
+        if let Some(stored) = &reviewed {
+            if !stored.source.ptr_eq(&Arc::downgrade(&source_vfs))
+                || !stored.target.ptr_eq(&Arc::downgrade(&dest_vfs))
+                || stored.plan.destination != destination
+                || !stored
+                    .plan
+                    .rows
+                    .iter()
+                    .map(|r| &r.source)
+                    .eq(sources.iter())
+            {
+                return Err(UiError::new(
+                    "invalidInput",
+                    "Übertragungsziel hat sich geändert",
+                ));
+            }
+        } else {
+            self.require_dir(&destination, &*dest_vfs)?;
+        }
         let profile = self.name_profile(&destination);
         let subfolder = new_folder
             .filter(|name| !name.is_empty())
@@ -1189,6 +1213,7 @@ impl AppState {
             && (!moving || sources.iter().all(|p| p.scheme() == Scheme::Local));
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
+        let config_dir = self.config_dir.clone();
         let policy = self.load_core_settings().0.verify_policy;
         let verify = crate::verification::mode(&destination, policy);
         #[cfg(test)]
@@ -1218,7 +1243,7 @@ impl AppState {
                             sink: resolver.sink.clone(),
                         },
                     )));
-                    let job = if transfer_profile == NameProfile::Compatible {
+                    let job = if reviewed.is_none() && transfer_profile == NameProfile::Compatible {
                         let scan = ops::scan_names(
                             &*source_vfs,
                             &sources,
@@ -1281,7 +1306,15 @@ impl AppState {
                     } else {
                         destination
                     };
-                    let mut report = if moving {
+                    let mut report = if let Some(stored) = reviewed {
+                        stored.plan.run(
+                            &*source_vfs,
+                            &*dest_vfs,
+                            &settings::load(&config_dir).0.exclusions,
+                            &job,
+                            verify,
+                        )
+                    } else if moving {
                         ops::move_verified(
                             &*source_vfs,
                             &sources,
@@ -1472,7 +1505,7 @@ impl AppState {
         destination: &str,
         new_folder: Option<&str>,
     ) -> Result<u64, UiError> {
-        self.transfer(sources, destination, false, new_folder)
+        self.transfer(sources, destination, false, new_folder, None)
     }
 
     /// "Duplicate here" (#46): copies each source into its own folder under a free name
@@ -1533,7 +1566,7 @@ impl AppState {
     }
 
     pub fn move_items(&self, sources: &[String], destination: &str) -> Result<u64, UiError> {
-        self.transfer(sources, destination, true, None)
+        self.transfer(sources, destination, true, None, None)
     }
 
     pub fn trash_empty(&self) -> Result<TrashEmptyDto, UiError> {

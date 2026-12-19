@@ -160,6 +160,9 @@ export interface DualfileApi extends SystemApi {
   cancelFileContent(request: number): Promise<void>;
   detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
+  planTransfer(sources: string[], destination: string, moving: boolean): Promise<import("./types").TransferPreview>;
+  editTransfer(token: string, index: number, name: string): Promise<import("./types").TransferPreview>;
+  runTransfer(token: string, indices: number[]): Promise<number>;
   copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
   duplicate(sources: string[]): Promise<number>;

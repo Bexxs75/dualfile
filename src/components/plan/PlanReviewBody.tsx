@@ -15,6 +15,7 @@ interface ReviewProps {
   current: string | null;
   onCurrent: (id: string | null) => void;
   onSelection: (selection: Set<string>) => void;
+  onEditing?: (open: boolean) => void;
   onEdit?: (id: string, value: string) => void;
   onReset?: (id: string) => void;
   onKeeper?: (id: string) => void;
@@ -38,7 +39,7 @@ const ReviewRow = memo(function ReviewRow({
   const tr = useT();
   const language = useLanguage();
   const action = tr(row.action === "rename" || row.action === "keep" || row.action === "move" ? `plan.action.${row.action}` : `sync.kind.${row.action}`);
-  const size = row.size === undefined ? "" : formatBytes(row.size, language);
+  const size = row.size === undefined ? (row.editName !== undefined ? "?" : "") : formatBytes(row.size, language);
   const conflict = row.blocked ? row.blocked.detail ?? tr(`plan.conflict.${row.blocked.code}`) : null;
   const stateText = conflict ? tr("plan.status.blocked", { reason: conflict })
     : row.required ? tr("sync.needed") : row.changed ? tr("plan.status.changed")
@@ -55,7 +56,8 @@ const ReviewRow = memo(function ReviewRow({
       </div>
       <div role="gridcell"><span aria-hidden="true">{symbols[row.action]} </span>{row.informational ? "" : action}</div>
       <div role="gridcell" title={row.source ?? row.label}>{row.source ?? (row.target ? "" : row.label)}</div>
-      <div role="gridcell" title={row.target}>{row.target}</div>
+      <div role="gridcell" title={row.target}>{row.editName !== undefined && <button type="button" className="tb small" tabIndex={-1}
+        aria-label={tr("plan.row.edit")} title={tr("plan.row.edit")} onClick={() => edit(row)}>✎</button>}{row.target}</div>
       <div role="gridcell">{size}</div>
       <div role="gridcell" title={status}>
         {conflict ? <span className="field-error"><span aria-hidden="true">⚠ </span>{status}</span> : row.unassigned ? <span><span aria-hidden="true">– </span>{status}</span> : status}
@@ -76,6 +78,7 @@ export function PlanReviewBody(props: ReviewProps) {
   const previous = useRef(0);
   const [filter, setFilter] = useState<PlanFilter>("all");
   const [editing, setEditing] = useState<{ id: string; text: string }>();
+  useEffect(() => props.onEditing?.(!!editing), [props.onEditing, editing]);
   const [notice, setNotice] = useState("");
   const [edited, setEdited] = useState<string>();
   const [scroll, setScroll] = useState(0);
@@ -101,7 +104,7 @@ export function PlanReviewBody(props: ReviewProps) {
   const latest = useRef(props);
   latest.current = props;
   const edit = useCallback((row: PlanRow) => {
-    if (row.editable && latest.current.onEdit) setEditing({ id: row.id, text: row.target ?? "" });
+    if (row.editable && latest.current.onEdit) setEditing({ id: row.id, text: row.editName ?? row.target ?? "" });
   }, []);
   const select = useCallback((row: PlanRow) => {
     const { deselected, onSelection } = latest.current;

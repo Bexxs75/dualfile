@@ -54,7 +54,7 @@ export type Dialog =
   | { kind: "whatsNew"; versions: readonly string[] }
   | { kind: "history" }
   | { kind: "connections"; entry?: { action: "import" | "system" | "connect" | "disconnect"; profile?: import("../ipc/types").ConnectionProfile; onConnected?: (root: string) => Promise<boolean> } }
-  | { kind: "transfer"; plan: OperationPlan; from: WinIdx }
+  | { kind: "transfer"; plan: OperationPlan; from: WinIdx; checking?: "review" | "confirm"; review?: import("../ipc/types").TransferPreview }
   | { kind: "delete"; model: DeleteDialogModel; plan: DeletePlan; reason: "permanent" | "trashFailed" }
   | { kind: "rename"; w: WinIdx; dir: string; name: string; existing: readonly string[] }
   | { kind: "makeDir"; w: WinIdx; parent: string; existing: readonly string[] }
@@ -182,6 +182,7 @@ export const defaultSettings: Settings = {
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
   version: 9,
   exclusions: { rules: [], builtin: [], useGitignore: false },
+  transferReview: "conflicts",
   verifyPolicy: "auto",
   thumbSize: "m",
   thumbRememberView: true,

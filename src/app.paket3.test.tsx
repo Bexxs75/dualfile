@@ -174,7 +174,7 @@ test("B26 mirror hint reflects removals and replacement checkbox sits outside gr
 
 
 test("B24 nested transfer conflict is relative to its confirmed destination", async () => {
-  const app = await setupApp({ left: DOCS });
+  const app = await setupApp({ left: DOCS, settings: { transferReview: "never" } });
   await act(async () => { await app.api.makeDir(DOCS, "nested"); await app.api.copy([`${DOCS}/notizen.txt`], `${DOCS}/nested`); });
   await app.runJobs();
   for (let attempt = 0; attempt < 2; attempt++) {

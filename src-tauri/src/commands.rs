@@ -1261,3 +1261,35 @@ pub async fn sort_run(
 ) -> Result<u64, UiError> {
     run(state, move |s| s.sort_run(&token, names)).await
 }
+
+#[tauri::command]
+pub async fn plan_transfer(
+    state: Shared<'_>,
+    sources: Vec<String>,
+    destination: String,
+    moving: bool,
+) -> Result<serde_json::Value, UiError> {
+    run(state, move |s| {
+        s.plan_transfer(&sources, &destination, moving)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn edit_transfer(
+    state: Shared<'_>,
+    token: String,
+    index: usize,
+    name: String,
+) -> Result<serde_json::Value, UiError> {
+    run(state, move |s| s.edit_transfer(&token, index, name)).await
+}
+
+#[tauri::command]
+pub async fn run_transfer(
+    state: Shared<'_>,
+    token: String,
+    indices: Vec<usize>,
+) -> Result<u64, UiError> {
+    run(state, move |s| s.run_transfer(&token, &indices)).await
+}

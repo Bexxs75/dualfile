@@ -13,6 +13,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 - Local network discovery uses built-in mDNS when Avahi is unavailable. The connection editor prefers the advertised hostname and falls back to the IP address if the name cannot be resolved (#31).
 - Sort files by rule across local drives with verified copies, interruption notices and checksum-checked undo (#127).
 - Undo supported file operations on SFTP, WebDAV, SMB and FTP connections. History shows the connection name and explains when undo is unsafe or unavailable (#123).
+- Review copy and move plans, edit target names and select individual rows before starting. Shift+F5 and Shift+F6 always open the review. Rename remains on F2 (#126).
 
 ## [0.7.2] - 2026-12-18
 

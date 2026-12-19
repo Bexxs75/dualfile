@@ -783,11 +783,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (isArchivePath(destination) || readOnlyPlace(destination) || (kind === "move" && inArchive(from))) return "error.readOnly";
     return unmountedPlace(destination) ? "sidebar.dropMount" : null;
   }
-  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path): void {
+  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path, force = false): void {
     const block = transferBlock(kind, from, destination);
     if (block) { toast(tr(block), "error"); return; }
     const plan = planOperation(kind, snapshot(from), { ...snapshot(otherWindow(from)), path: destination });
     if (!plan) return;
+    if (!plan.extract && (force || get().settings.transferReview === "always")) {
+      const dialog = { kind: "transfer", plan, from } as const;
+      openTargetConfirmation(dialog, captureTargets(from, plan.sources));
+      void confirmTransfer(plan, destination, "", true);
+      return;
+    }
     // Beide Fenster zeigen denselben Ordner: Kopieren legt ohne Rückfrage eine Kopie mit freiem Namen an (#46).
     if (kind === "copy" && plan.sameFolder && !plan.extract) { void duplicatePaths(plan.sources); return; }
     openTargetConfirmation({ kind: "transfer", plan, from }, captureTargets(from, plan.sources));
@@ -904,18 +910,55 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: null });
     if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
-  async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = ""): Promise<void> {
+  async function runReviewedTransfer(plan: OperationPlan, token: string, indices: number[]): Promise<number | null> {
     const dialog = get().dialog;
-    if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return;
+    if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return null;
+    if (unmountedPlace(plan.destination) || readOnlyPlace(plan.destination)) {
+      toast(tr("error.readOnly"), "error");
+      return null;
+    }
+    await flushExclusions();
+    if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
+    const id = await api.runTransfer(token, indices);
+    dispatch({ type: "jobKind", id, kind: plan.kind, destination: plan.destination });
+    return id;
+  }
+
+  async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = "", force = false): Promise<void> {
+    const dialog = get().dialog;
+    if (dialog?.kind !== "transfer" || dialog.review || dialog.checking || dialog.plan !== plan || !confirmTargets(dialog)) return;
     const final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
     if (!final) return;
     // Ziel = Quellordner: Kopieren wird zur Kopie mit freiem Namen (#46), Verschieben bleibt ein No-op.
-    if (final.sameFolder) {
+    if (!force && final.sameFolder) {
       if (final.kind === "copy" && !final.extract) { dispatch({ type: "dialog", dialog: null }); await duplicatePaths(final.sources); }
       return;
     }
     if (unmountedPlace(final.destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
     if (isArchivePath(final.destination) || readOnlyPlace(final.destination)) { toast(tr("error.readOnly"), "error"); return; } // nie in den eigenen Ordner
+    if (!final.extract && (force || get().settings.transferReview !== "never") && capturedTargets.get(dialog)) {
+      const checking = { ...dialog, checking: force ? "review" as const : "confirm" as const };
+      const captured = capturedTargets.get(dialog)!;
+      openTargetConfirmation(checking, captured);
+      try {
+        await flushExclusions();
+        if (get().dialog !== checking || !confirmTargets(checking)) return;
+        const review = await api.planTransfer(final.sources, final.destination, final.kind === "move");
+        await flushExclusions();
+        if (get().dialog !== checking || !confirmTargets(checking)) return;
+        if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict)) {
+          openTargetConfirmation({ ...dialog, plan: final, review }, captured);
+          return;
+        }
+        dispatch({ type: "dialog", dialog: null });
+        const id = await api.runTransfer(review.token, review.rows.map((_, i) => i));
+        dispatch({ type: "jobKind", id, kind: final.kind, destination: final.destination });
+      } catch (error) {
+        if (get().dialog === checking) dispatch({ type: "dialog", dialog: null });
+        fail(error, { path: final.destination });
+      }
+      return;
+    }
     dispatch({ type: "dialog", dialog: null });
     try {
       const id = await (final.kind === "copy"
@@ -1538,6 +1581,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return toggleQuickView();
       case "edit":
         return void editFocused();
+      case "reviewCopy":
+      case "reviewMove":
+        return openTransfer(cmd === "reviewCopy" ? "copy" : "move", get().active, undefined, true);
       case "copy":
         return openTransfer("copy");
       case "move":
@@ -2302,6 +2348,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     openTransfer,
     duplicate,
     confirmTransfer,
+    runReviewedTransfer,
     answerConflict,
     confirmDelete,
     submitRename,
