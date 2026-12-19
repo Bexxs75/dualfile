@@ -1590,7 +1590,8 @@ mod cross_drive {
     fn retry_after_source_change_preserves_interruption() {
         let tree = setup();
         let (_, temp) = interrupt(&tree);
-        tree.put("one.jpg", b"modified");
+        // A different size, so the changed source never shares a stamp with the interrupted one.
+        tree.put("one.jpg", b"modified later");
         assert_eq!(execute(&tree).operations.done.len(), 1);
         assert_eq!(interrupted_moves().len(), 1);
         assert_eq!(fs::read(temp).unwrap(), b"original");
@@ -1617,9 +1618,11 @@ mod cross_drive {
         let foreign = tree.source.join(temp.file_name().unwrap());
         fs::rename(&temp, &foreign).unwrap();
         symlink(&foreign, &temp).unwrap();
-        assert!(discard_interrupted_move(&id).is_err());
-        assert!(temp.is_symlink());
-        fs::remove_file(&temp).unwrap();
+        // A temporary symlink is removed as a link; what it points to stays.
+        discard_interrupted_move(&id).unwrap();
+        assert!(!temp.is_symlink());
+        assert_eq!(fs::read(&foreign).unwrap(), b"original");
+        let (id, _) = interrupt(&tree);
         let journal = tree._temp.path().join(format!("journal/{id}.json"));
         let mut record: serde_json::Value =
             serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();

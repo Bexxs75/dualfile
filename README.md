@@ -125,7 +125,7 @@ Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound 
 | Insert or Space | Toggle selection |
 | `+` / `-` / `*` | Select by pattern / deselect by pattern / invert selection |
 | Ctrl+A | Select all |
-| F2 / Shift+F6 | Rename |
+| F2 | Rename |
 | F3 / Ctrl+Q | Viewer / quick view |
 | F4 | Edit |
 | F5 / F6 | Copy / move |

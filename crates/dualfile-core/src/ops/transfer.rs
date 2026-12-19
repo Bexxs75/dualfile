@@ -464,6 +464,7 @@ impl Plan {
             } else if part.done.contains(src) {
                 report.done.push(src.clone());
                 report.created.extend(part.created);
+                report.remote_created.extend(part.remote_created);
                 report.created_dirs.extend(part.created_dirs);
                 report.removed_source_dirs.extend(part.removed_source_dirs)
             } else if !part.cancelled {
@@ -682,6 +683,34 @@ mod tests {
         );
         assert_eq!(r.warnings[0].1, "targetChanged");
         assert!(temp.path().join("upload").exists());
+    }
+    #[test]
+    fn reviewed_upload_reports_remote_created_for_undo() {
+        use crate::remote_tests::MemServer;
+        let server = MemServer::new(Scheme::Sftp, "undo");
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("up"), b"data").unwrap();
+        let p = Plan::new(
+            &LocalVfs,
+            &*server,
+            &[VPath::local(temp.path().join("up")).unwrap()],
+            server.vp("/"),
+            false,
+            NameProfile::Standard,
+            (
+                &Default::default(),
+                [ScanRoot::local(temp.path()), ScanRoot::Other],
+            ),
+        );
+        let r = p.run(
+            &LocalVfs,
+            &*server,
+            &Default::default(),
+            &JobHandle::silent(),
+            VerifyMode::Off,
+        );
+        assert_eq!(r.done.len(), 1);
+        assert_eq!(r.remote_created.len(), 1);
     }
     #[test]
     fn metadata_conflicts_and_edits() {

@@ -130,11 +130,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         // Before the window is shown: GTK applies the position when it maps the window.
         if window_state::custom_title_bar(&settings.title_bar, window_state::is_wayland()) {
             use gtk::prelude::GtkWindowExt;
-            let gtk_window = window.gtk_window()?;
-            gtk_window.set_decorated(false);
-            // KWin on Wayland draws its own title bar for a window that only says "undecorated";
-            // an (empty) client-side title bar makes GTK announce that it draws its own.
-            gtk_window.set_titlebar(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+            // Without a GTK window the system title bar simply stays.
+            if let Ok(gtk_window) = window.gtk_window() {
+                gtk_window.set_decorated(false);
+                // KWin on Wayland draws its own title bar for a window that only says "undecorated";
+                // an (empty) client-side title bar makes GTK announce that it draws its own.
+                gtk_window.set_titlebar(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+            }
         }
         window_state::restore(&window);
         system::show_at_start(

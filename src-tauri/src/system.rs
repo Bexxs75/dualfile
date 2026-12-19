@@ -700,7 +700,9 @@ fn hide_on_minimize(app: &tauri::AppHandle) -> bool {
 pub fn watch_minimize(app: &tauri::AppHandle) -> tauri::Result<()> {
     use gtk::prelude::*;
     if let Some(window) = app.get_webview_window("main") {
-        let native = window.gtk_window()?;
+        let Ok(native) = window.gtk_window() else {
+            return Ok(());
+        };
         let handle = app.clone();
         native.connect_window_state_event(move |_, event| {
             if event

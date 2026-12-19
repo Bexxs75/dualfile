@@ -20,6 +20,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 - Convert a GVfs or KIO-FUSE network location into a separate SFTP, FTP, SMB or WebDAV connection and continue in the same folder. The system location stays intact and no password is copied (#31).
 ### Fixed
 
+- Uploads reviewed through the plan dialog are recorded for undo on SFTP, WebDAV, SMB and FTP connections (#123).
+- Dualfile starts even if the desktop does not hand out its GTK window; the system title bar stays in that case (#19).
+- Interrupted cross-drive moves also clean up a leftover temporary symlink (#141).
+
 - Sorting now accepts local tmpfs mounts and cleans up interrupted moves after a verified retry or on request (#141).
 - On Wayland, Dualfile’s new title bar lets you minimize to the tray without leaving a task bar entry. Automatic mode keeps the system title bar on X11. Choose either title bar in Settings → General → Window and restart to apply the change. System minimization on Wayland still keeps the task bar entry (#19).
 

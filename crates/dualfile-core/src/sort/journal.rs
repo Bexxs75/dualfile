@@ -246,11 +246,14 @@ impl Intent {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            // A cross-drive move may leave a temporary symlink; unlinkat never follows it.
             Ok(m)
-                if FileType::from_raw_mode(m.st_mode) == FileType::RegularFile
-                    && m.st_uid == rustix::process::geteuid().as_raw()
-                    && m.st_mode & 0o7777 == 0o600
-                    && m.st_nlink == 1 =>
+                if m.st_uid == rustix::process::geteuid().as_raw()
+                    && match FileType::from_raw_mode(m.st_mode) {
+                        FileType::RegularFile => m.st_mode & 0o7777 == 0o600 && m.st_nlink == 1,
+                        FileType::Symlink => true,
+                        _ => false,
+                    } =>
             {
                 unlinkat(dir, name, AtFlags::empty())?;
                 dir.sync_all()?;

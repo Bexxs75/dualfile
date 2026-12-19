@@ -8,7 +8,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     date: "2026-12-19",
     de: {
       new: [
-        "Plan prüfen: Vor Kopieren und Verschieben siehst du eine Zeile je Datei mit Quelle und Ziel, kannst Zeilen abwählen, Zielnamen ändern und Konflikte erkennen. Umschalt+F5 und Umschalt+F6 öffnen die Prüfung immer.",
+        "Plan prüfen: Vor dem Kopieren und Verschieben zeigt Dualfile den Plan mit einer Zeile je ausgewähltem Eintrag. Du kannst Zeilen abwählen, Zielnamen ändern und Konflikte erkennen. Standardmäßig erscheint der Plan bei Konflikten (Einstellungen → Plan vor Kopieren und Verschieben); Umschalt+F5 und Umschalt+F6 zeigen ihn immer.",
         "Dateien nach Regeln einsortieren funktioniert jetzt auch über Laufwerksgrenzen: mit geprüfter Kopie, Hinweis bei Unterbrechungen und Rückgängig mit Prüfsumme.",
         "Rückgängig funktioniert jetzt auch auf SFTP-, FTP-, SMB- und WebDAV-Verbindungen. Der Verlauf nennt die Verbindung und erklärt, wann Rückgängig nicht sicher möglich ist.",
         "Netzwerkorte deines Systems (GVfs, KIO-FUSE) lassen sich in eine eigene Verbindung umwandeln. Der Ort bleibt unverändert, ein Passwort wird nicht übernommen.",
@@ -24,7 +24,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     },
     en: {
       new: [
-        "Review the plan: before copying or moving you see one row per file with source and target, can deselect rows, edit target names and spot conflicts. Shift+F5 and Shift+F6 always open the review.",
+        "Review the plan: before copying or moving, Dualfile shows the plan with one row per selected item. You can deselect rows, edit target names and spot conflicts. By default the plan appears on conflicts (Settings → Plan before copying and moving); Shift+F5 and Shift+F6 always show it.",
         "Sorting files by rule now works across drives, with verified copies, interruption notices and checksum-checked undo.",
         "Undo now works on SFTP, FTP, SMB and WebDAV connections. The history shows the connection and explains when undo is not safe.",
         "Convert network places from your system (GVfs, KIO-FUSE) into your own connection. The original place stays and no password is copied.",
