@@ -732,6 +732,8 @@ pub struct SettingsDto {
     #[serde(default = "default_show_parent_entry")]
     pub show_parent_entry: bool,
     #[serde(default = "default_show_parent_entry")]
+    pub show_mount_banner: bool,
+    #[serde(default = "default_show_parent_entry")]
     pub spring_load: bool,
     #[serde(default = "default_spring_delay")]
     pub spring_load_delay_ms: u32,
@@ -898,6 +900,7 @@ impl From<&settings::Settings> for SettingsDto {
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            show_mount_banner: s.show_mount_banner,
             spring_load: s.spring_load,
             spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
@@ -989,6 +992,7 @@ impl From<&SettingsDto> for settings::Settings {
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            show_mount_banner: s.show_mount_banner,
             spring_load: s.spring_load,
             spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
@@ -1722,6 +1726,7 @@ mod tests {
             font_size: 15,
             font_weight: "bold".into(),
             show_parent_entry: false,
+            show_mount_banner: false,
             spring_load: false,
             spring_load_delay_ms: 2000,
             terminal_height: 420,
@@ -1767,6 +1772,7 @@ mod tests {
         );
         assert_eq!(value["fontSize"], 15);
         assert_eq!(value["showParentEntry"], false);
+        assert_eq!(value["showMountBanner"], false);
         assert_eq!(value["springLoad"], false);
         assert_eq!(value["springLoadDelayMs"], 2000);
         let mut before_spring = value.clone();
@@ -1817,11 +1823,10 @@ mod tests {
         );
         let mut legacy = value.clone();
         legacy.as_object_mut().unwrap().remove("showParentEntry");
-        assert!(
-            serde_json::from_value::<SettingsDto>(legacy)
-                .unwrap()
-                .show_parent_entry
-        );
+        legacy.as_object_mut().unwrap().remove("showMountBanner");
+        let legacy: SettingsDto = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.show_parent_entry);
+        assert!(legacy.show_mount_banner);
         assert_eq!(value["session"]["activeWindow"], 0);
         assert_eq!(value["session"]["windows"][0]["activeTab"], 0);
         assert_eq!(value["bookmarks"][0]["color"], "#aabbcc");

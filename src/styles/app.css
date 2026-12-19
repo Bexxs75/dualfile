@@ -887,3 +887,14 @@ html.editor-window-root body { padding: 0; }
 .check-hint { border-left: 3px solid var(--warn); background: var(--panel2); padding: 8px 10px; }
 .check-hint p { margin: 0 0 6px; }
 .check-command code { user-select: text; overflow-wrap: anywhere; }
+.mount-banner { display: flex; align-items: center; gap: 14px; margin: 8px; padding: 9px 12px; border-radius: 7px; background: var(--accent-soft); border: 1px solid var(--accent); font-size: 12.5px; overflow: auto; }
+.mount-banner > div:first-child { flex: 1; }
+.mount-banner > div:last-child { display: flex; flex-direction: column; gap: 4px; }
+@container (max-width: 380px) {
+  .mount-banner { display: block; }
+  .mount-banner > div:last-child { flex-flow: row wrap; margin-top: 6px; }
+}
+.mount-details { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; margin: 8px 0; }
+.mount-details dt { color: var(--muted); }
+.mount-details dd { margin: 0; overflow-wrap: anywhere; }
+.mount-details dd > input { width: min(220px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; color: var(--fg); padding: 3px 8px; font: inherit; }

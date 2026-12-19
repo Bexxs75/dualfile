@@ -250,6 +250,8 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    show_mount_banner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load_delay_ms: Option<u32>,
@@ -333,6 +335,8 @@ pub struct SettingsPatch {
     language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    show_mount_banner: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -420,6 +424,9 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.language {
             settings.language = value.clone();
+        }
+        if let Some(value) = self.show_mount_banner {
+            settings.show_mount_banner = value;
         }
         if let Some(value) = self.spring_load {
             settings.spring_load = value;
@@ -934,6 +941,7 @@ mod tests {
             json!({"theme":"bad"}),
             json!({"language":"fr"}),
             json!({"accent":"#abc"}),
+            json!({"showMountBanner":"false"}),
             json!({"fontSize":7}),
             json!({"fontSize":33}),
             json!({"keybindings":{"x":"a\u{0}b"}}),
@@ -1286,6 +1294,7 @@ mod tests {
             "fontWeight",
             "language",
             "showParentEntry",
+            "showMountBanner",
             "springLoad",
             "springLoadDelayMs",
             "thumbSize",

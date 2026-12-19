@@ -141,6 +141,7 @@ pub struct Settings {
     #[serde(default)]
     pub accent_automatic: bool,
     pub show_parent_entry: bool,
+    pub show_mount_banner: bool,
     pub spring_load: bool,
     pub spring_load_delay_ms: u32,
     /// Tile size of the thumbnail view: "s", "m" or "l".
@@ -240,6 +241,7 @@ impl Default for Settings {
             accent: "#4f8cff".into(),
             accent_automatic: true,
             show_parent_entry: true,
+            show_mount_banner: true,
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
@@ -643,6 +645,7 @@ pub fn load_with_diagnostics(
         spring_load: field(&mut obj, "spring_load", true, &mut fixes),
         spring_load_delay_ms: spring_delay.clamp(500, 3000) as u32,
         show_parent_entry: field(&mut obj, "show_parent_entry", true, &mut fixes),
+        show_mount_banner: field(&mut obj, "show_mount_banner", true, &mut fixes),
         thumb_size: field(&mut obj, "thumb_size", d.thumb_size.clone(), &mut fixes),
         thumb_remember_view: field(&mut obj, "thumb_remember_view", true, &mut fixes),
         thumb_max_file_mb: field(&mut obj, "thumb_max_file_mb", 256, &mut fixes),
@@ -1304,17 +1307,22 @@ mod tests {
     }
 
     #[test]
-    fn parent_entry_defaults_and_roundtrips_without_migration() {
+    fn parent_entry_and_mount_banner_defaults_and_roundtrips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), r#"{"version":9}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(settings.show_parent_entry);
+        assert!(settings.show_mount_banner);
         assert_eq!(outcome, LoadOutcome::Loaded);
         let legacy: Settings = serde_json::from_str("{}").unwrap();
         assert!(legacy.show_parent_entry);
+        assert!(legacy.show_mount_banner);
         settings.show_parent_entry = false;
+        settings.show_mount_banner = false;
         save(dir.path(), &settings, false).unwrap();
-        assert!(!load(dir.path()).0.show_parent_entry);
+        let (saved, _) = load(dir.path());
+        assert!(!saved.show_parent_entry);
+        assert!(!saved.show_mount_banner);
     }
 
     #[test]

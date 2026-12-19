@@ -915,7 +915,7 @@ function validateProfile(profile: ConnectionProfile): ConnectionProfile {
     user: profile.user,
     startFolder: folder,
     tls: profile.tls,
-    allowPlaintext: profile.protocol === "ftp" && profile.allowPlaintext === true,
+    allowPlaintext: (profile.protocol === "ftp" || profile.protocol === "webdav") && profile.allowPlaintext === true,
     auth: auth.kind === "keyFile" ? { kind: "keyFile", path: auth.path } : { kind: "password" },
     saveSecret: profile.saveSecret === true,
   };

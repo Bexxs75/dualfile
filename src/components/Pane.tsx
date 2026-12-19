@@ -8,6 +8,7 @@ import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } f
 import { formatBytes } from "../i18n";
 import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isTrashPath, parseRemotePath } from "../state/paths";
 import { summary } from "../state/selection";
+import { SystemMountBanner } from "./SystemMountBanner";
 import { FileList } from "./FileList";
 import { ThumbGrid } from "./ThumbGrid";
 import { TrashView } from "./TrashView";
@@ -343,6 +344,7 @@ export function Pane({ w }: { w: WinIdx }) {
         <QuickView source={otherWindow(w)} />
       ) : (
         <>
+          <SystemMountBanner w={w} />
           {thumbs ? <ThumbGrid w={w} /> : <FileList w={w} />}
           <StatusBar w={w} />
         </>
