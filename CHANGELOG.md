@@ -5,6 +5,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
 ### Added
 
 - File properties show the kind by extension. On request, Dualfile checks up to 512 bytes of one file, including on network drives and servers, and flags a different kind (#125).

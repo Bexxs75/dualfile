@@ -4,6 +4,41 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.8.0": {
+    date: "2026-12-19",
+    de: {
+      new: [
+        "Plan prüfen: Vor Kopieren und Verschieben siehst du eine Zeile je Datei mit Quelle und Ziel, kannst Zeilen abwählen, Zielnamen ändern und Konflikte erkennen. Umschalt+F5 und Umschalt+F6 öffnen die Prüfung immer.",
+        "Dateien nach Regeln einsortieren funktioniert jetzt auch über Laufwerksgrenzen: mit geprüfter Kopie, Hinweis bei Unterbrechungen und Rückgängig mit Prüfsumme.",
+        "Rückgängig funktioniert jetzt auch auf SFTP-, FTP-, SMB- und WebDAV-Verbindungen. Der Verlauf nennt die Verbindung und erklärt, wann Rückgängig nicht sicher möglich ist.",
+        "Netzwerkorte deines Systems (GVfs, KIO-FUSE) lassen sich in eine eigene Verbindung umwandeln. Der Ort bleibt unverändert, ein Passwort wird nicht übernommen.",
+        "Unter Info & Hilfe prüft eine Systemprüfung die Hilfsprogramme und zeigt Installationsbefehle je Distribution.",
+        "Die Eigenschaften zeigen die Dateiart; auf Wunsch prüft Dualfile sie am Inhalt.",
+      ],
+      improved: [
+        "Netzwerkgeräte werden auch ohne Avahi gefunden (eingebautes mDNS). Beim Verbinden nutzt Dualfile den Namen und fällt auf die IP-Adresse zurück.",
+      ],
+      fixed: [
+        "Unter Wayland (KDE Plasma, GNOME) hat Dualfile eine eigene Titelleiste. Minimieren in den Tray entfernt jetzt auch den Taskleisten-Eintrag. Unter X11 bleibt die Systemleiste. Die Wahl findest du unter Einstellungen → Allgemein → Fenster.",
+      ],
+    },
+    en: {
+      new: [
+        "Review the plan: before copying or moving you see one row per file with source and target, can deselect rows, edit target names and spot conflicts. Shift+F5 and Shift+F6 always open the review.",
+        "Sorting files by rule now works across drives, with verified copies, interruption notices and checksum-checked undo.",
+        "Undo now works on SFTP, FTP, SMB and WebDAV connections. The history shows the connection and explains when undo is not safe.",
+        "Convert network places from your system (GVfs, KIO-FUSE) into your own connection. The original place stays and no password is copied.",
+        "Settings → Info & Help has a system check for helper programs with install commands for your distribution.",
+        "File properties show the kind of file; on request Dualfile checks it against the file's content.",
+      ],
+      improved: [
+        "Network devices are found even without Avahi (built-in mDNS). When connecting, Dualfile uses the name and falls back to the IP address.",
+      ],
+      fixed: [
+        "On Wayland (KDE Plasma, GNOME) Dualfile has its own title bar. Minimizing to the tray now also removes the task bar entry. X11 keeps the system title bar. Choose it under Settings → General → Window.",
+      ],
+    },
+  },
   "0.7.2": {
     date: "2026-12-18",
     de: {
