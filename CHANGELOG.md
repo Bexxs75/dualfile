@@ -16,6 +16,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 - Review copy and move plans, edit target names and select individual rows before starting. Shift+F5 and Shift+F6 always open the review. Rename remains on F2 (#126).
 - Check helper programs under Settings → Info & Help and copy distribution-specific install commands there or when RAR support or video thumbnails are missing (#31).
 - Convert a GVfs or KIO-FUSE network location into a separate SFTP, FTP, SMB or WebDAV connection and continue in the same folder. The system location stays intact and no password is copied (#31).
+### Fixed
+
+- On Wayland, Dualfile’s new title bar lets you minimize to the tray without leaving a task bar entry. Automatic mode keeps the system title bar on X11. Choose either title bar in Settings → General → Window and restart to apply the change. System minimization on Wayland still keeps the task bar entry (#19).
 
 ## [0.7.2] - 2026-12-18
 

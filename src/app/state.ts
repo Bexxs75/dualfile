@@ -209,6 +209,7 @@ export const defaultSettings: Settings = {
   paneTintStrength: 100,
   checkUpdatesOnStart: true,
   trayEnabled: false,
+  titleBar: "auto",
   startMenuPrompted: false,
   startMenuPromptCount: 0,
   autostartPrompted: false,

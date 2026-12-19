@@ -233,6 +233,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     {
         return Err(bad_settings("sidebar"));
     }
+    if !dualfile_core::settings::TITLE_BARS.contains(&s.title_bar.as_str()) {
+        return Err(bad_settings("title_bar"));
+    }
     if !dualfile_core::settings::SETTINGS_WINDOW_SIZE_MODES
         .contains(&s.settings_window_size_mode.as_str())
         || !s.settings_window_size.is_valid()
@@ -715,6 +718,7 @@ mod tests {
             terminal_fg: "#f0e6d2".into(),
             check_updates_on_start: true,
             tray_enabled: false,
+            title_bar: "auto".into(),
             start_menu_prompted: false,
             start_menu_prompt_count: 0,
             autostart_prompted: false,

@@ -7,6 +7,7 @@ import { JobDialogs } from "./components/dialogs/JobDialogs";
 import { SshPromptDialogs } from "./components/dialogs/SshPromptDialog";
 import { ConnectionsDialog } from "./components/dialogs/ConnectionsDialog";
 import { useEffect, useMemo } from "react";
+import { MainTitleBar } from "./components/TitleBar";
 import { RuntimeProvider, useAppState, useController, useLanguage, useRuntime, useT } from "./app/context";
 import { useGlobalKeys } from "./app/keyboard";
 import { createRuntime, type AppRuntime } from "./app/runtime";
@@ -126,6 +127,7 @@ function Shell({ api }: { api: DualfileApi }) {
   if (phase !== "ready") return <main className="app" aria-label={tr("app.title")} aria-busy="true" />;
   return (
     <main className="app" aria-label={tr("app.title")}>
+      <MainTitleBar />
       <Toolbar />
       <NoticeBar />
       <SystemUpdates />
