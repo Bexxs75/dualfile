@@ -49,6 +49,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "terminalColors", section: "terminal", group: "colors", label: "settings.terminal.colors", kind: "custom", options: ["theme", "classic", "green", "amber", "light", "custom"], optionPrefix: "settings.terminal.mode", keywords: ["settings.terminal.help.theme", "settings.terminal.help.custom", "settings.terminal.help.preset"] },
   { id: "terminalBg", section: "terminal", group: "colors", label: "settings.terminal.bg", kind: "custom" },
   { id: "terminalFg", section: "terminal", group: "colors", label: "settings.terminal.fg", kind: "custom" },
+  { id: "transferReview", section: "kopieren", group: "verify", label: "settings.transferReview", help: "settings.transferReview.help", kind: "segment", options: ["conflicts", "always", "never"] },
   { id: "verifyPolicy", section: "kopieren", group: "verify", label: "settings.verifyPolicy", help: "settings.verifyPolicy.help", kind: "segment", options: ["auto", "always", "never"] },
 ];
 /** System actions share section/group/search metadata but are not persisted Settings fields. */

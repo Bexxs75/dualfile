@@ -763,6 +763,20 @@ impl ExclusionSet {
         None
     }
 
+    /// Literal project markers can be checked without listing the directory during preview.
+    pub(crate) fn literal_marker(
+        &self,
+        path: &ScanRoot,
+        mut exists: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.markers(path).any(|(_, patterns)| {
+            patterns
+                .iter()
+                .filter_map(|marker| marker.literal.as_deref())
+                .any(&mut exists)
+        })
+    }
+
     fn markers<'a, 'p>(
         &'a self,
         path: &'p ScanRoot,

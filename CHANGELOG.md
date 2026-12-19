@@ -3,6 +3,12 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [Unreleased]
+
+### Added
+
+- Review copy and move plans, edit target names and select individual rows before starting. Shift+F5 and Shift+F6 always open the review. Rename remains on F2 (#126).
+
 ## [0.7.2] - 2026-12-18
 
 ### Added

@@ -102,8 +102,8 @@ describe("Alt+1…9 (Lesezeichen)", () => {
 });
 
 describe("Umschalt-Varianten", () => {
-  it("Umschalt+F6 benennt um, Umschalt+F8 und Umschalt+Entf löschen endgültig", () => {
-    expect(list("F6", { shiftKey: true })).toBe("rename");
+  it("Umschalt+F6 prüft den Verschiebeplan, Umschalt+F8 und Umschalt+Entf löschen endgültig", () => {
+    expect(list("F6", { shiftKey: true })).toBe("reviewMove");
     expect(list("F8", { shiftKey: true })).toBe("deletePermanent");
     expect(list("Delete", { shiftKey: true })).toBe("deletePermanent");
   });
@@ -125,7 +125,7 @@ describe("Umschalt-Varianten", () => {
     expect(list("F7")).toBe("makeDir");
   });
   it("unbelegte Umschalt-Kombinationen ergeben null (kein stilles Kopieren/Löschen)", () => {
-    expect(list("F5", { shiftKey: true })).toBeNull();
+    expect(list("F5", { shiftKey: true })).toBe("reviewCopy");
     expect(list("F4", { shiftKey: true })).toBeNull();
     expect(list("Enter", { shiftKey: true })).toBeNull();
   });

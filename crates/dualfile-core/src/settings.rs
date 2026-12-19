@@ -121,9 +121,19 @@ impl WindowSize {
                 && (SETTINGS_WINDOW_MIN.1..=SETTINGS_WINDOW_MAX.1).contains(&self.height))
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TransferReview {
+    #[default]
+    Conflicts,
+    Always,
+    Never,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
+    pub transfer_review: TransferReview,
     pub version: u32,
     pub verify_policy: crate::ops::VerifyPolicy,
     pub theme: String,
@@ -224,6 +234,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            transfer_review: TransferReview::default(),
             verify_policy: crate::ops::VerifyPolicy::Auto,
             theme: "schiefer".into(),
             accent: "#4f8cff".into(),
@@ -624,6 +635,7 @@ pub fn load_with_diagnostics(
     let legacy_owners = field(&mut obj, "show_owner_columns", false, &mut fixes);
     let mut s = Settings {
         version: SETTINGS_VERSION,
+        transfer_review: field(&mut obj, "transfer_review", d.transfer_review, &mut fixes),
         verify_policy: field(&mut obj, "verify_policy", d.verify_policy, &mut fixes),
         theme: field(&mut obj, "theme", d.theme.clone(), &mut fixes),
         accent: field(&mut obj, "accent", d.accent.clone(), &mut fixes),
@@ -1649,6 +1661,29 @@ mod tests {
                     None => std::env::remove_var(k),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn transfer_review_defaults_repairs_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":9}"#);
+        assert_eq!(
+            load(dir.path()).0.transfer_review,
+            TransferReview::Conflicts
+        );
+        write(dir.path(), r#"{"version":9,"transfer_review":"unknown"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        assert_eq!(settings.transfer_review, TransferReview::Conflicts);
+        for mode in [
+            TransferReview::Always,
+            TransferReview::Never,
+            TransferReview::Conflicts,
+        ] {
+            settings.transfer_review = mode;
+            save(dir.path(), &settings, false).unwrap();
+            assert_eq!(load(dir.path()).0.transfer_review, mode);
         }
     }
 

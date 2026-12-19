@@ -722,6 +722,8 @@ pub struct SessionDto {
 pub struct SettingsDto {
     pub version: u32,
     #[serde(default)]
+    pub transfer_review: dualfile_core::settings::TransferReview,
+    #[serde(default)]
     pub verify_policy: dualfile_core::ops::VerifyPolicy,
     pub theme: String,
     pub accent: String,
@@ -890,6 +892,7 @@ impl From<&settings::Settings> for SettingsDto {
     fn from(s: &settings::Settings) -> Self {
         Self {
             version: s.version,
+            transfer_review: s.transfer_review,
             verify_policy: s.verify_policy,
             theme: s.theme.clone(),
             accent: s.accent.clone(),
@@ -980,6 +983,7 @@ impl From<&SettingsDto> for settings::Settings {
     fn from(s: &SettingsDto) -> Self {
         Self {
             version: s.version,
+            transfer_review: s.transfer_review,
             verify_policy: s.verify_policy,
             theme: s.theme.clone(),
             accent: s.accent.clone(),

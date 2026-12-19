@@ -9,6 +9,7 @@
   "version": 9,
   "sort": { "rules": [] },
   "exclusions": { "rules": [], "builtin": [], "useGitignore": false },
+  "transferReview": "conflicts",
   "verifyPolicy": "auto",
   "thumbSize": "m",
   "thumbRememberView": true,

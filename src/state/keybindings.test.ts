@@ -10,7 +10,7 @@ describe("Standardtasten ohne Overrides", () => {
     [k("a", { ctrlKey: true }), "selectAll"], [k("A", { ctrlKey: true }), "selectAll"],
     [k("F", { ctrlKey: true, shiftKey: true }), "compareFiles"], [k("p", { ctrlKey: true, shiftKey: true }), "pack"],
     [k("ArrowUp"), "moveUp"], [k(" "), "toggleSelection"], [k("Enter"), "open"],
-    [k("Delete"), "trash"], [k("Delete", { shiftKey: true }), "deletePermanent"], [k("F6", { shiftKey: true }), "rename"],
+    [k("Delete"), "trash"], [k("Delete", { shiftKey: true }), "deletePermanent"], [k("F6", { shiftKey: true }), "reviewMove"],
     [k("Tab", { ctrlKey: true }), "nextTab"], [k("3", { altKey: true }), "bookmark3"],
   ])("%j", (event, command) => {
     expect(mapKey(event, "list")).toBe(command);
@@ -46,7 +46,7 @@ describe("Overrides", () => {
     expect(mapKey(k("g", { ctrlKey: true, shiftKey: true }), "list", b)).toBe("trash");
     expect(mapKey(k("F8"), "list", b)).toBeNull();
     expect(mapKey(k("Delete"), "list", b)).toBe("trash");
-    expect(mapKey(k("F6", { shiftKey: true }), "list", b)).toBe("rename");
+    expect(mapKey(k("F6", { shiftKey: true }), "list", b)).toBe("reviewMove");
   });
   it("ungültige Override-Einträge werden ignoriert", () => {
     expect(mapKey(k("F2"), "list", { moveUp: "F2", bogus: "F2" })).toBe("rename");

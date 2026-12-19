@@ -514,7 +514,7 @@ test("fstab unmount checks symlink tabs in the backend and moves only affected t
 
 test("remote transfer destinations are never classified as unmounted local drives", async () => {
   const remote = "sftp:test!/folder";
-  const app = await setupApp({ wrap: api => ({ ...api, copy: vi.fn(async () => 999) }) });
+  const app = await setupApp({ wrap: api => ({ ...api, planTransfer: vi.fn(async () => ({ token: "test", rows: [] })) }) });
   act(() => app.base.devPlug({ name: "Irrelevant", path: remote, mounted: false, fstab: { userMountable: true, automount: false, noauto: true } }));
   await screen.findByRole("treeitem", { name: /^Irrelevant/ });
   dragFocused(app);
@@ -523,7 +523,7 @@ test("remote transfer destinations are never classified as unmounted local drive
   expect(dialog?.kind).toBe("transfer");
   if (dialog?.kind !== "transfer") throw new Error("transfer missing");
   await act(async () => { await app.runtime.controller.confirmTransfer(dialog.plan, remote); });
-  expect(app.api.copy).toHaveBeenCalledWith(expect.any(Array), remote);
+  expect(app.api.planTransfer).toHaveBeenCalledWith(expect.any(Array), remote, false);
 });
 
 test.each(["de", "en"] as const)("trash confirmation caps displayed paths without changing the operation (%s)", async language => {

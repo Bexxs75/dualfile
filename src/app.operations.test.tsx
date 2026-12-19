@@ -10,7 +10,7 @@ const namesIn = async (api: DualfileApi, dir: string) => (await api.list(dir)).e
 
 /** Rechts liegt `notizen.txt` (21 Bytes) schon, links ist es 1200 Bytes groß: ein Konflikt. */
 async function conflictSetup() {
-  const app = await setupApp({ left: DOCS, right: DOWNLOADS });
+  const app = await setupApp({ left: DOCS, settings: { transferReview: "never" }, right: DOWNLOADS });
   await app.base.rename(`${DOWNLOADS}/Datei2.txt`, "notizen.txt");
   await waitFor(() => expect(app.names(1)).toContain("notizen.txt"));
   await app.user.click(app.row(0, "notizen.txt"));
@@ -175,7 +175,7 @@ describe("F5 / F6 Kopieren und Verschieben", () => {
   });
 
   test("Konflikt: „Für alle“ gilt für weitere Konflikte desselben Auftrags", async () => {
-    const app = await setupApp({ left: DOCS, right: DOWNLOADS });
+    const app = await setupApp({ left: DOCS, settings: { transferReview: "never" }, right: DOWNLOADS });
     await app.base.rename(`${DOWNLOADS}/Datei2.txt`, "notizen.txt");
     await app.base.rename(`${DOWNLOADS}/Datei1.txt`, "Änderungen.txt");
     await waitFor(() => expect(app.names(1)).toContain("Änderungen.txt"));
@@ -456,12 +456,12 @@ describe("Umbenennen und Neuer Ordner", () => {
     expect(app.names(0)).not.toContain("neu.txt");
   });
 
-  test("Umschalt+F6 öffnet ebenfalls das Umbenennen; auf „..“ passiert nichts", async () => {
+  test("Umschalt+F6 öffnet den Verschiebeplan; auf „..“ passiert nichts", async () => {
     const app = await setupApp({ left: DOCS });
     await app.user.keyboard("{F2}");
     expect(screen.queryByRole("dialog")).toBeNull();
     await app.user.keyboard("{ArrowDown}{Shift>}{F6}{/Shift}");
-    expect(app.dialog()).toHaveAccessibleName("Umbenennen");
+    expect(app.alertDialog()).toHaveAccessibleName("Verschiebeplan prüfen");
   });
 
   test("F7 legt einen Ordner an und fokussiert ihn; vorhandener Name wird gemeldet", async () => {
@@ -562,4 +562,72 @@ describe("Kontextmenü", () => {
     await app.user.pointer({ keys: "[MouseRight]", target: app.row(0, dir) });
     expect(await screen.findByRole("menuitem", { name: "Zu Orten hinzufügen" })).toBeInTheDocument();
   });
+});
+
+describe("Übertragungsplan", () => {
+  test("Bei Konflikten zeigt F5 den Plan, Zielname und Filter sind bearbeitbar", async () => {
+    const app = await setupApp({ left: DOCS, right: DOWNLOADS });
+    await app.base.rename(`${DOWNLOADS}/Datei2.txt`, "notizen.txt");
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{F5}{Enter}");
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Kopierplan prüfen" }));
+    expect(dialog.getByRole("button", { name: "Kopieren: 0" })).toBeDisabled();
+    await app.user.click(dialog.getByRole("button", { name: "Ausgewählt" }));
+    expect(dialog.getAllByRole("row")).toHaveLength(1);
+    await app.user.click(dialog.getByRole("button", { name: "Konflikte" }));
+    expect(dialog.getAllByRole("row")).toHaveLength(2);
+    await app.user.click(dialog.getByRole("button", { name: "Zielnamen bearbeiten" }));
+    const input = dialog.getByRole("textbox", { name: "Zielnamen bearbeiten" });
+    await app.user.clear(input);
+    await app.user.type(input, "neu.txt{Enter}");
+    await app.user.click(dialog.getByRole("button", { name: "Kopieren: 1" }));
+    await app.runJobs();
+    expect(await dialog.findByText(/1 ausgeführt, 0 übersprungen/)).toBeInTheDocument();
+    expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(21);
+    expect(await sizeOf(app.api, DOWNLOADS, "neu.txt")).toBe(1200);
+  });
+
+  test("Umschalt+F5 erzwingt den Plan auch bei Nie und meldet ein nachträglich belegtes Ziel", async () => {
+    const app = await setupApp({ left: DOCS, settings: { transferReview: "never" } });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{Shift>}{F5}{/Shift}");
+    const dialog = within(app.alertDialog());
+    await app.user.click(dialog.getByRole("checkbox", { name: "Plan jedes Mal zeigen" }));
+    expect(app.runtime.store.getState().settings.transferReview).toBe("always");
+    await app.base.rename(`${DOWNLOADS}/Datei2.txt`, "notizen.txt");
+    await app.user.click(dialog.getByRole("button", { name: "Kopieren: 1" }));
+    await app.runJobs();
+    expect(await dialog.findByText(/0 ausgeführt, 1 übersprungen/)).toBeInTheDocument();
+    expect(dialog.getByText(/Das Ziel hat sich geändert/)).toBeInTheDocument();
+    expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(21);
+  });
+});
+
+test("Immer zeigt F6 direkt an, abgewählte Zeilen bleiben in der Quelle", async () => {
+  const app = await setupApp({ left: DOCS, settings: { transferReview: "always" } });
+  await app.user.click(app.row(0, "Änderungen.txt"));
+  await app.user.keyboard("{Control>}");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{/Control}{F6}");
+  const dialog = within(app.alertDialog());
+  await app.user.click(dialog.getByRole("checkbox", { name: /Aktion ausführen: .*notizen.txt/ }));
+  await app.user.click(dialog.getByRole("button", { name: "Abgewählt" }));
+  expect(dialog.getAllByRole("row")).toHaveLength(2);
+  await app.user.click(dialog.getByRole("button", { name: "Verschieben: 1" }));
+  await app.runJobs();
+  expect(await dialog.findByText(/1 ausgeführt, 0 übersprungen, 0 fehlgeschlagen, 1 nicht gestartet/)).toBeInTheDocument();
+  expect(await namesIn(app.api, DOCS)).toContain("notizen.txt");
+  expect(await namesIn(app.api, DOWNLOADS)).not.toContain("notizen.txt");
+  expect(await namesIn(app.api, DOWNLOADS)).toContain("Änderungen.txt");
+});
+
+test("Vor dem Start des Plans wird die erfasste Auswahl erneut geprüft", async () => {
+  const app = await setupApp({ left: DOCS });
+  const run = vi.spyOn(app.api, "runTransfer");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Shift>}{F5}{/Shift}");
+  act(() => app.runtime.controller.setFilter(0, "Änderungen"));
+  await app.user.click(within(app.alertDialog()).getByRole("button", { name: "Kopieren: 1" }));
+  expect(run).not.toHaveBeenCalled();
+  expect(screen.getByText("Die Auswahl hat sich geändert. Bitte erneut auswählen.")).toBeVisible();
 });

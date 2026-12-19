@@ -284,6 +284,8 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_fg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_review: Option<dualfile_core::settings::TransferReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     verify_policy: Option<dualfile_core::ops::VerifyPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_shell: Option<String>,
@@ -365,6 +367,8 @@ pub struct SettingsPatch {
     terminal_bg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_review: Option<dualfile_core::settings::TransferReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verify_policy: Option<dualfile_core::ops::VerifyPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -470,6 +474,9 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.terminal_fg {
             settings.terminal_fg = value.clone();
+        }
+        if let Some(value) = self.transfer_review {
+            settings.transfer_review = value;
         }
         if let Some(value) = &self.verify_policy {
             settings.verify_policy = *value;
@@ -1295,6 +1302,7 @@ mod tests {
             "terminalColors",
             "terminalBg",
             "terminalFg",
+            "transferReview",
             "verifyPolicy",
             "terminalShell",
             "trayEnabled",

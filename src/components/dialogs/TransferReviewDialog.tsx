@@ -1,0 +1,74 @@
+import { useState } from "react";
+import { useAppState, useController, useT } from "../../app/context";
+import type { TransferPreview } from "../../ipc/types";
+import type { OperationPlan } from "../../state/operations";
+import { joinPath } from "../../state/paths";
+import type { PlanRow } from "../../state/planReview";
+import { PlanReviewDialog } from "../plan/PlanReviewDialog";
+import { jobResults } from "../plan/PlanReport";
+
+export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; initial?: TransferPreview }) {
+  const controller = useController();
+  const tr = useT();
+  const always = useAppState(s => s.settings.transferReview === "always");
+  const [preview, setPreview] = useState<TransferPreview>(initial ?? { token: "", rows: [] });
+  const [off, setOff] = useState(new Set<string>());
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState<string>();
+  const rows = preview.rows.map((row, i): PlanRow => {
+    const id = String(i);
+    const source = plan.sources[i]!;
+    const target = joinPath(plan.destination, row.name);
+    return {
+      id, action: plan.kind, label: source, source, sourcePath: source, target, targetPath: target,
+      editName: row.name, previewAllowed: false, editable: !editing, changed: row.name !== plan.sourceNames[i],
+      size: row.size ?? undefined, kind: row.kind, danger: false, required: false,
+      blocked: row.conflict ? { code: row.conflict } : null,
+      note: row.conflict ? undefined : off.has(id) ? tr("plan.filter.deselected") : tr(`plan.transfer.${plan.kind}`),
+    };
+  });
+
+  async function edit(id: string, value: string) {
+    if (editing || error) return;
+    setEditing(true);
+    try {
+      await controller.flushExclusions();
+      setPreview(await controller.api.editTransfer(preview.token, Number(id), value));
+    } catch (failure) {
+      setError(controller.describeError(failure));
+    } finally {
+      setEditing(false);
+    }
+  }
+
+  return <PlanReviewDialog kind={plan.kind} rows={rows} deselected={off} onSelection={setOff}
+    loading={!initial || editing ? tr("plan.conflict.pending") : undefined} error={error}
+    notice={initial ? tr("plan.transfer.notice") : undefined} limit={!!initial && rows.length < plan.sources.length}
+    onClose={() => controller.closeDialog()} onEdit={edit} onReset={id => void edit(id, plan.sourceNames[Number(id)]!)}
+    onRun={async (selected, attempt) => {
+      if (!attempt.beginJob()) return null;
+      const id = await controller.runReviewedTransfer(plan, preview.token, selected.map(row => Number(row.id)));
+      if (id === null) return null;
+      attempt.started(id);
+      const status = await controller.waitForJob(id);
+      if (!status || attempt.signal.aborted) return null;
+      const reasons = new Map<string, string>();
+      for (const { path, message } of status.warnings) {
+        switch (message) {
+          case "sourceChanged": case "targetChanged": case "excluded": case "noSpace":
+          case "targetUnverified": case "nameInvalid": case "insideSource": case "samePath":
+            reasons.set(path, tr(`plan.conflict.${message}`));
+        }
+      }
+      const results = new Map(jobResults(selected, status, tr, reasons).map(result => [result.id, result]));
+      return rows.map(row => results.get(row.id) ?? {
+        id: row.id, label: row.label, outcome: "notStarted",
+        reason: row.blocked ? tr(`plan.conflict.${row.blocked.code}`) : tr("plan.filter.deselected"),
+      });
+    }}>
+    <label><input type="checkbox" checked={always} onChange={event => {
+      const transferReview = event.target.checked ? "always" : "conflicts";
+      controller.updateSettings(s => ({ ...s, transferReview }));
+    }} />{tr("plan.transfer.always")}</label>
+  </PlanReviewDialog>;
+}
