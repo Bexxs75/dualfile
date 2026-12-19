@@ -1,4 +1,4 @@
-//! Opt-in Avahi discovery. No filesystem, listing or job-admission worker is used here.
+//! Opt-in LAN discovery. No filesystem, listing or job-admission worker is used here.
 use crate::{convert::CoreEventDto, state::EventSink};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -25,6 +25,29 @@ pub struct Service {
     pub host: String,
     pub port: u16,
     pub path: Option<String>,
+    // Only the native editor needs this. Keep the public host and hidden-entry key stable.
+    #[serde(skip)]
+    fallback: Option<String>,
+}
+
+impl Service {
+    fn choose_host(&mut self, resolves: impl FnOnce(&str, u16) -> bool) {
+        if let Some(address) = self.fallback.take() {
+            if !resolves(&self.host, self.port) {
+                self.host = address;
+            }
+        }
+    }
+
+    pub(crate) fn connection_draft(mut self) -> Self {
+        use std::net::ToSocketAddrs;
+        self.choose_host(|host, port| {
+            (host, port)
+                .to_socket_addrs()
+                .is_ok_and(|mut addrs| addrs.next().is_some())
+        });
+        self
+    }
 }
 
 fn invisible(c: char) -> bool {
@@ -120,13 +143,7 @@ struct Identity {
 impl Identity {
     fn parse(item: Item) -> Option<Self> {
         let (interface, family, name, kind, domain, _) = item;
-        if interface <= 0
-            || ![0, 1].contains(&family)
-            || name.is_empty()
-            || name.len() > 63
-            || name.chars().any(char::is_control)
-            || !SERVICE_TYPES.contains(&kind.as_str())
-        {
+        if interface <= 0 || ![0, 1].contains(&family) || !valid_instance(&name, &kind) {
             return None;
         }
         Some(Self {
@@ -138,18 +155,49 @@ impl Identity {
         })
     }
 }
+fn valid_instance(name: &str, kind: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && !name.chars().any(char::is_control)
+        && SERVICE_TYPES.contains(&kind)
+}
+
 fn parse_service(reply: Resolved) -> Option<Service> {
     let (interface, family, name, kind, domain, host, _, address, port, txt, _) = reply;
     let identity = Identity::parse((interface, family, name, kind, domain, 0))?;
-    if port == 0 || txt.len() > 32 || txt.iter().map(Vec::len).sum::<usize>() > 4096 {
+    service_from_fields(
+        &identity.name,
+        &identity.kind,
+        &host,
+        &address,
+        interface,
+        port,
+        txt,
+    )
+}
+
+fn service_from_fields(
+    name: &str,
+    kind: &str,
+    host: &str,
+    address: &str,
+    interface: i32,
+    port: u16,
+    txt: Vec<Vec<u8>>,
+) -> Option<Service> {
+    if !valid_instance(name, kind)
+        || port == 0
+        || txt.len() > 32
+        || txt.iter().map(Vec::len).sum::<usize>() > 4096
+    {
         return None;
     }
-    let name: String = identity.name.chars().filter(|c| !invisible(*c)).collect();
+    let name: String = name.chars().filter(|c| !invisible(*c)).collect();
     if name.trim().is_empty() {
         return None;
     }
-    let host = host_name(&host, &address, interface)?;
-    let protocol = match identity.kind.as_str() {
+    let host = host_name(host, address, interface)?;
+    let protocol = match kind {
         "_smb._tcp" => "smb",
         "_nfs._tcp" => "nfs",
         "_sftp-ssh._tcp" => "sftp",
@@ -206,6 +254,7 @@ fn parse_service(reply: Resolved) -> Option<Service> {
         key: format!("{host}|{protocol}|{port}"),
         name,
         protocol: protocol.into(),
+        fallback: ip_address(address, interface).filter(|_| ip_address(&host, interface).is_none()),
         host,
         port,
         path,
@@ -222,12 +271,14 @@ struct Cache {
 pub struct Discovery {
     cache: Arc<Mutex<Cache>>,
     changed: watch::Sender<u64>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 impl Default for Discovery {
     fn default() -> Self {
         Self {
             cache: Arc::default(),
             changed: watch::channel(0).0,
+            worker: Mutex::default(),
         }
     }
 }
@@ -258,14 +309,22 @@ impl Discovery {
         cache.entries.clear();
         cache.generation += 1;
         self.changed.send_replace(cache.generation);
+        drop(cache);
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = worker.join();
+        }
     }
     pub fn start(&self, sink: Arc<dyn EventSink>) {
         #[cfg(target_os = "linux")]
         {
             let cache = self.cache.clone();
             let receiver = self.changed.subscribe();
-            let _ = std::thread::Builder::new()
-                .name("avahi-browse".into())
+            let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+            if worker.is_some() {
+                return;
+            }
+            *worker = std::thread::Builder::new()
+                .name("lan-discovery".into())
                 .spawn(move || {
                     match tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -274,7 +333,9 @@ impl Discovery {
                         Ok(runtime) => runtime.block_on(avahi::run(cache, receiver, sink)),
                         Err(_) => log::warn!("LAN discovery unavailable"),
                     }
-                });
+                })
+                .map_err(|_| log::warn!("Cannot start LAN discovery"))
+                .ok();
         }
         #[cfg(not(target_os = "linux"))]
         let _ = sink;
@@ -328,20 +389,27 @@ impl Browse {
         }
     }
     fn snapshot(&self) -> Vec<Service> {
-        let mut unique = BTreeMap::new();
-        for service in self.items.values().filter_map(|p| p.service.as_ref()) {
-            unique
-                .entry(service.key.clone())
-                .or_insert_with(|| service.clone());
-        }
-        unique.into_values().take(MAX_ENTRIES).collect()
+        snapshot(self.items.values().filter_map(|p| p.service.as_ref()))
     }
 }
+
+fn snapshot<'a>(services: impl Iterator<Item = &'a Service>) -> Vec<Service> {
+    let mut unique = BTreeMap::new();
+    for service in services {
+        unique
+            .entry(service.key.clone())
+            .or_insert_with(|| service.clone());
+    }
+    unique.into_values().take(MAX_ENTRIES).collect()
+}
+
+#[cfg(target_os = "linux")]
+mod mdns;
 
 #[cfg(target_os = "linux")]
 mod avahi {
     use super::*;
-    use futures_util::{stream::FuturesUnordered, StreamExt};
+    use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
     use std::time::Duration;
     use zbus::{message::Type, Connection, MatchRule, MessageStream};
     const AVAHI: &str = "org.freedesktop.Avahi";
@@ -371,11 +439,32 @@ mod avahi {
             move |generation| {
                 let cache = session_cache.clone();
                 let sink = session_sink.clone();
-                async move { session(&cache, generation, sink.as_ref()).await }
+                async move {
+                    prefer_avahi(session(&cache, generation, sink.as_ref()), || {
+                        publish(&cache, generation, vec![], sink.as_ref());
+                        mdns::session(&cache, generation, sink.as_ref())
+                    })
+                    .await
+                }
             },
         )
         .await;
     }
+    // A healthy browser stays pending even on an empty LAN.
+    pub(super) async fn prefer_avahi<F, G>(
+        primary: F,
+        fallback: impl FnOnce() -> G,
+    ) -> Result<(), ()>
+    where
+        F: std::future::Future<Output = Result<(), ()>>,
+        G: std::future::Future<Output = Result<(), ()>>,
+    {
+        match primary.await {
+            Ok(()) => Ok(()),
+            Err(()) => fallback().await,
+        }
+    }
+
     pub(super) async fn run_sessions<F: std::future::Future<Output = Result<(), ()>>>(
         cache: Arc<Mutex<Cache>>,
         mut changed: watch::Receiver<u64>,
@@ -402,11 +491,11 @@ mod avahi {
             tokio::select! {
                 biased;
                 result = changed.changed() => { if result.is_err() { return; } continue; }
-                _ = browse(generation) => {}
+                _ = std::panic::AssertUnwindSafe(browse(generation)).catch_unwind() => {}
             }
             publish(&cache, generation, vec![], sink.as_ref());
             if !logged {
-                log::warn!("LAN discovery unavailable; Avahi or D-Bus did not respond");
+                log::warn!("LAN discovery interrupted, retrying");
                 logged = true;
             }
             // A fixed retry interval also recovers after daemon and system-bus restarts.
@@ -628,6 +717,56 @@ mod tests {
         );
     }
     #[test]
+    fn connection_prefers_resolvable_name_and_keeps_fallback_private() {
+        let service = parse_service(reply(SERVICE_TYPES[0], &[])).unwrap();
+        assert!(!serde_json::to_string(&service)
+            .unwrap()
+            .contains("192.168.1.2"));
+        for resolves in [true, false] {
+            let mut draft = service.clone();
+            draft.choose_host(|host, port| {
+                assert_eq!((host, port), ("nas.local", 445));
+                resolves
+            });
+            assert_eq!(
+                draft.host,
+                if resolves { "nas.local" } else { "192.168.1.2" }
+            );
+            assert_eq!(draft.key, service.key);
+        }
+        let mut r = reply(SERVICE_TYPES[0], &[]);
+        r.7 = "fe80::2".into();
+        let mut draft = parse_service(r.clone()).unwrap();
+        draft.choose_host(|_, _| false);
+        assert_eq!(draft.host, "fe80::2%2");
+        r.7 = "invalid".into();
+        let mut draft = parse_service(r).unwrap();
+        draft.choose_host(|_, _| panic!("no usable fallback"));
+        assert_eq!(draft.host, "nas.local");
+    }
+
+    #[tokio::test]
+    async fn fallback_starts_only_after_avahi_failure() {
+        for available in [true, false] {
+            let mut calls = Vec::new();
+            let primary = async {
+                if available {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            };
+            avahi::prefer_avahi(primary, || {
+                calls.push("mdns");
+                std::future::ready(Ok(()))
+            })
+            .await
+            .unwrap();
+            assert_eq!(calls.len(), usize::from(!available));
+        }
+    }
+
+    #[test]
     fn bounds_and_untrusted_text() {
         for host in [
             "bad/host",
@@ -828,7 +967,7 @@ mod tests {
     }
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn missing_avahi_retries_without_blocking_and_disable_cancels_browse() {
+    async fn failed_and_panicked_sessions_retry_and_disable_cancels_browse() {
         use std::time::Duration;
         struct Active(Arc<AtomicUsize>);
         impl Drop for Active {
@@ -857,6 +996,9 @@ mod tests {
                     if attempt == 0 {
                         started.send(false).unwrap();
                         return Err(());
+                    }
+                    if attempt == 1 {
+                        panic!("fake discovery session failed");
                     }
                     active.fetch_add(1, Ordering::SeqCst);
                     let _active = Active(active);

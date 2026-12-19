@@ -3,6 +3,12 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [Unreleased]
+
+### Changed
+
+- Local network discovery uses built-in mDNS when Avahi is unavailable. The connection editor prefers the advertised hostname and falls back to the IP address if the name cannot be resolved (#31).
+
 ## [0.7.2] - 2026-12-18
 
 ### Added
