@@ -250,6 +250,8 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    show_mount_banner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load_delay_ms: Option<u32>,
@@ -284,11 +286,15 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_fg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_review: Option<dualfile_core::settings::TransferReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     verify_policy: Option<dualfile_core::ops::VerifyPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_shell: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tray_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_bar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     check_updates_on_start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -332,6 +338,8 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     show_parent_entry: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    show_mount_banner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load_delay_ms: Option<u32>,
@@ -366,11 +374,15 @@ pub struct SettingsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_fg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_review: Option<dualfile_core::settings::TransferReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     verify_policy: Option<dualfile_core::ops::VerifyPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_shell: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tray_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_bar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     check_updates_on_start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -416,6 +428,9 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.language {
             settings.language = value.clone();
+        }
+        if let Some(value) = self.show_mount_banner {
+            settings.show_mount_banner = value;
         }
         if let Some(value) = self.spring_load {
             settings.spring_load = value;
@@ -471,11 +486,17 @@ impl SettingsPatch {
         if let Some(value) = &self.terminal_fg {
             settings.terminal_fg = value.clone();
         }
+        if let Some(value) = self.transfer_review {
+            settings.transfer_review = value;
+        }
         if let Some(value) = &self.verify_policy {
             settings.verify_policy = *value;
         }
         if let Some(value) = &self.terminal_shell {
             settings.terminal_shell = value.clone();
+        }
+        if let Some(value) = &self.title_bar {
+            settings.title_bar = value.clone();
         }
         if let Some(value) = &self.tray_enabled {
             settings.tray_enabled = *value;
@@ -927,6 +948,7 @@ mod tests {
             json!({"theme":"bad"}),
             json!({"language":"fr"}),
             json!({"accent":"#abc"}),
+            json!({"showMountBanner":"false"}),
             json!({"fontSize":7}),
             json!({"fontSize":33}),
             json!({"keybindings":{"x":"a\u{0}b"}}),
@@ -1093,6 +1115,7 @@ mod tests {
                 "allow-settings-window-zoomed",
                 "allow-settings-window-hold",
                 "allow-open-url",
+                "allow-system-check",
                 "allow-thumbnail-video-available",
                 "allow-thumbnail-cache-info",
                 "allow-thumbnail-cache-clear",
@@ -1278,6 +1301,7 @@ mod tests {
             "fontWeight",
             "language",
             "showParentEntry",
+            "showMountBanner",
             "springLoad",
             "springLoadDelayMs",
             "thumbSize",
@@ -1295,9 +1319,11 @@ mod tests {
             "terminalColors",
             "terminalBg",
             "terminalFg",
+            "transferReview",
             "verifyPolicy",
             "terminalShell",
             "trayEnabled",
+            "titleBar",
             "checkUpdatesOnStart",
             "lastUpdateCheck",
             "sidebarMode",
@@ -1408,12 +1434,14 @@ mod tests {
         }
     }
     #[test]
-    fn size_fields_are_part_of_the_patch_validation() {
+    fn window_fields_are_part_of_the_patch_validation() {
         let patch = |value: Value| -> Result<(), UiError> {
             serde_json::from_value::<SettingsPatch>(value)
                 .map_err(|_| invalid())?
                 .validate()
         };
+        assert!(patch(json!({"titleBar": "custom"})).is_ok());
+        assert!(patch(json!({"titleBar": "unknown"})).is_err());
         assert!(patch(json!({"settingsWindowSizeMode": "always"})).is_ok());
         assert!(patch(json!({"settingsWindowSizeMode": "sometimes"})).is_err());
         assert!(patch(json!({"settingsWindowSize": {"width": 900, "height": 700}})).is_ok());

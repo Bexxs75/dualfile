@@ -69,7 +69,7 @@ test("checksum setting persists through the settings API", async () => {
   const save = vi.spyOn(api, "saveSettings");
   view.rerender(<RuntimeProvider runtime={rt}><SettingsDialog /></RuntimeProvider>);
   await user.click(screen.getByRole("tab", { name: "Kopieren" }));
-  await user.click(screen.getByRole("radio", { name: "Immer" }));
+  await user.click(within(screen.getByRole("radiogroup", { name: /Nach dem Kopieren vergleichen/ })).getByRole("radio", { name: "Immer" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ verifyPolicy: "always" })));
 });
 

@@ -21,10 +21,31 @@ fn flags() -> StateFlags {
     StateFlags::SIZE | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN
 }
 
+fn wayland_backend(gdk: Option<&str>, session: Option<&str>, display: Option<&str>) -> bool {
+    // The actual display wins, including an X11 client running under XWayland.
+    match gdk {
+        Some(name) if name.contains("Wayland") => true,
+        Some(name) if name.contains("X11") => false,
+        _ => match session {
+            Some(s) if s.eq_ignore_ascii_case("wayland") => true,
+            Some(s) if s.eq_ignore_ascii_case("x11") => false,
+            _ => display.is_some_and(|s| !s.is_empty()),
+        },
+    }
+}
+
+pub(crate) fn custom_title_bar(mode: &str, wayland: bool) -> bool {
+    mode == "custom" || (mode == "auto" && wayland)
+}
+
 #[cfg(target_os = "linux")]
 fn detect_wayland() -> bool {
     use gtk::prelude::*;
-    gtk::gdk::Display::default().is_some_and(|display| display.type_().name().contains("Wayland"))
+    wayland_backend(
+        gtk::gdk::Display::default().map(|display| display.type_().name()),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+    )
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -206,6 +227,31 @@ pub fn plugin() -> TauriPlugin<Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_and_title_bar_selection() {
+        let display = Some("wayland-0");
+        assert!(wayland_backend(
+            Some("GdkWaylandDisplay"),
+            Some("x11"),
+            None
+        ));
+        assert!(!wayland_backend(
+            Some("GdkX11Display"),
+            Some("wayland"),
+            display
+        ));
+        assert!(!wayland_backend(None, Some("x11"), display));
+        assert!(wayland_backend(None, Some("Wayland"), None));
+        assert!(wayland_backend(None, None, display));
+        assert!(!wayland_backend(None, None, Some("")));
+        assert!(!wayland_backend(None, None, None));
+        for wayland in [true, false] {
+            assert_eq!(custom_title_bar("auto", wayland), wayland);
+            assert!(custom_title_bar("custom", wayland));
+            assert!(!custom_title_bar("system", wayland));
+        }
+    }
 
     #[test]
     fn the_plugin_restores_size_and_maximized_but_neither_position_nor_visibility() {

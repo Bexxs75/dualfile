@@ -690,7 +690,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     // take a moment, so say what is happening.
     if (parseRemotePath(path)) toast(tr("info.openingRemote", { name: entry.name }), "info");
     try {
-      await api.openExternal(path);
+      await launchExternal(path);
     } catch (error) {
       toast(`${tr("error.openFailed", { name: entry.name })} ${describeError(error, { path })}`, "error");
     }
@@ -702,7 +702,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (error instanceof CoreError && error.kind === "archive") {
         dispatch({
           type: "dialog",
-          dialog: { kind: "archiveError", path: filePath, message: describeError(error, { path: filePath, name }), external: !isArchivePath(filePath) },
+          dialog: { kind: "archiveError", path: filePath, missingRar: error.message === "RAR benötigt unrar oder 7z", message: describeError(error, { path: filePath, name }), external: !isArchivePath(filePath) },
         });
       } else fail(error, { path: filePath, name });
     });
@@ -744,6 +744,28 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return navigateTo(w, target, undefined, undefined, history);
   }
 
+  async function convertMount(w: WinIdx, path: string, draft: import("../ipc/types").ConnectionProfile) {
+    const source = activeTabOf(get(), w);
+    const { profile } = await api.connectionSave({ ...draft, id: "", saveSecret: false });
+    await refreshConnections();
+    const stillHere = () => {
+      const current = activeTabOf(get(), w);
+      return current.identity === source.identity && current.path === path;
+    };
+    if (disposed || !stillHere() || get().dialog) return;
+    const dialog: Dialog = { kind: "connections", entry: {
+      action: "connect", profile,
+      onConnected: async root => {
+        // The backend already includes startFolder in the live connection root.
+        if (get().dialog !== dialog || !stillHere()) return false;
+        const opened = await navigateTo(w, root);
+        if (opened) toast(tr("mount.created", { name: profile.name }));
+        return opened;
+      },
+    } };
+    dispatch({ type: "dialog", dialog });
+  }
+
   async function chooseConnection(w: WinIdx, profile: import("../ipc/types").ConnectionProfile): Promise<boolean> {
     rememberPlace(w, activeTabOf(get(), w).path);
     const saved = placePaths[w].get(profile.id);
@@ -783,11 +805,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (isArchivePath(destination) || readOnlyPlace(destination) || (kind === "move" && inArchive(from))) return "error.readOnly";
     return unmountedPlace(destination) ? "sidebar.dropMount" : null;
   }
-  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path): void {
+  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path, force = false): void {
     const block = transferBlock(kind, from, destination);
     if (block) { toast(tr(block), "error"); return; }
     const plan = planOperation(kind, snapshot(from), { ...snapshot(otherWindow(from)), path: destination });
     if (!plan) return;
+    if (!plan.extract && (force || get().settings.transferReview === "always")) {
+      const dialog = { kind: "transfer", plan, from } as const;
+      openTargetConfirmation(dialog, captureTargets(from, plan.sources));
+      void confirmTransfer(plan, destination, "", true);
+      return;
+    }
     // Beide Fenster zeigen denselben Ordner: Kopieren legt ohne Rückfrage eine Kopie mit freiem Namen an (#46).
     if (kind === "copy" && plan.sameFolder && !plan.extract) { void duplicatePaths(plan.sources); return; }
     openTargetConfirmation({ kind: "transfer", plan, from }, captureTargets(from, plan.sources));
@@ -904,18 +932,55 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: null });
     if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
-  async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = ""): Promise<void> {
+  async function runReviewedTransfer(plan: OperationPlan, token: string, indices: number[]): Promise<number | null> {
     const dialog = get().dialog;
-    if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return;
+    if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return null;
+    if (unmountedPlace(plan.destination) || readOnlyPlace(plan.destination)) {
+      toast(tr("error.readOnly"), "error");
+      return null;
+    }
+    await flushExclusions();
+    if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
+    const id = await api.runTransfer(token, indices);
+    dispatch({ type: "jobKind", id, kind: plan.kind, destination: plan.destination });
+    return id;
+  }
+
+  async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = "", force = false): Promise<void> {
+    const dialog = get().dialog;
+    if (dialog?.kind !== "transfer" || dialog.review || dialog.checking || dialog.plan !== plan || !confirmTargets(dialog)) return;
     const final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
     if (!final) return;
     // Ziel = Quellordner: Kopieren wird zur Kopie mit freiem Namen (#46), Verschieben bleibt ein No-op.
-    if (final.sameFolder) {
+    if (!force && final.sameFolder) {
       if (final.kind === "copy" && !final.extract) { dispatch({ type: "dialog", dialog: null }); await duplicatePaths(final.sources); }
       return;
     }
     if (unmountedPlace(final.destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
     if (isArchivePath(final.destination) || readOnlyPlace(final.destination)) { toast(tr("error.readOnly"), "error"); return; } // nie in den eigenen Ordner
+    if (!final.extract && (force || get().settings.transferReview !== "never") && capturedTargets.get(dialog)) {
+      const checking = { ...dialog, checking: force ? "review" as const : "confirm" as const };
+      const captured = capturedTargets.get(dialog)!;
+      openTargetConfirmation(checking, captured);
+      try {
+        await flushExclusions();
+        if (get().dialog !== checking || !confirmTargets(checking)) return;
+        const review = await api.planTransfer(final.sources, final.destination, final.kind === "move");
+        await flushExclusions();
+        if (get().dialog !== checking || !confirmTargets(checking)) return;
+        if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict)) {
+          openTargetConfirmation({ ...dialog, plan: final, review }, captured);
+          return;
+        }
+        dispatch({ type: "dialog", dialog: null });
+        const id = await api.runTransfer(review.token, review.rows.map((_, i) => i));
+        dispatch({ type: "jobKind", id, kind: final.kind, destination: final.destination });
+      } catch (error) {
+        if (get().dialog === checking) dispatch({ type: "dialog", dialog: null });
+        fail(error, { path: final.destination });
+      }
+      return;
+    }
     dispatch({ type: "dialog", dialog: null });
     try {
       const id = await (final.kind === "copy"
@@ -1053,7 +1118,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (disposed) return;
       const history = [...entries].sort((a, b) => b.time - a.time || b.id - a.id);
       const known = new Set(get().history.map((entry) => entry.id));
-      const fresh = historyInitialized ? history.find((entry) => !known.has(entry.id) && !entry.undone) : undefined;
+      const fresh = historyInitialized ? history.find((entry) => !known.has(entry.id) && !entry.undone && !entry.blocked) : undefined;
       historyInitialized = true;
       dispatch({ type: "undoState", patch: { history, ...(fresh ? { undoToast: fresh } : {}) } });
     }).catch(() => { if (!disposed) toast(tr("undoError.io"), "error"); });
@@ -1065,6 +1130,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const entry = id === undefined ? get().history.find((item) => !item.undone) : get().history.find((item) => item.id === id);
     if (!entry) return toast(tr("toast.nothingToUndo"));
     if (entry.undone) return;
+    if (entry.blocked) return toast(tr(`undoError.${entry.blocked}`), "error");
     dispatch({ type: "undoState", patch: { undoBusy: true, undoJob: null } });
     try {
       const result = await api.undoRun(entry.id);
@@ -1330,7 +1396,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function openProperties(w: WinIdx = get().active): void {
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
-    dispatch({ type: "dialog", dialog: { kind: "properties", entry, path: joinPath(activeTabOf(get(), w).path, entry.name) } });
+    dispatch({ type: "dialog", dialog: { kind: "properties", entry, multiple: selectionOf(w).selected.size > 1, path: joinPath(activeTabOf(get(), w).path, entry.name) } });
   }
 
   async function editFocused(): Promise<void> {
@@ -1340,7 +1406,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!entry || entry.name === "..") return;
     const path = joinPath(activeTabOf(get(), w).path, entry.name);
     try {
-      await api.openExternal(path);
+      await launchExternal(path);
     } catch (error) {
       fail(error, { path, name: entry.name });
     }
@@ -1459,9 +1525,18 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const toggleTerminal = (): void => dispatch({ type: "terminal", on: !get().terminal });
   const toggleQuickView = (): void => dispatch({ type: "quickView", on: !get().quickView });
 
-  async function openExternalPath(path: string): Promise<void> {
+  async function launchExternal(path: string): Promise<void> {
     try {
       await api.openExternal(path);
+    } catch (error) {
+      if (!(error instanceof CoreError && error.kind === "xdgMissing")) throw error;
+      dispatch({ type: "dialog", dialog: { kind: "xdgMissing", path } });
+    }
+  }
+
+  async function openExternalPath(path: string): Promise<void> {
+    try {
+      await launchExternal(path);
     } catch (error) {
       toast(`${tr("error.openFailed", { name: baseName(path) })} ${describeError(error, { path })}`, "error");
     }
@@ -1537,6 +1612,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return toggleQuickView();
       case "edit":
         return void editFocused();
+      case "reviewCopy":
+      case "reviewMove":
+        return openTransfer(cmd === "reviewCopy" ? "copy" : "move", get().active, undefined, true);
       case "copy":
         return openTransfer("copy");
       case "move":
@@ -1950,6 +2028,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return reloadMatching(event.path);
       // A profile was saved, deleted or imported, possibly in the editor window.
       case "connectionsChanged":
+        void refreshHistory();
         return void refreshConnections();
     }
   }
@@ -2155,9 +2234,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     await refreshHistory();
     await refreshConnections();
     try {
-      const [{ settings, outcome }, home] = await Promise.all([api.loadSettings(), api.homeDir()]);
+      const [{ settings, outcome, interruptedMoves }, home] = await Promise.all([api.loadSettings(), api.homeDir()]);
       if (disposed) return;
       dispatch({ type: "init", settings, outcome, home });
+      for (const { id, both, ...paths } of interruptedMoves ?? []) {
+        dispatch({ type: "toastAdd", kind: "error", interruptedMoveId: id, text: tr(both ? "sort.interruptedBoth" : "sort.interrupted", paths) });
+      }
       lastVisibleMode = settings.sidebarMode === "icons" ? "icons" : "full";
       syncPlacesVisibility();
       window.addEventListener("focus", focusPlaces);
@@ -2251,6 +2333,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     goForward,
     navigatePlace,
     chooseConnection,
+    convertMount,
     setPageSize: (w: WinIdx, size: number): void => {
       pageSize[w] = Math.max(1, size);
     },
@@ -2280,7 +2363,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       }
       dispatch({ type: "dialog", dialog: null });
     },
-    openDialog: (dialog: NonNullable<AppState["dialog"]>): void => dispatch({ type: "dialog", dialog }),
+    openDialog: (dialog: NonNullable<AppState["dialog"]>): void => {
+      if (dialog.kind === "history") void refreshHistory();
+      dispatch({ type: "dialog", dialog });
+    },
     sortBy,
     setFilter, setChips, clearFilter, applySavedFilter,
     newTab,
@@ -2294,6 +2380,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     openTransfer,
     duplicate,
     confirmTransfer,
+    runReviewedTransfer,
     answerConflict,
     confirmDelete,
     submitRename,
@@ -2365,6 +2452,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     setJobsExpanded: (expanded: boolean) => dispatch({ type: "jobsExpanded", expanded }),
     closeJob: (id: number): void => dispatch({ type: "closeJob", id }),
     dismissNotice: (): void => dispatch({ type: "dismissNotice" }),
+    async discardInterruptedMove(id: string, toastId: number) {
+      try {
+        await api.discardInterruptedMove(id);
+        dispatch({ type: "toastRemove", id: toastId });
+      } catch {
+        toast(tr("sort.discardFailed"), "error");
+      }
+    },
     removeToast: (id: number): void => dispatch({ type: "toastRemove", id }),
     saveNow,
     jobKindOf: (id: number): JobKind | undefined => get().jobKinds[id],

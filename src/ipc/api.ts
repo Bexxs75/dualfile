@@ -95,6 +95,7 @@ export interface DualfileApi extends SystemApi {
   thumbnailGet(batch: number, path: string, allowRemote: boolean): Promise<import("./types").ThumbResult>;
   /** Cancels waiting and running requests of the batch (their result is `cancelled`). */
   thumbnailCancelBatch(batch: number): Promise<void>;
+  systemCheck(): Promise<import("./system").SystemCheck>;
   thumbnailVideoAvailable(): Promise<boolean>;
   thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
   thumbnailCacheClear(): Promise<void>;
@@ -156,8 +157,13 @@ export interface DualfileApi extends SystemApi {
   homeDir(): Promise<string>;
   checkExclusionPattern(pattern: string, kind: "glob" | "marker"): Promise<GlobIssue | null>;
   exclusionStatus(roots: string[]): Promise<ExclusionStatus>;
+  checkFileContent(path: string, request: number): Promise<import("./types").FileKindId | null>;
+  cancelFileContent(request: number): Promise<void>;
   detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
+  planTransfer(sources: string[], destination: string, moving: boolean): Promise<import("./types").TransferPreview>;
+  editTransfer(token: string, index: number, name: string): Promise<import("./types").TransferPreview>;
+  runTransfer(token: string, indices: number[]): Promise<number>;
   copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
   duplicate(sources: string[]): Promise<number>;
@@ -222,7 +228,8 @@ export interface DualfileApi extends SystemApi {
   cancelJob(id: number): Promise<void>;
   answerConflict(jobId: number, answer: ConflictAnswer): Promise<void>;
   jobs(): Promise<JobStatus[]>;
-  loadSettings(): Promise<{ settings: Settings; outcome: LoadOutcome }>;
+  discardInterruptedMove(id: string): Promise<void>;
+  loadSettings(): Promise<{ settings: Settings; outcome: LoadOutcome; interruptedMoves?: { id: string; source: string; target: string; temporary: string; both: boolean }[] }>;
   saveSettings(settings: Settings): Promise<void>;
   /**
    * Meldet dem Kern die Ordner, deren Änderungen die Oberfläche sehen will (ersetzt die bisherige

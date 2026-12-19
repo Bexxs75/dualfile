@@ -1,3 +1,4 @@
+pub mod transfer;
 use crate::error::{Error, Result};
 use crate::names::{
     check_batch, keep_both_name, name_issue, validate_name, NameIssue, NameProfile,
@@ -81,6 +82,7 @@ pub struct JobHandle {
     sink: Arc<dyn ProgressSink>,
     verify: VerifyMode,
     error_resolver: Option<Arc<dyn ErrorResolver>>,
+    reviewed: Option<NameProfile>,
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
 }
 impl JobHandle {
@@ -93,6 +95,7 @@ impl JobHandle {
             sink,
             verify: VerifyMode::Off,
             error_resolver: None,
+            reviewed: None,
             checked_names: None,
         }
     }
@@ -308,8 +311,11 @@ fn retry_io<T>(job: &JobHandle, path: &VPath, mut attempt: impl FnMut() -> Resul
 
 #[derive(Default)]
 pub struct OpReport {
+    pub reviewed_transfer: bool,
     /// Actual newly created destinations, including conflict-renamed targets.
     pub created: Vec<(VPath, VPath)>,
+    /// Successful new remote copies, with the type and size from this transfer.
+    pub remote_created: Vec<(VPath, EntryKind, u64)>,
     pub created_dirs: Vec<crate::vfs::CreatedDir>,
     /// Source directories copied successfully (including merges).
     pub copied_dirs: Vec<VPath>,
@@ -770,6 +776,10 @@ fn decide(
             return Err((dst.clone(), e));
         }
     };
+    if job.reviewed.is_some() {
+        report.skipped.push(src.clone());
+        return Ok(None);
+    }
     let source = match src_vfs.stat(src) {
         Ok(entry) => entry,
         Err(e) => {
@@ -1193,7 +1203,11 @@ fn copy_one_inner(
         None => return Ok(()),
     };
     let existing = dv.stat(&target).ok();
-    if job.checked_names.is_some() {
+    if job.reviewed.is_some() && existing.is_some() {
+        report.skipped.push(src.clone());
+        return Ok(());
+    }
+    if job.checked_names.is_some() && job.reviewed != Some(NameProfile::Standard) {
         let name = target
             .path()
             .file_name()
@@ -1238,6 +1252,11 @@ fn copy_one_inner(
     }
     report.replaced |= replace;
     if existing.is_none() {
+        if target.scheme().is_server() {
+            report
+                .remote_created
+                .push((target.clone(), entry_kind, entry_size));
+        }
         report.created.push((src.clone(), target));
     }
     if entry_kind == EntryKind::Dir {
@@ -1934,7 +1953,7 @@ pub fn restore_from_trash(_items: &[VPath]) -> Result<OpReport> {
 static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// A fresh confirmation token (same scheme as the delete plan); used by sync plans.
-pub(crate) fn new_token() -> u128 {
+pub fn new_token() -> u128 {
     ((std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

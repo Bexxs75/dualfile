@@ -128,6 +128,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .set_enabled(settings.sidebar_discovery, &TauriSink(app.handle().clone()));
     if let Some(window) = app.get_webview_window("main") {
         // Before the window is shown: GTK applies the position when it maps the window.
+        if window_state::custom_title_bar(&settings.title_bar, window_state::is_wayland()) {
+            use gtk::prelude::GtkWindowExt;
+            // Without a GTK window the system title bar simply stays.
+            if let Ok(gtk_window) = window.gtk_window() {
+                gtk_window.set_decorated(false);
+                // KWin on Wayland draws its own title bar for a window that only says "undecorated";
+                // an (empty) client-side title bar makes GTK announce that it draws its own.
+                gtk_window.set_titlebar(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+            }
+        }
         window_state::restore(&window);
         system::show_at_start(
             &window,
@@ -349,6 +359,7 @@ pub fn run() {
             system::start_menu_set,
             system::autostart_set,
             system::tray_set,
+            system::tray_hide,
             system::update_check,
             system::update_install,
             system::update_cancel,
@@ -369,8 +380,13 @@ pub fn run() {
             connection_editor::connection_editor_close,
             commands::list,
             commands::home_dir,
+            commands::plan_transfer,
+            commands::edit_transfer,
+            commands::run_transfer,
             commands::copy,
             commands::check_names,
+            commands::check_file_content,
+            commands::cancel_file_content,
             commands::detect_file_kinds,
             commands::check_exclusion_pattern,
             commands::exclusion_status,
@@ -400,6 +416,7 @@ pub fn run() {
             commands::answer_conflict,
             commands::jobs,
             commands::load_settings,
+            commands::discard_interrupted_move,
             commands::save_settings,
             commands::watch,
             commands::file_info,
@@ -420,6 +437,7 @@ pub fn run() {
             commands::similar_thumbnail,
             commands::thumbnail_get,
             commands::thumbnail_cancel_batch,
+            commands::system_check,
             commands::thumbnail_video_available,
             commands::thumbnail_cache_info,
             commands::thumbnail_cache_clear,

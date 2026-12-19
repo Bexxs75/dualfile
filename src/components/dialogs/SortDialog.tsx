@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { useAppState, useController, useT } from "../../app/context";
+import { useAppState, useController, useLanguage, useT } from "../../app/context";
 import type { Dialog } from "../../app/state";
-import type { TranslationKey } from "../../i18n";
+import { formatBytes, type TranslationKey } from "../../i18n";
 import { CoreError } from "../../ipc/api";
 import { emptySortWhen, invalidSortFields, sampleTarget, sortKinds, validSortSettings, type SortField } from "../../ipc/sortMock";
 import type { SortPlan, SortReason, SortRow, SortRule, SortSettings, SortWhen } from "../../ipc/types";
@@ -99,6 +99,7 @@ function RuleEditor({ rule, change, position, count, reorder, remove, patternIss
 export function SortDialog({ dialog }: { dialog: Extract<Dialog, { kind: "sort" }> }) {
   const tr = useT();
   const controller = useController();
+  const language = useLanguage();
   const saved = useAppState(state => state.settings.sort ?? empty);
   const [draft, setDraft] = useState(saved);
   const [target, setTarget] = useState(dialog.dir);
@@ -195,11 +196,12 @@ export function SortDialog({ dialog }: { dialog: Extract<Dialog, { kind: "sort" 
   }
 
   const rows = useMemo(() => plan?.rows.map((row: SortRow): PlanRow => {
-    const destination = row.targetDir === null ? undefined : `${row.targetDir}/${row.name}`;
+    const destination = row.targetDir === null ? undefined : `${row.targetDir}/${baseName(row.name)}`;
     const rule = row.ruleName ? tr("sort.rule", { name: row.ruleName }) : "";
     const unassigned = row.outcome === "unassigned";
     const note = [
       rule,
+      row.crossDrive && row.outcome === "move" ? tr("sort.copyHint") : "",
       unassigned && row.reason ? tr("sort.unassigned", { reason: translateReason(row.reason) }) : "",
       row.outcome === "move" && row.targetDirExists === false ? tr("sort.willCreate") : "",
       row.dateText,
@@ -207,7 +209,7 @@ export function SortDialog({ dialog }: { dialog: Extract<Dialog, { kind: "sort" 
     return {
       id: row.name, action: "move", label: row.name, source: row.name, target: destination,
       sourcePath: joinPath(plan.source, row.name), targetPath: destination ? joinPath(plan.targetRoot, destination) : undefined,
-      size: row.size, modified: row.modified, kind: "file", danger: false, required: false, editable: false,
+      size: row.size, modified: row.modified, kind: row.symlink ? "symlink" : "file", danger: false, required: false, editable: false,
       blocked: row.outcome === "blocked" && row.reason ? { code: row.reason as PlanConflictCode, detail: translateReason(row.reason) } : null,
       unassigned, informational: unassigned, note, previewAllowed: row.previewAllowed,
     };
@@ -215,7 +217,10 @@ export function SortDialog({ dialog }: { dialog: Extract<Dialog, { kind: "sort" 
 
   if (plan) {
     const skipped = plan.skipped;
+    const total = plan.rows.reduce((sum, row) => row.outcome === "move" && !deselected.has(row.name) ? sum + row.size : sum, 0);
     const notice = [
+      tr("sort.space", { size: formatBytes(total, language), free: plan.freeBytes == null ? "—" : formatBytes(plan.freeBytes, language) }),
+      plan.rows.some(row => row.crossDrive) && (plan.freeBytes == null || total + 16 * 1024 * 1024 > plan.freeBytes) ? tr("sort.reason.noSpace") : "",
       tr("sort.summary", { unassigned: plan.counts.unassigned, other: skipped.folders + skipped.links + skipped.special, hidden: skipped.hidden, excluded: skipped.excluded, unrepresentable: skipped.unrepresentable }),
       plan.ignoreUnverified ? translateReason("ignoreUnverified") : "",
       plan.notes.length ? tr("sort.inactiveRules", { names: plan.notes.map(note => note.ruleName).join(", ") }) : "",

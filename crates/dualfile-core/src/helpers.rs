@@ -1,4 +1,4 @@
-//! Register of external helper programs (no UI yet).
+//! Register of external helper programs.
 //!
 //! One place that knows which helper programs Dualfile can use, what they are for and where
 //! they are looked up: first on the system, then the copy shipped with the package, then a
@@ -208,6 +208,85 @@ pub fn report(search: Option<&OsStr>, env: &HelperEnv) -> Vec<HelperStatus> {
         .collect()
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct SystemCheck {
+    pub packaging: &'static str,
+    pub distro: Option<&'static str>,
+    pub rar: Option<String>,
+    pub bundled: bool,
+    pub ffmpeg: bool,
+    pub gio: Option<bool>,
+    pub avahi: bool,
+    pub xdg: bool,
+}
+
+fn distribution(release: &str) -> Option<&'static str> {
+    let field = |key| {
+        release
+            .lines()
+            .filter_map(|line| line.trim().split_once('='))
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.trim().trim_matches(['"', '\'']))
+            .unwrap_or_default()
+    };
+    std::iter::once(field("ID"))
+        .chain(field("ID_LIKE").split_whitespace())
+        .find_map(|id| match id {
+            "arch" | "cachyos" => Some("arch"),
+            "debian" | "ubuntu" => Some("deb"),
+            "fedora" => Some("fed"),
+            _ => None,
+        })
+}
+
+/// Inspect files only. Flatpak runs gio on the host, but decodes videos locally.
+pub fn check_system(search: &OsStr, release: &str, env: &HelperEnv, host: &Path) -> SystemCheck {
+    let dirs: Vec<_> = std::env::split_paths(search)
+        .filter(|p| p.is_absolute())
+        .collect();
+    let rar = locate(&REGISTER[0], Some(search), env);
+    let mut system_dirs = if env.packaging == Packaging::Flatpak {
+        vec![host.join("usr/bin")]
+    } else {
+        dirs.clone()
+    };
+    let gio = (env.packaging != Packaging::Flatpak || system_dirs[0].is_dir())
+        .then(|| find_in_dirs("gio", &system_dirs).is_some());
+    // Discovery uses the D-Bus service. The daemon often lives outside the user's PATH.
+    system_dirs.push(host.join("usr/sbin"));
+    SystemCheck {
+        packaging: env.packaging.as_str(),
+        distro: distribution(release),
+        rar: rar
+            .as_ref()
+            .and_then(|r| r.program.file_name())
+            .map(|n| n.to_string_lossy().into_owned()),
+        bundled: rar.is_some_and(|r| r.origin == Origin::Bundled),
+        ffmpeg: find_in_dirs("ffmpeg", &dirs).is_some(),
+        gio,
+        avahi: find_in_dirs("avahi-daemon", &system_dirs).is_some(),
+        xdg: find_in_dirs("xdg-open", &dirs).is_some(),
+    }
+}
+
+pub fn system_check() -> SystemCheck {
+    let env = HelperEnv::current();
+    let host = Path::new(if env.packaging == Packaging::Flatpak {
+        "/run/host"
+    } else {
+        "/"
+    });
+    let release = std::fs::read_to_string(host.join("etc/os-release"))
+        .or_else(|_| std::fs::read_to_string(host.join("os-release")))
+        .unwrap_or_default();
+    check_system(
+        &std::env::var_os("PATH").unwrap_or_default(),
+        &release,
+        &env,
+        host,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +461,46 @@ mod tests {
         assert_eq!(r.len(), REGISTER.len());
         assert_eq!(r[0].id, "rar");
         assert!(r[0].found.is_none());
+    }
+
+    #[test]
+    fn distro_prefers_id_and_falls_back_to_like() {
+        for (id, expected) in [
+            ("arch", "arch"),
+            ("cachyos", "arch"),
+            ("debian", "deb"),
+            ("ubuntu", "deb"),
+            ("fedora", "fed"),
+        ] {
+            assert_eq!(
+                distribution(&format!("ID_LIKE=arch\nID=\"{id}\"")),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            distribution("ID=other\nID_LIKE='other ubuntu'"),
+            Some("deb")
+        );
+        assert_eq!(distribution("ID=other"), None);
+    }
+
+    #[test]
+    fn system_check_uses_injected_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let check = |kind| check_system(path.as_os_str(), "", &env(kind, Some(path), path), path);
+        let empty = check(Packaging::Plain);
+        assert!(empty.rar.is_none() && !empty.ffmpeg && !empty.avahi && !empty.xdg);
+        assert_eq!(check(Packaging::Flatpak).gio, None);
+        exe(&path.join("usr/bin"), "7zz");
+        exe(path, "ffmpeg");
+        exe(path, "gio");
+        let app = check(Packaging::AppImage);
+        assert!(app.bundled && app.ffmpeg && app.gio == Some(true));
+        assert_eq!(app.rar.as_deref(), Some("7zz"));
+        exe(path, "unrar");
+        let system = check(Packaging::AppImage);
+        assert!(!system.bundled);
+        assert_eq!(system.rar.as_deref(), Some("unrar"));
     }
 }

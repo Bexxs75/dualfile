@@ -3,6 +3,30 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [Unreleased]
+
+## [0.8.0] - 2026-12-19
+
+### Added
+
+- File properties show the kind by extension. On request, Dualfile checks up to 512 bytes of one file, including on network drives and servers, and flags a different kind (#125).
+### Changed
+
+- Local network discovery uses built-in mDNS when Avahi is unavailable. The connection editor prefers the advertised hostname and falls back to the IP address if the name cannot be resolved (#31).
+- Sort files by rule across local drives with verified copies, interruption notices and checksum-checked undo (#127).
+- Undo supported file operations on SFTP, WebDAV, SMB and FTP connections. History shows the connection name and explains when undo is unsafe or unavailable (#123).
+- Review copy and move plans, edit target names and select individual rows before starting. Shift+F5 and Shift+F6 always open the review. Rename remains on F2 (#126).
+- Check helper programs under Settings → Info & Help and copy distribution-specific install commands there or when RAR support or video thumbnails are missing (#31).
+- Convert a GVfs or KIO-FUSE network location into a separate SFTP, FTP, SMB or WebDAV connection and continue in the same folder. The system location stays intact and no password is copied (#31).
+### Fixed
+
+- Uploads reviewed through the plan dialog are recorded for undo on SFTP, WebDAV, SMB and FTP connections (#123).
+- Dualfile starts even if the desktop does not hand out its GTK window; the system title bar stays in that case (#19).
+- Interrupted cross-drive moves also clean up a leftover temporary symlink (#141).
+
+- Sorting now accepts local tmpfs mounts and cleans up interrupted moves after a verified retry or on request (#141).
+- On Wayland, Dualfile’s new title bar lets you minimize to the tray without leaving a task bar entry. Automatic mode keeps the system title bar on X11. Choose either title bar in Settings → General → Window and restart to apply the change. System minimization on Wayland still keeps the task bar entry (#19).
+
 ## [0.7.2] - 2026-12-18
 
 ### Added

@@ -91,7 +91,11 @@ For an AppImage, make the downloaded file executable and run it. A tar.gz extrac
 
 Linux with a graphical desktop (Wayland or X11). KDE Plasma and GNOME integration includes importing system places; this is not a guarantee for every desktop/distribution combination. The Tauri shell uses GTK 3 and WebKitGTK 4.1. AppImage execution may require FUSE 2, or extraction on systems without FUSE. RAR browsing uses the 7-Zip shipped in the AppImage; other builds need an installed `7z` or `unrar` helper. Persistent remote credentials use the Linux desktop keyring (Secret Service/KWallet). Video thumbnails need `ffmpeg` on the system.
 
-Enable the notification-area icon in Settings → System (off by default). Closing hides the window in the tray, and on X11 so does minimizing; use its Open/Quit menu. On Wayland (KDE Plasma, GNOME) minimizing keeps the normal task bar entry, because the compositor does not tell the app that the window was minimized. If tray creation fails, Settings shows a hint and the window minimizes normally. GNOME may require an AppIndicator extension. Settings also lets you add or remove the user-local start-menu entry; the startup prompt appears at most three times.
+Enable the notification-area icon in Settings → General (off by default). Closing hides the window in the tray. Use the tray menu to reopen Dualfile or quit. If no tray is available, the window minimizes normally. GNOME may require an AppIndicator extension.
+
+Settings → General → Window → Title bar takes effect after a restart. Automatic uses Dualfile’s title bar on Wayland and the system title bar on X11. You can also choose either title bar explicitly. With the tray enabled, Dualfile’s minimize button hides the window and removes its task bar entry. On X11, system minimization does the same. On Wayland (KDE Plasma, GNOME), minimizing via the system title bar or desktop keeps the task bar entry because the compositor does not report minimization to apps.
+
+Settings also lets you add or remove the user-local start-menu entry. The startup prompt appears at most three times.
 
 ## Is it safe to install?
 
@@ -121,7 +125,7 @@ Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound 
 | Insert or Space | Toggle selection |
 | `+` / `-` / `*` | Select by pattern / deselect by pattern / invert selection |
 | Ctrl+A | Select all |
-| F2 / Shift+F6 | Rename |
+| F2 | Rename |
 | F3 / Ctrl+Q | Viewer / quick view |
 | F4 | Edit |
 | F5 / F6 | Copy / move |

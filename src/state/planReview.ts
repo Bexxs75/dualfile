@@ -1,6 +1,6 @@
 export const PLAN_ROW_LIMIT = 20_000;
 
-export type PlanConflictCode = "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "unsupportedPlace";
+export type PlanConflictCode = "samePath" | "insideSource" | "excluded" | "noSpace" | "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "unsupportedPlace";
 export interface PlanConflict { code: PlanConflictCode; detail?: string }
 export interface PlanRow {
   id: string;
@@ -8,6 +8,7 @@ export interface PlanRow {
   label: string;
   source?: string;
   target?: string;
+  editName?: string;
   sourcePath?: string;
   targetPath?: string;
   size?: number;

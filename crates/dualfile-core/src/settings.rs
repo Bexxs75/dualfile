@@ -38,6 +38,7 @@ pub const THUMB_CACHE_LIMIT_STEP: u32 = 128;
 pub fn valid_thumb_cache_limit(mb: u32) -> bool {
     THUMB_CACHE_LIMIT_MB.contains(&mb) && mb.is_multiple_of(THUMB_CACHE_LIMIT_STEP)
 }
+pub const TITLE_BARS: [&str; 3] = ["auto", "system", "custom"];
 /// Choices for `settings_window_size_mode`.
 pub const SETTINGS_WINDOW_SIZE_MODES: [&str; 3] = ["ask", "always", "never"];
 /// Smallest and largest remembered settings-window size (logical px); the minimum equals the
@@ -121,9 +122,19 @@ impl WindowSize {
                 && (SETTINGS_WINDOW_MIN.1..=SETTINGS_WINDOW_MAX.1).contains(&self.height))
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TransferReview {
+    #[default]
+    Conflicts,
+    Always,
+    Never,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
+    pub transfer_review: TransferReview,
     pub version: u32,
     pub verify_policy: crate::ops::VerifyPolicy,
     pub theme: String,
@@ -131,6 +142,7 @@ pub struct Settings {
     #[serde(default)]
     pub accent_automatic: bool,
     pub show_parent_entry: bool,
+    pub show_mount_banner: bool,
     pub spring_load: bool,
     pub spring_load_delay_ms: u32,
     /// Tile size of the thumbnail view: "s", "m" or "l".
@@ -156,6 +168,7 @@ pub struct Settings {
     pub terminal_fg: String,
     pub check_updates_on_start: bool,
     pub tray_enabled: bool,
+    pub title_bar: String,
     pub start_menu_prompted: bool,
     pub start_menu_prompt_count: u8,
     /// The one-time "start with the system?" question was answered (or the choice was made
@@ -224,11 +237,13 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            transfer_review: TransferReview::default(),
             verify_policy: crate::ops::VerifyPolicy::Auto,
             theme: "schiefer".into(),
             accent: "#4f8cff".into(),
             accent_automatic: true,
             show_parent_entry: true,
+            show_mount_banner: true,
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
@@ -243,6 +258,7 @@ impl Default for Settings {
             terminal_fg: "#f0e6d2".into(),
             check_updates_on_start: true,
             tray_enabled: false,
+            title_bar: "auto".into(),
             start_menu_prompted: false,
             start_menu_prompt_count: 0,
             autostart_prompted: false,
@@ -624,6 +640,7 @@ pub fn load_with_diagnostics(
     let legacy_owners = field(&mut obj, "show_owner_columns", false, &mut fixes);
     let mut s = Settings {
         version: SETTINGS_VERSION,
+        transfer_review: field(&mut obj, "transfer_review", d.transfer_review, &mut fixes),
         verify_policy: field(&mut obj, "verify_policy", d.verify_policy, &mut fixes),
         theme: field(&mut obj, "theme", d.theme.clone(), &mut fixes),
         accent: field(&mut obj, "accent", d.accent.clone(), &mut fixes),
@@ -631,6 +648,7 @@ pub fn load_with_diagnostics(
         spring_load: field(&mut obj, "spring_load", true, &mut fixes),
         spring_load_delay_ms: spring_delay.clamp(500, 3000) as u32,
         show_parent_entry: field(&mut obj, "show_parent_entry", true, &mut fixes),
+        show_mount_banner: field(&mut obj, "show_mount_banner", true, &mut fixes),
         thumb_size: field(&mut obj, "thumb_size", d.thumb_size.clone(), &mut fixes),
         thumb_remember_view: field(&mut obj, "thumb_remember_view", true, &mut fixes),
         thumb_max_file_mb: field(&mut obj, "thumb_max_file_mb", 256, &mut fixes),
@@ -652,6 +670,7 @@ pub fn load_with_diagnostics(
         terminal_bg: field(&mut obj, "terminal_bg", d.terminal_bg.clone(), &mut fixes),
         terminal_fg: field(&mut obj, "terminal_fg", d.terminal_fg.clone(), &mut fixes),
         check_updates_on_start: field(&mut obj, "check_updates_on_start", true, &mut fixes),
+        title_bar: field(&mut obj, "title_bar", d.title_bar.clone(), &mut fixes),
         tray_enabled: field(&mut obj, "tray_enabled", false, &mut fixes),
         start_menu_prompted: field(&mut obj, "start_menu_prompted", false, &mut fixes),
         start_menu_prompt_count: field(&mut obj, "start_menu_prompt_count", 0, &mut fixes),
@@ -758,6 +777,10 @@ pub fn load_with_diagnostics(
     if !(160..=400).contains(&s.sidebar_width) {
         s.sidebar_width = s.sidebar_width.clamp(160, 400);
         fixes.push("sidebar_width".into());
+    }
+    if !TITLE_BARS.contains(&s.title_bar.as_str()) {
+        s.title_bar = d.title_bar.clone();
+        fixes.push("title_bar".into());
     }
     if !SETTINGS_WINDOW_SIZE_MODES.contains(&s.settings_window_size_mode.as_str()) {
         s.settings_window_size_mode = d.settings_window_size_mode.clone();
@@ -1292,17 +1315,22 @@ mod tests {
     }
 
     #[test]
-    fn parent_entry_defaults_and_roundtrips_without_migration() {
+    fn parent_entry_and_mount_banner_defaults_and_roundtrips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), r#"{"version":9}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(settings.show_parent_entry);
+        assert!(settings.show_mount_banner);
         assert_eq!(outcome, LoadOutcome::Loaded);
         let legacy: Settings = serde_json::from_str("{}").unwrap();
         assert!(legacy.show_parent_entry);
+        assert!(legacy.show_mount_banner);
         settings.show_parent_entry = false;
+        settings.show_mount_banner = false;
         save(dir.path(), &settings, false).unwrap();
-        assert!(!load(dir.path()).0.show_parent_entry);
+        let (saved, _) = load(dir.path());
+        assert!(!saved.show_parent_entry);
+        assert!(!saved.show_mount_banner);
     }
 
     #[test]
@@ -1649,6 +1677,29 @@ mod tests {
                     None => std::env::remove_var(k),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn transfer_review_defaults_repairs_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":9}"#);
+        assert_eq!(
+            load(dir.path()).0.transfer_review,
+            TransferReview::Conflicts
+        );
+        write(dir.path(), r#"{"version":9,"transfer_review":"unknown"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        assert_eq!(settings.transfer_review, TransferReview::Conflicts);
+        for mode in [
+            TransferReview::Always,
+            TransferReview::Never,
+            TransferReview::Conflicts,
+        ] {
+            settings.transfer_review = mode;
+            save(dir.path(), &settings, false).unwrap();
+            assert_eq!(load(dir.path()).0.transfer_review, mode);
         }
     }
 
@@ -2439,6 +2490,35 @@ mod sidebar_tests {
         .unwrap();
         assert_eq!(load(dir.path()).0.sidebar_hidden.len(), 500);
     }
+    #[test]
+    fn title_bar_migrates_repairs_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"version":8,"tray_enabled":true}"#).unwrap();
+        let (s, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 8, to: 9 });
+        assert_eq!(s.title_bar, "auto");
+        assert!(s.tray_enabled);
+        fs::write(&path, r#"{"version":9,"tray_enabled":true}"#).unwrap();
+        let (mut s, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(s.title_bar, "auto");
+        assert!(s.tray_enabled);
+        for mode in TITLE_BARS {
+            s.title_bar = mode.into();
+            save(dir.path(), &s, false).unwrap();
+            assert_eq!(load(dir.path()).0.title_bar, mode);
+        }
+        for value in [r#""invalid""#, "3"] {
+            fs::write(&path, format!(r#"{{"version":9,"title_bar":{value}}}"#)).unwrap();
+            let (s, outcome) = load(dir.path());
+            assert_eq!(s.title_bar, "auto");
+            assert!(
+                matches!(outcome, LoadOutcome::Repaired(keys) if keys.contains(&"title_bar".to_owned()))
+            );
+        }
+    }
+
     #[test]
     fn settings_window_size_defaults_and_repairs() {
         let dir = tempfile::tempdir().unwrap();

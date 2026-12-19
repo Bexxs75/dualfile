@@ -516,6 +516,7 @@ export interface Settings {
   settingsWindowSizeMode?: SettingsWindowSizeMode;
   /** Remembered inner size (logical px) of the settings window; 0 x 0 = nothing remembered. Never a position. */
   settingsWindowSize?: WindowSize;
+  transferReview?: "conflicts" | "always" | "never";
   verifyPolicy: VerifyPolicy;
   /** Thumbnail view (#43): default tile size; missing = "m". */
   thumbSize?: ThumbSize;
@@ -532,6 +533,7 @@ export interface Settings {
   accent: string;
   accentAutomatic?: boolean;
   showParentEntry?: boolean;
+  showMountBanner?: boolean;
   springLoad?: boolean;
   springLoadDelayMs?: number;
   /** Höhe (px) des eingebetteten Terminals; fehlt der Wert, gilt 260. */
@@ -559,6 +561,7 @@ export interface Settings {
   keybindings?: Record<string, string>;
   checkUpdatesOnStart?: boolean;
   trayEnabled?: boolean;
+  titleBar?: "auto" | "system" | "custom";
   startMenuPrompted?: boolean;
   startMenuPromptCount?: number;
   /** The one-time "start with the system?" question was answered; the mode lives in the autostart entry. */
@@ -751,15 +754,15 @@ export const MAX_PLUGIN_DIAGNOSTIC_CHARS = 512;
 export const MAX_PLUGIN_CELL_CHARS = 256;
 export const MAX_PLUGIN_PREVIEW_TEXT_CHARS = 256 * 1024;
 
-export type UndoErrorKind = "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
-export type UndoKind = "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
-export interface UndoEntry { first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
+export type UndoErrorKind = "serverCheck" | "disconnected" | "uncertain" | "unsafeFolder" | "noTrash" | "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
+export type UndoKind = "delete" | "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
+export interface UndoEntry { location?: string; blocked?: UndoErrorKind; first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
 export type NameProfile = "standard" | "compatible";
 export type NameIssue = "empty" | "dot" | "separator" | "nul" | "tooLong" | "backslash" |
   "forbiddenChar" | "control" | "reservedName" | "edgeSpace" | "edgeDot" | "duplicate";
 export interface NameCheck { profile: NameProfile; issues: (NameIssue | null)[] }
 
-export interface UndoItemOutcome { name: string; status: "restored" | "skipped"; reason: UndoErrorKind | null }
+export interface UndoItemOutcome { name: string; status: "restored" | "skipped" | "uncertain"; reason: UndoErrorKind | null }
 export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[]; items: UndoItemOutcome[]; more: number; removedDirs: number }
 /** Transient OpenSSH question; the answer never travels in an event. */
 export interface SshPrompt {
@@ -845,7 +848,7 @@ export interface SystemPlace {
 }
 
 export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */
@@ -922,11 +925,14 @@ export interface SortRule {
   target: string;
 }
 export interface SortSettings { rules: SortRule[] }
-export type SortReason = "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
+export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "excluded" | "journalFailed" | "cancelled" |
+  "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
   "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
   "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |
   "sourceChanged" | "sourceMissing" | "rolledBack" | "rollbackFailed" | "moveFailed" | "cleanupFailed" | "unsupportedPlace";
 export interface SortRow {
+  crossDrive?: boolean;
+  symlink?: boolean;
   name: string;
   size: number;
   modified: number | null;
@@ -940,6 +946,7 @@ export interface SortRow {
   previewAllowed?: boolean;
 }
 export interface SortPlan {
+  freeBytes?: number | null;
   token: string;
   source: string;
   targetRoot: string;
@@ -952,4 +959,14 @@ export interface SortPlan {
   notes: { ruleName: string; reason: "invalidRule" }[];
   ignoreUnverified: boolean;
   rows: SortRow[];
+}
+
+export interface TransferPreview {
+  token: string;
+  rows: {
+    name: string;
+    kind: "file" | "dir" | "symlink";
+    size: number | null;
+    conflict: import("../state/planReview").PlanConflictCode | null;
+  }[];
 }

@@ -21,3 +21,15 @@ export interface SystemApi {
   restart(): Promise<void>;
   releaseOpen(): Promise<void>;
 }
+
+export type Distribution = "arch" | "deb" | "fed";
+export interface SystemCheck {
+  packaging: "plain" | "appImage" | "flatpak";
+  distro: Distribution | null;
+  rar: "7zz" | "7z" | "unrar" | null;
+  bundled: boolean;
+  ffmpeg: boolean;
+  gio: boolean | null;
+  avahi: boolean;
+  xdg: boolean;
+}

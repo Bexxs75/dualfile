@@ -16,12 +16,12 @@ describe("settings catalog", () => {
     expect(resetSetting({ ...defaultSettings, sidebarCollapsed: ["network", "devices"] }, "sidebarCollapsed").sidebarCollapsed).toEqual(["network"]);
   });
   test("contains every editable Settings field exactly once", () => {
-    const expected = ["language", "trayEnabled", "checkUpdatesOnStart", "settingsWindowSizeMode", "theme", "accentAutomatic", "accent", "fontSize", "fontWeight", "density", "showParentEntry", "springLoad", "springLoadDelayMs", "extensionColumn", "showPermissionsColumn", "showUidColumn", "showGidColumn", "paneColorLeft", "paneColorRight", "paneTintStrength", "sidebarMode", "sidebarWidth", "sidebarCollapsed", "sidebarDiscovery", "sidebarHidden", "terminalShell", "terminalColors", "terminalBg", "terminalFg", "verifyPolicy", "thumbSize", "thumbRememberView", "thumbMaxFileMb", "thumbRemote", "thumbCacheLimitMb"];
+    const expected = ["language", "trayEnabled", "titleBar", "checkUpdatesOnStart", "settingsWindowSizeMode", "theme", "accentAutomatic", "accent", "fontSize", "fontWeight", "density", "showParentEntry", "showMountBanner", "springLoad", "springLoadDelayMs", "extensionColumn", "showPermissionsColumn", "showUidColumn", "showGidColumn", "paneColorLeft", "paneColorRight", "paneTintStrength", "sidebarMode", "sidebarWidth", "sidebarCollapsed", "sidebarDiscovery", "sidebarHidden", "terminalShell", "terminalColors", "terminalBg", "terminalFg", "transferReview", "verifyPolicy", "thumbSize", "thumbRememberView", "thumbMaxFileMb", "thumbRemote", "thumbCacheLimitMb"];
     expect(catalog.map(e => e.id).sort()).toEqual(expected.sort());
     expect(catalog.every(e => !settingChanged(defaultSettings, e.id))).toBe(true);
   });
   test.each([
-    ["trayEnabled", true], ["density", "compact"], ["terminalShell", "bash"], ["sidebarCollapsed", ["devices"]], ["paneColorLeft", "#112233"], ["fontSize", 20],
+    ["titleBar", "custom"], ["trayEnabled", true], ["density", "compact"], ["terminalShell", "bash"], ["sidebarCollapsed", ["devices"]], ["paneColorLeft", "#112233"], ["fontSize", 20],
   ] as const)("compares and resets %s", (id, value) => {
     const changed = { ...defaultSettings, [id]: value };
     expect(settingChanged(changed, id)).toBe(true);

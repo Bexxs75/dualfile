@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { CoreError, type DualfileApi } from "./ipc/api";
+import { createMockApi } from "./ipc/mock";
 import { emptySortWhen } from "./ipc/sortMock";
 import type { JobStatus, SortPlan, SortRow, SortRule } from "./ipc/types";
 import { DOCS, DOWNLOADS, setupApp } from "./test-utils";
@@ -260,4 +261,40 @@ test("sort_rechecks_the_other_pane_after_the_plan_response", async () => {
   await app.user.click(runButton());
   expect(run).not.toHaveBeenCalled();
   expect(screen.queryByRole("alertdialog", { name: "Einsortierplan prüfen" })).toBeNull();
+});
+
+test("cross-drive review shows free space and distinguishes retained copies", async () => {
+  const rows = ["a.txt", "b.txt"].map(name => ({ ...testRow(name), crossDrive: true }));
+  const status: Partial<JobStatus> = {
+    id: 701, title: { kind: "sort", first: "Documents", more: 0 }, state: "done",
+    donePaths: [`${DOCS}/a.txt`], skipped: [`${DOCS}/b.txt`], failed: [],
+    warnings: [{ path: `${DOCS}/b.txt`, message: "sourceRetained" }],
+  };
+  const app = await setupApp({ left: DOCS, settings: { sort: { rules: [rule] } }, wrap: api => ({
+    ...api, sortPlan: async () => ({ ...dto(rows), freeBytes: 2 ** 30 }),
+    sortRun: async () => 701, jobs: async () => [status as JobStatus],
+  }) });
+  await open(app);
+  const plan = await review(app);
+  expect(plan).toHaveTextContent(/Am Ziel frei/);
+  expect(plan).toHaveTextContent(/Kopieren \+ Löschen/);
+  await app.user.click(runButton());
+  expect(await within(plan).findByText(/Quelle konnte nicht entfernt werden/)).toBeInTheDocument();
+  expect(plan).toHaveTextContent(/Verschoben/);
+});
+
+test("startup keeps an interrupted move until discard is confirmed", async () => {
+  const mock = createMockApi({ interruptedMoves: [
+    { id: "123", source: "/a/one", target: "/b/one", temporary: "/b/.dualfile-part-123", both: false },
+  ] });
+  const app = await setupApp({ wrap: api => ({
+    ...api, discardInterruptedMove: mock.discardInterruptedMove,
+    loadSettings: async () => ({ ...await api.loadSettings(), interruptedMoves: (await mock.loadSettings()).interruptedMoves }),
+  }) });
+  expect(await screen.findByText(/Unterbrochene Verschiebung/)).toHaveTextContent("/b/.dualfile-part-123");
+  await app.user.click(screen.getByText("Eintrag verwerfen …"));
+  expect((await mock.loadSettings()).interruptedMoves).toHaveLength(1);
+  await app.user.click(screen.getByText("Eintrag verwerfen"));
+  expect((await mock.loadSettings()).interruptedMoves).toBeUndefined();
+  expect(screen.queryByText(/Unterbrochene Verschiebung/)).toBeNull();
 });

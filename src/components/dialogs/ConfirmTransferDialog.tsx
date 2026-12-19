@@ -9,7 +9,7 @@ import { nameIssueKey } from "../../state/names";
 import { Modal } from "../Modal";
 
 /** F5/F6: Quelle, Ziel (vorbelegt mit dem anderen Fenster, änderbar), Anzahl und Größe; Standardknopf bestätigt. */
-export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
+export function ConfirmTransferDialog({ plan, checking }: { plan: OperationPlan; checking?: boolean }) {
   const controller = useController();
   const tr = useT();
   const language = useLanguage();
@@ -26,7 +26,7 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
   const copy = plan.kind === "copy";
   // Kopieren in den eigenen Ordner legt eine Kopie mit freiem Namen an (#46); Verschieben dorthin ist sinnlos.
   const duplicates = copy && !plan.extract && current?.sameFolder === true;
-  const blocked = current === null || (current.sameFolder && !duplicates) || intoArchive || pending || Boolean(issue);
+  const blocked = checking || current === null || (current.sameFolder && !duplicates) || intoArchive || pending || Boolean(issue);
   const preview = plan.sourceNames.slice(0, 5);
 
   function submit(event: FormEvent): void {
@@ -66,7 +66,7 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
         </p>
         <label className="fld">
           <span>{tr("dialog.transfer.destination")}</span>
-          <input data-autofocus onFocus={event => event.currentTarget.select()} value={destination} onChange={(event) => setDestination(event.target.value)} spellCheck={false} />
+          <input readOnly={checking} data-autofocus onFocus={event => event.currentTarget.select()} value={destination} onChange={(event) => setDestination(event.target.value)} spellCheck={false} />
         </label>
         {plan.extract ? (
           <>
@@ -78,6 +78,7 @@ export function ConfirmTransferDialog({ plan }: { plan: OperationPlan }) {
               <p id="extract-subfolder-hint" className="muted">{tr(profile === "compatible" && !pending ? "dialog.name.compatible" : "dialog.extract.subfolderHint")}</p>}
           </>
         ) : null}
+        {checking && <p role="status">{tr("plan.conflict.pending")}</p>}
         {intoArchive ? (
           <p className="field-error" role="alert">
             {tr("error.readOnly")}

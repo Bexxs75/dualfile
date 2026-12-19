@@ -8,7 +8,7 @@ export function UndoToast({ entry }: { entry: UndoEntry }) {
   const tr = useT();
   const modal = useAppState((state) => !!(state.dialog || state.conflicts.length || state.lister || state.compare || state.diff));
   const busy = useAppState((state) => state.undoBusy);
-  const undone = useAppState((state) => state.history.find((item) => item.id === entry.id)?.undone ?? true);
+  const undone = useAppState((state) => state.history.find((item) => item.id === entry.id && !item.blocked)?.undone ?? true);
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const remaining = useRef(6000);

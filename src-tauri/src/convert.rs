@@ -722,6 +722,8 @@ pub struct SessionDto {
 pub struct SettingsDto {
     pub version: u32,
     #[serde(default)]
+    pub transfer_review: dualfile_core::settings::TransferReview,
+    #[serde(default)]
     pub verify_policy: dualfile_core::ops::VerifyPolicy,
     pub theme: String,
     pub accent: String,
@@ -729,6 +731,8 @@ pub struct SettingsDto {
     pub accent_automatic: bool,
     #[serde(default = "default_show_parent_entry")]
     pub show_parent_entry: bool,
+    #[serde(default = "default_show_parent_entry")]
+    pub show_mount_banner: bool,
     #[serde(default = "default_show_parent_entry")]
     pub spring_load: bool,
     #[serde(default = "default_spring_delay")]
@@ -757,6 +761,8 @@ pub struct SettingsDto {
     pub check_updates_on_start: bool,
     #[serde(default)]
     pub tray_enabled: bool,
+    #[serde(default = "default_title_bar")]
+    pub title_bar: String,
     #[serde(default)]
     pub start_menu_prompted: bool,
     #[serde(default)]
@@ -838,6 +844,10 @@ fn default_font_weight() -> String {
     "normal".into()
 }
 
+fn default_title_bar() -> String {
+    "auto".into()
+}
+
 fn default_settings_window_size_mode() -> String {
     "ask".into()
 }
@@ -890,11 +900,13 @@ impl From<&settings::Settings> for SettingsDto {
     fn from(s: &settings::Settings) -> Self {
         Self {
             version: s.version,
+            transfer_review: s.transfer_review,
             verify_policy: s.verify_policy,
             theme: s.theme.clone(),
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            show_mount_banner: s.show_mount_banner,
             spring_load: s.spring_load,
             spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
@@ -909,6 +921,7 @@ impl From<&settings::Settings> for SettingsDto {
             terminal_fg: s.terminal_fg.clone(),
             check_updates_on_start: s.check_updates_on_start,
             tray_enabled: s.tray_enabled,
+            title_bar: s.title_bar.clone(),
             start_menu_prompted: s.start_menu_prompted,
             start_menu_prompt_count: s.start_menu_prompt_count,
             autostart_prompted: s.autostart_prompted,
@@ -980,11 +993,13 @@ impl From<&SettingsDto> for settings::Settings {
     fn from(s: &SettingsDto) -> Self {
         Self {
             version: s.version,
+            transfer_review: s.transfer_review,
             verify_policy: s.verify_policy,
             theme: s.theme.clone(),
             accent: s.accent.clone(),
             accent_automatic: s.accent_automatic,
             show_parent_entry: s.show_parent_entry,
+            show_mount_banner: s.show_mount_banner,
             spring_load: s.spring_load,
             spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
@@ -999,6 +1014,7 @@ impl From<&SettingsDto> for settings::Settings {
             terminal_fg: s.terminal_fg.clone(),
             check_updates_on_start: s.check_updates_on_start,
             tray_enabled: s.tray_enabled,
+            title_bar: s.title_bar.clone(),
             start_menu_prompted: s.start_menu_prompted,
             start_menu_prompt_count: s.start_menu_prompt_count,
             autostart_prompted: s.autostart_prompted,
@@ -1097,6 +1113,7 @@ impl From<LoadOutcome> for LoadOutcomeDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedSettingsDto {
+    pub interrupted_moves: Vec<dualfile_core::sort::InterruptedMove>,
     pub settings: SettingsDto,
     pub outcome: LoadOutcomeDto,
 }
@@ -1144,6 +1161,10 @@ pub enum CoreEventDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoEntryDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<&'static str>,
     pub id: u64,
     pub time: u64,
     pub label: String,
@@ -1159,6 +1180,7 @@ impl From<dualfile_core::undo::UndoEntry> for UndoEntryDto {
             UndoKind::Move => "move",
             UndoKind::Rename => "rename",
             UndoKind::Trash => "trash",
+            UndoKind::Delete => "delete",
             UndoKind::Copy => "copy",
             UndoKind::MakeDir => "mkdir",
             UndoKind::MakeFile => "mkfile",
@@ -1171,6 +1193,8 @@ impl From<dualfile_core::undo::UndoEntry> for UndoEntryDto {
                 .unwrap_or_default()
                 .as_millis()
                 .min(u64::MAX as u128) as u64,
+            location: e.remote.map(|r| r.name),
+            blocked: e.blocked.map(undo_error),
             label: format!("undoLabel.{kind}"),
             kind,
             first: e.first,
@@ -1187,6 +1211,11 @@ pub fn undo_error(error: dualfile_core::undo::UndoError) -> &'static str {
         AlreadyUndone => "alreadyUndone",
         NotFound => "notFound",
         Unsupported => "unsupported",
+        Disconnected => "disconnected",
+        ServerCheck => "serverCheck",
+        UnsafeFolder => "unsafeFolder",
+        NoTrash => "noTrash",
+        Uncertain => "uncertain",
         NotLocal => "notLocal",
         Io => "io",
     }
@@ -1237,7 +1266,9 @@ impl UndoResultDto {
                             .path()
                             .file_name()
                             .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                        status: if item.result.is_ok() {
+                        status: if item.result == Err(dualfile_core::undo::UndoError::Uncertain) {
+                            "uncertain"
+                        } else if item.result.is_ok() {
                             "restored"
                         } else {
                             "skipped"
@@ -1703,6 +1734,7 @@ mod tests {
             font_size: 15,
             font_weight: "bold".into(),
             show_parent_entry: false,
+            show_mount_banner: false,
             spring_load: false,
             spring_load_delay_ms: 2000,
             terminal_height: 420,
@@ -1748,6 +1780,7 @@ mod tests {
         );
         assert_eq!(value["fontSize"], 15);
         assert_eq!(value["showParentEntry"], false);
+        assert_eq!(value["showMountBanner"], false);
         assert_eq!(value["springLoad"], false);
         assert_eq!(value["springLoadDelayMs"], 2000);
         let mut before_spring = value.clone();
@@ -1798,11 +1831,10 @@ mod tests {
         );
         let mut legacy = value.clone();
         legacy.as_object_mut().unwrap().remove("showParentEntry");
-        assert!(
-            serde_json::from_value::<SettingsDto>(legacy)
-                .unwrap()
-                .show_parent_entry
-        );
+        legacy.as_object_mut().unwrap().remove("showMountBanner");
+        let legacy: SettingsDto = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.show_parent_entry);
+        assert!(legacy.show_mount_banner);
         assert_eq!(value["session"]["activeWindow"], 0);
         assert_eq!(value["session"]["windows"][0]["activeTab"], 0);
         assert_eq!(value["bookmarks"][0]["color"], "#aabbcc");

@@ -14,7 +14,8 @@ interface PlanAttempt {
 }
 
 interface Props {
-  kind: "rename" | "trash" | "sort";
+  kind: "rename" | "trash" | "sort" | "copy" | "move";
+  children?: React.ReactNode;
   rows: readonly PlanRow[];
   deselected: PlanSelection;
   onSelection: (selection: Set<string>) => void;
@@ -34,7 +35,7 @@ interface Props {
   error?: string | null;
 }
 
-export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose, onBack, onRun, limit, limitTime, notice, undo = true, loading, error, ...actions }: Props) {
+export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose, onBack, onRun, limit, limitTime, notice, undo = true, loading, error, children, ...actions }: Props) {
   const tr = useT();
   const controller = useController();
   const [current, setCurrent] = useState<string | null>(null);
@@ -42,6 +43,7 @@ export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose,
   const [jobId, setJobId] = useState<number>();
   const [results, setResults] = useState<RowResult[] | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const [writing, setWriting] = useState(false);
   const attempt = useRef<AbortController | null>(null);
   const writingRef = useRef(false);
@@ -57,7 +59,7 @@ export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose,
 
   const executable = useMemo(() => executableRows(rows, deselected), [rows, deselected]);
   async function submit() {
-    if (busy || loading || error || !executable.length || attempt.current) return;
+    if (busy || editing || loading || error || !executable.length || attempt.current) return;
     const controllerForAttempt = new AbortController();
     attempt.current = controllerForAttempt;
     const { signal } = controllerForAttempt;
@@ -94,9 +96,9 @@ export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose,
         onClick={() => writing && jobId !== undefined ? void controller.api.cancelJob(jobId).catch(error => setSubmitError(controller.describeError(error))) : close()}>
         {results ? tr("action.close") : tr("action.cancel")}
       </button>
-      {kind !== "trash" && !results && !busy ? <button type="button" className="tb" onClick={onBack ?? close}>{tr("action.back")}</button> : null}
+      {kind !== "trash" && kind !== "copy" && kind !== "move" && !results && !busy ? <button type="button" className="tb" onClick={onBack ?? close}>{tr("action.back")}</button> : null}
       {!results && !busy ? <button type="button" className={kind === "trash" ? "tb warn" : "tb"}
-        disabled={!!loading || !!error || executable.length === 0} onClick={() => void submit()}>
+        disabled={editing || !!loading || !!error || executable.length === 0} onClick={() => void submit()}>
         {tr(`plan.confirm.${kind}`, { count: executable.length })}
       </button> : null}
     </>}>
@@ -109,7 +111,8 @@ export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose,
       {results ? <PlanReport results={results} undo={undo} /> : busy ? <progress aria-label={tr("sync.running")}
         max={status?.bytesTotal || undefined} value={status?.bytesTotal ? status.bytesDone : undefined} /> : <>
         {kind === "trash" && executable.length > 0 ? <p className="sync-danger"><span aria-hidden="true">⚠ </span>{tr("sync.warn.destructive")}</p> : null}
-        <PlanReviewBody rows={rows} deselected={deselected} current={current} onCurrent={setCurrent} onSelection={onSelection} {...actions} />
+        {children}
+        <PlanReviewBody onEditing={kind === "copy" || kind === "move" ? setEditing : undefined} rows={rows} deselected={deselected} current={current} onCurrent={setCurrent} onSelection={onSelection} {...actions} />
       </>}
     </div>
   </Modal>;

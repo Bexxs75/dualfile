@@ -7,11 +7,13 @@ import { JobDialogs } from "./components/dialogs/JobDialogs";
 import { SshPromptDialogs } from "./components/dialogs/SshPromptDialog";
 import { ConnectionsDialog } from "./components/dialogs/ConnectionsDialog";
 import { useEffect, useMemo } from "react";
+import { MainTitleBar } from "./components/TitleBar";
 import { RuntimeProvider, useAppState, useController, useLanguage, useRuntime, useT } from "./app/context";
 import { useGlobalKeys } from "./app/keyboard";
 import { createRuntime, type AppRuntime } from "./app/runtime";
 import type { ControllerOptions } from "./app/controller";
 import { ConflictDialog } from "./components/dialogs/ConflictDialog";
+import { TransferReviewDialog } from "./components/dialogs/TransferReviewDialog";
 import { ConfirmTransferDialog } from "./components/dialogs/ConfirmTransferDialog";
 import { TrashPurgeDialog } from "./components/dialogs/TrashPurgeDialog";
 import { BookmarkDialog } from "./components/dialogs/BookmarkDialog";
@@ -20,6 +22,7 @@ import { PackDialog } from "./components/dialogs/PackDialog";
 import { CompareDialog } from "./components/dialogs/CompareDialog";
 import { DiffDialog } from "./components/dialogs/DiffDialog";
 import { SyncDialog } from "./components/dialogs/SyncDialog";
+import { MissingOpenerDialog } from "./components/SystemCheck";
 import { ArchiveErrorDialog } from "./components/dialogs/ArchiveErrorDialog";
 import { MakeDirDialog, MakeFileDialog, RenameDialog } from "./components/dialogs/NameDialog";
 import { MultiRenameDialog } from "./components/dialogs/MultiRenameDialog";
@@ -60,7 +63,9 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "thumbCacheClear" ? <ThumbCacheDialog busy={dialog.busy === true} /> : null}
       {dialog?.kind === "placeConfirm" ? <PlaceConfirmDialog dialog={dialog} /> : null}
       {dialog?.kind === "placeProperties" ? <PlacePropertiesDialog placeKey={dialog.key} /> : null}
-      {dialog?.kind === "transfer" ? <ConfirmTransferDialog plan={dialog.plan} /> : null}
+      {dialog?.kind === "transfer" ? dialog.review || dialog.checking === "review"
+        ? <TransferReviewDialog key={dialog.review?.token ?? "checking"} plan={dialog.plan} initial={dialog.review} />
+        : <ConfirmTransferDialog plan={dialog.plan} checking={dialog.checking === "confirm"} /> : null}
       {dialog?.kind === "delete" ? <DeleteDialog model={dialog.model} reason={dialog.reason} /> : null}
       {dialog?.kind === "rename" ? <RenameDialog parent={dialog.dir} name={dialog.name} existing={dialog.existing} /> : null}
       {dialog?.kind === "sort" ? <SortDialog dialog={dialog} /> : null}
@@ -70,8 +75,9 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "pack" ? (
         <PackDialog sourceNames={dialog.sourceNames} destination={dialog.destination} existing={dialog.existing} suggestion={dialog.suggestion} />
       ) : null}
-      {dialog?.kind === "archiveError" ? <ArchiveErrorDialog path={dialog.path} message={dialog.message} external={dialog.external} /> : null}
-      {dialog?.kind === "properties" ? <PropertiesDialog entry={dialog.entry} path={dialog.path} /> : null}
+      {dialog?.kind === "xdgMissing" && <MissingOpenerDialog path={dialog.path} />}
+      {dialog?.kind === "archiveError" ? <ArchiveErrorDialog missingRar={dialog.missingRar} path={dialog.path} message={dialog.message} external={dialog.external} /> : null}
+      {dialog?.kind === "properties" ? <PropertiesDialog key={dialog.path} {...dialog} /> : null}
       {dialog?.kind === "pattern" ? <PatternDialog mode={dialog.mode} w={dialog.w} /> : null}
       {dialog?.kind === "history" ? <UndoHistory /> : null}
       {dialog?.kind === "connections" ? <ConnectionsDialog entry={dialog.entry} api={api} onClose={() => controller.closeDialog()} /> : null}
@@ -121,6 +127,7 @@ function Shell({ api }: { api: DualfileApi }) {
   if (phase !== "ready") return <main className="app" aria-label={tr("app.title")} aria-busy="true" />;
   return (
     <main className="app" aria-label={tr("app.title")}>
+      <MainTitleBar />
       <Toolbar />
       <NoticeBar />
       <SystemUpdates />

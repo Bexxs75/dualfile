@@ -20,6 +20,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "language", section: "allgemein", group: "language", label: "settings.language", kind: "segment", options: ["auto", "de", "en"] },
   { id: "trayEnabled", section: "allgemein", group: "start", label: "system.tray", help: "system.trayHelp", kind: "switch" },
   { id: "checkUpdatesOnStart", section: "allgemein", group: "updates", label: "updates.onStart", help: "updates.onStartHelp", kind: "switch" },
+  { id: "titleBar", section: "allgemein", group: "mainWindow", label: "settings.titleBar", help: "settings.titleBar.help", kind: "segment", options: ["auto", "system", "custom"] },
   { id: "settingsWindowSizeMode", section: "allgemein", group: "window", label: "settings.windowSize", kind: "segment", options: ["ask", "always", "never"],
     keywords: ["settings.windowSize.hint.ask", "settings.windowSize.hint.always", "settings.windowSize.hint.never", "settings.windowSize.rememberedNone"] },
   { id: "theme", section: "darstellung", group: "design", label: "settings.theme", kind: "custom", options: ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] },
@@ -29,6 +30,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "fontWeight", section: "darstellung", group: "text", label: "settings.fontWeight", kind: "segment", options: ["normal", "bold"] },
   { id: "density", section: "darstellung", group: "text", label: "settings.density", kind: "segment", options: ["compact", "normal", "comfortable"] },
   { id: "showParentEntry", section: "dateiliste", group: "content", label: "settings.showParentEntry", kind: "switch" },
+  { id: "showMountBanner", section: "dateiliste", group: "content", label: "settings.showMountBanner", kind: "switch" },
   { id: "springLoad", section: "dateiliste", group: "content", label: "settings.springLoad", help: "settings.springLoad.help", kind: "switch" },
   { id: "springLoadDelayMs", section: "dateiliste", group: "content", label: "settings.springLoadDelayMs", kind: "range", min: 500, max: 3000, step: 50 },
   { id: "thumbSize", section: "dateiliste", group: "thumbnails", label: "settings.thumbSize", kind: "segment", options: ["s", "m", "l"], keywords: ["view.thumbs"] },
@@ -49,6 +51,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "terminalColors", section: "terminal", group: "colors", label: "settings.terminal.colors", kind: "custom", options: ["theme", "classic", "green", "amber", "light", "custom"], optionPrefix: "settings.terminal.mode", keywords: ["settings.terminal.help.theme", "settings.terminal.help.custom", "settings.terminal.help.preset"] },
   { id: "terminalBg", section: "terminal", group: "colors", label: "settings.terminal.bg", kind: "custom" },
   { id: "terminalFg", section: "terminal", group: "colors", label: "settings.terminal.fg", kind: "custom" },
+  { id: "transferReview", section: "kopieren", group: "verify", label: "settings.transferReview", help: "settings.transferReview.help", kind: "segment", options: ["conflicts", "always", "never"] },
   { id: "verifyPolicy", section: "kopieren", group: "verify", label: "settings.verifyPolicy", help: "settings.verifyPolicy.help", kind: "segment", options: ["auto", "always", "never"] },
 ];
 /** System actions share section/group/search metadata but are not persisted Settings fields. */
@@ -57,6 +60,7 @@ export const actionCatalog = [
   { id: "folderIntegration", section: "allgemein", group: "start", text: ["system.folderIntegration", "system.folderIntegrationHelp", "system.folderIntegrationOwner"] },
   { id: "startMenu", section: "allgemein", group: "start", text: ["system.startMenu", "system.add", "system.remove"] },
   { id: "thumbCache", section: "dateiliste", group: "thumbnails", text: ["thumb.video", "thumb.ffmpeg", "thumb.ffmpegMissing", "settings.thumbCache", "view.clearCache", "settings.thumbCache.confirm"] },
+  { id: "systemCheck", section: "info", text: ["check.title", "check.table", "check.rar", "check.gio", "check.avahi", "check.ffmpeg", "thumb.ffmpeg", "check.xdg"] },
   { id: "about", section: "info", text: ["settings.about.heading", "settings.about.license", "settings.about.github", "settings.wiki", "whatsNew.title"] },
   { id: "updates", section: "info", text: ["updates.title", "updates.checkNow"] },
   { id: "troubleshoot", section: "info", text: ["log.heading", "log.intro", "log.view", "log.openFolder", "log.report", "log.reportHelp"] },

@@ -240,3 +240,14 @@ test("native exclusion tab uses the projected active place and sends the rule pa
     } },
   }));
 });
+
+test("title bar defaults to automatic and sends a restart-only preference", async () => {
+  const b = setup("system");
+  b.snapshot();
+  expect(screen.getByRole("radiogroup", { name: "Title bar" })).toHaveAccessibleDescription(/after a restart/);
+  expect(screen.getByRole("radio", { name: /^Automatic –/ })).toBeChecked();
+  await b.user.click(screen.getByRole("radio", { name: /Always use Dualfile’s title bar/ }));
+  await waitFor(() => expect(b.send).toHaveBeenCalledWith({
+    session: "s1", seq: 2, kind: "patch", patch: { titleBar: "custom" },
+  }));
+});

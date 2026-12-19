@@ -2,7 +2,7 @@
 //! afterwards. Callers must supply whether ANY destination was replaced; that fact
 //! cannot be reconstructed from the resulting filesystem. Integration belongs to 9b.
 //!
-//! Fingerprints are deliberately not content hashes: directories compare only kind.
+//! Verified sort moves also retain a content hash and the reviewed roots.
 //! VFS checks and mutations are separate calls, not an atomic filesystem transaction.
 use crate::ops::{restore_from_trash, JobHandle};
 use crate::vfs::{CreatedDir, EntryKind, LocalVfs, ReplaceMode, Scheme, VPath, Vfs};
@@ -11,6 +11,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+mod remote;
+pub use remote::{RemoteLocation, RemoteOperation};
+
 pub type UndoId = u64;
 type Result<T> = std::result::Result<T, UndoError>;
 
@@ -18,6 +21,16 @@ type Result<T> = std::result::Result<T, UndoError>;
 pub enum UndoError {
     #[error("Rückgängig ist nur für lokale Pfade möglich")]
     NotLocal,
+    #[error("Verbindung nicht verfügbar")]
+    Disconnected,
+    #[error("Serverprüfung fehlgeschlagen")]
+    ServerCheck,
+    #[error("Kein Papierkorb auf dem Server")]
+    NoTrash,
+    #[error("Ordner kann nicht sicher entfernt werden")]
+    UnsafeFolder,
+    #[error("Serverantwort unklar. Zustand vor einer weiteren Aktion prüfen")]
+    Uncertain,
     #[error("Der Eintrag hat sich inzwischen geändert")]
     Changed,
     #[error("Der Ursprungspfad ist bereits belegt oder der Eintrag ist mehrdeutig")]
@@ -48,6 +61,7 @@ pub enum UndoKind {
     Move,
     Rename,
     Trash,
+    Delete,
     Copy,
     MakeDir,
     MakeFile,
@@ -61,6 +75,8 @@ pub struct UndoEntry {
     pub more: usize,
     pub kind: UndoKind,
     pub undone: bool,
+    pub remote: Option<RemoteLocation>,
+    pub blocked: Option<UndoError>,
 }
 #[derive(Debug, Default)]
 pub struct UndoReport {
@@ -100,6 +116,11 @@ impl Fingerprint {
     }
 }
 struct Item {
+    verified: Option<(
+        crate::scan_fs::Meta,
+        crate::sort::transfer::Hash,
+        std::sync::Arc<crate::sort::Review>,
+    )>,
     target: VPath,
     original: Option<VPath>,
     fingerprint: Fingerprint,
@@ -113,6 +134,9 @@ struct Record {
 }
 fn present_record(record: &Record) -> UndoEntry {
     let mut entry = record.entry.clone();
+    if entry.blocked.is_some() && record.items.is_empty() {
+        return entry;
+    }
     entry.first = record
         .items
         .first()
@@ -164,29 +188,35 @@ impl UndoJournal {
         self.record_pairs_with_dirs(UndoKind::Move, pairs, replaced, dirs, restore_dirs)
     }
 
-    /// Records a sort batch from the metadata captured at each successful rename.
+    /// Use the evidence captured when each selected sort move completed.
     pub(crate) fn record_reviewed_moves(
         &self,
-        moves: Vec<(VPath, VPath, crate::vfs::FileStat)>,
+        moves: Vec<crate::sort::ReviewedMove>,
         dirs: Vec<CreatedDir>,
+        restore: Vec<VPath>,
     ) -> Result<Option<UndoId>> {
         if moves.is_empty() {
             return Ok(None);
         }
         let items = moves
             .into_iter()
-            .map(|(original, target, metadata)| Item {
-                target,
-                original: Some(original),
+            .map(|m| Item {
+                original: Some(m.source),
+                target: m.target,
                 fingerprint: Fingerprint {
-                    kind: EntryKind::File,
-                    size: metadata.size,
-                    modified: metadata.modified,
+                    kind: if m.observed.file {
+                        EntryKind::File
+                    } else {
+                        EntryKind::Symlink
+                    },
+                    size: m.observed.len,
+                    modified: m.observed.modified,
                 },
+                verified: m.hash.map(|h| (m.observed, h, m.review)),
                 done: false,
             })
             .collect();
-        self.insert(UndoKind::Move, items, dirs, Vec::new())
+        self.insert(UndoKind::Move, items, dirs, restore)
     }
 
     pub fn record_rename(
@@ -253,6 +283,7 @@ impl UndoJournal {
             .iter()
             .map(|(a, b)| {
                 Ok(Item {
+                    verified: None,
                     target: b.clone(),
                     original: Some(a.clone()),
                     fingerprint: Fingerprint::from_entry(stat(b)?),
@@ -308,6 +339,7 @@ impl UndoJournal {
                 continue;
             }
             items.push(Item {
+                verified: None,
                 target: path.clone(),
                 original: None,
                 fingerprint,
@@ -337,6 +369,7 @@ impl UndoJournal {
             .map(|original| {
                 let target = trash_target(original)?;
                 Ok(Item {
+                    verified: None,
                     fingerprint: Fingerprint::read(&LocalVfs, &target)?,
                     target,
                     original: Some(original.clone()),
@@ -379,6 +412,17 @@ impl UndoJournal {
         }) {
             return Err(UndoError::Conflict);
         }
+        self.push(kind, items, created_dirs, restore_dirs, None, None)
+    }
+    fn push(
+        &self,
+        kind: UndoKind,
+        items: Vec<Item>,
+        created_dirs: Vec<CreatedDir>,
+        restore_dirs: Vec<VPath>,
+        remote: Option<RemoteLocation>,
+        blocked: Option<(UndoError, String, usize)>,
+    ) -> Result<Option<UndoId>> {
         let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
         state.next = state.next.checked_add(1).ok_or(UndoError::Io)?;
         let id = state.next;
@@ -386,6 +430,7 @@ impl UndoJournal {
             UndoKind::Move => "Verschieben",
             UndoKind::Rename => "Umbenennen",
             UndoKind::Trash => "Papierkorb",
+            UndoKind::Delete => "Endgültig löschen",
             UndoKind::Copy => "Kopieren",
             UndoKind::MakeDir => "Ordner anlegen",
             UndoKind::MakeFile => "Datei anlegen",
@@ -396,8 +441,10 @@ impl UndoJournal {
                 id,
                 time: SystemTime::now(),
                 label,
-                first: String::new(),
-                more: 0,
+                first: blocked.as_ref().map(|b| b.1.clone()).unwrap_or_default(),
+                more: blocked.as_ref().map_or(0, |b| b.2),
+                blocked: blocked.map(|b| b.0),
+                remote,
                 kind,
                 undone: false,
             },
@@ -421,7 +468,9 @@ impl UndoJournal {
             .collect()
     }
     pub fn last_undoable(&self) -> Option<UndoEntry> {
-        self.list().into_iter().find(|e| !e.undone)
+        self.list()
+            .into_iter()
+            .find(|e| !e.undone && e.blocked.is_none())
     }
 
     /// Serializes attempts, preserves successful items on failure, and retries only
@@ -437,9 +486,17 @@ impl UndoJournal {
         job: &JobHandle,
         trust_mtime: &dyn Fn(&VPath) -> bool,
     ) -> Result<UndoReport> {
-        if !vfs.is_local() {
-            return Err(UndoError::NotLocal);
-        }
+        self.undo_reviewed(id, vfs, job, trust_mtime, None)
+    }
+
+    pub fn undo_reviewed(
+        &self,
+        id: UndoId,
+        vfs: &dyn Vfs,
+        job: &JobHandle,
+        trust_mtime: &dyn Fn(&VPath) -> bool,
+        settings: Option<&crate::exclude::ExclusionSettings>,
+    ) -> Result<UndoReport> {
         let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
         let record = state
             .records
@@ -449,6 +506,51 @@ impl UndoJournal {
         if record.entry.undone {
             return Err(UndoError::AlreadyUndone);
         }
+        if let Some(reason) = record.entry.blocked {
+            return Err(reason);
+        }
+        if let Some(location) = &record.entry.remote {
+            if vfs.remote_endpoint()
+                != Some((
+                    location.root.scheme(),
+                    location.root.conn_id().ok_or(UndoError::Disconnected)?,
+                ))
+                || vfs.is_read_only()
+            {
+                return Err(UndoError::Disconnected);
+            }
+            return Ok(remote::run(record, vfs, job));
+        }
+        if !vfs.is_local() {
+            return Err(UndoError::NotLocal);
+        }
+        if settings.is_some_and(|current| {
+            record.items.iter().any(|item| {
+                item.verified.as_ref().is_some_and(|(_, _, review)| {
+                    review
+                        .settings
+                        .as_ref()
+                        .is_some_and(|saved| saved != current)
+                })
+            })
+        }) {
+            return Err(UndoError::Changed);
+        }
+        // A sort record belongs to a single reviewed pair of drives.
+        let mut copies = record
+            .items
+            .iter()
+            .filter(|item| !item.done)
+            .filter_map(|item| item.verified.as_ref())
+            .peekable();
+        if let Some((_, _, review)) = copies.peek().copied() {
+            let required = copies.fold(crate::sort::transfer::RESERVE, |sum, (meta, _, _)| {
+                sum.saturating_add(meta.len)
+            });
+            if !review.space_for_undo(required) {
+                return Err(UndoError::Io);
+            }
+        }
         let mut report = UndoReport::default();
         for item in record.items.iter_mut().filter(|i| !i.done) {
             if job.is_cancelled() {
@@ -457,6 +559,7 @@ impl UndoJournal {
             }
             let result = revert(
                 record.entry.kind,
+                job,
                 item,
                 vfs,
                 trust_mtime(&item.target),
@@ -475,6 +578,7 @@ impl UndoJournal {
                 Err(e) => report.failed.push((item.target.clone(), e)),
             }
         }
+        report.cancelled |= job.is_cancelled();
         report.remaining = record
             .items
             .iter()
@@ -560,11 +664,29 @@ fn restore_parent(
 
 fn revert(
     kind: UndoKind,
+    job: &JobHandle,
     item: &Item,
     vfs: &dyn Vfs,
     trust_mtime: bool,
     dirs: &mut HashMap<VPath, Option<CreatedDir>>,
 ) -> Result<()> {
+    if let Some((meta, hash, review)) = &item.verified {
+        use crate::sort::{transfer, Reason};
+        let original = item.original.as_ref().ok_or(UndoError::Io)?;
+        if !review.permits(original, &item.target) {
+            return Err(UndoError::Changed);
+        }
+        let map = |r| match r {
+            Reason::SourceChanged | Reason::VerificationFailed => UndoError::Changed,
+            Reason::TargetExists => UndoError::Conflict,
+            _ => UndoError::Io,
+        };
+        transfer::verify(item.target.path(), meta, *hash, job).map_err(map)?;
+        vacant(vfs, original)?;
+        restore_parent(vfs, &original.parent().ok_or(UndoError::Io)?, dirs)?;
+        transfer::move_verified(&item.target, original, meta, Some(*hash), job).map_err(map)?;
+        return Ok(());
+    }
     let current = Fingerprint::read(vfs, &item.target)?;
     let expected = item.fingerprint;
     if current.kind != expected.kind
@@ -583,6 +705,7 @@ fn revert(
             restore_parent(vfs, &parent, dirs)?;
             vfs.rename(&item.target, original, ReplaceMode::NoReplace)?;
         }
+        UndoKind::Delete => return Err(UndoError::NoTrash),
         UndoKind::Trash => {
             let original = item.original.as_ref().ok_or(UndoError::Io)?;
             vacant(vfs, original)?;
@@ -646,6 +769,7 @@ mod tests {
     #[test]
     fn presentation_uses_original_name_and_root_count() {
         let item = |name: &str| Item {
+            verified: None,
             target: p(format!("/trash/{name}-internal")),
             original: Some(p(format!("/source/{name}"))),
             fingerprint: Fingerprint {
@@ -662,6 +786,8 @@ mod tests {
                 label: String::new(),
                 first: String::new(),
                 more: 0,
+                remote: None,
+                blocked: None,
                 kind: UndoKind::Trash,
                 undone: false,
             },

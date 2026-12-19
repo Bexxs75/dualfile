@@ -23,6 +23,7 @@ export type Command =
   | "goUp"
   | "goBack"
   | "goForward"
+  | "reviewCopy" | "reviewMove"
   | "rename"
   | "multiRename"
   | "sortRules"
@@ -131,7 +132,7 @@ const DEFAULT_SPECS = new Set<string>(Object.values(REBINDABLE));
  * Tasten, die der globale Handler vor `mapKey` selbst abfängt (Palette, Verbindungen, Anheften,
  * Filter, Rückgängig). Sie lassen sich nicht auf andere Befehle legen.
  */
-export const RESERVED_SPECS: ReadonlySet<string> = new Set(["Ctrl+K", "Ctrl+P", "Ctrl+N", "Ctrl+D", "Ctrl+F", "Ctrl+Z", "Ctrl+Shift+1", "Ctrl+Shift+2"]);
+export const RESERVED_SPECS: ReadonlySet<string> = new Set(["Shift+F5", "Shift+F6", "Ctrl+K", "Ctrl+P", "Ctrl+N", "Ctrl+D", "Ctrl+F", "Ctrl+Z", "Ctrl+Shift+1", "Ctrl+Shift+2"]);
 
 /** Festes Kürzel der Ansicht (#43): Strg+Umschalt+1 Details, +2 Miniaturen, +- kleiner, += größer. Nach der Taste, nicht nach dem Zeichen: Umschalt ändert Ziffern und Satzzeichen je Layout. */
 export type ViewKey = "details" | "thumbs" | "smaller" | "larger";
@@ -162,7 +163,7 @@ export function eventToSpec(event: KeyboardEventLike): string | null {
   return null;
 }
 
-/** Strukturelle Tasten (nicht umbelegbar) sowie die festen Aliase Entf/Umschalt+Entf/Umschalt+F6. */
+/** Strukturelle Tasten (nicht umbelegbar) sowie die festen Aliase Entf/Umschalt+Entf/Umschalt+F5/F6. */
 function structuralCommand(event: KeyboardEventLike): Command | null {
   const { key, ctrlKey = false, shiftKey = false, altKey = false, metaKey = false } = event;
   // Meta und nicht belegte Alt-Kombinationen gehören dem System (z. B. Alt+F4), nie uns.
@@ -178,8 +179,8 @@ function structuralCommand(event: KeyboardEventLike): Command | null {
   const arrow = ARROWS[key];
   if (arrow) return arrow[shiftKey ? 1 : 0];
   if (shiftKey) {
-    // Umschalt-Varianten: bewusst nur diese; Umschalt+F5/Enter usw. bleiben unbelegt.
-    if (key === "F6") return "rename";
+    if (key === "F5") return "reviewCopy";
+    if (key === "F6") return "reviewMove";
     if (key === "Delete") return "deletePermanent";
     if (key === "Tab") return "switchPane";
     // "+" und "*" brauchen auf vielen Layouts Umschalt.
@@ -211,10 +212,11 @@ function structuralCommand(event: KeyboardEventLike): Command | null {
 }
 
 function resolveCommand(event: KeyboardEventLike, bindings?: Record<string, string>): Command | null {
+  const spec = eventToSpec(event);
+  if (spec === "Shift+F5" || spec === "Shift+F6") return structuralCommand(event);
   const effective = effectiveBindings(bindings);
   const reverse = new Map<string, Command>();
   for (const [command, spec] of Object.entries(effective)) { if (spec) reverse.set(spec, command as Command); }
-  const spec = eventToSpec(event);
   // Umbelegbare Tasten werden ausschließlich hier aufgelöst: eine verschobene, von niemandem
   // übernommene Standardtaste ergibt null und fällt nicht an die strukturelle Logik.
   if (spec && (reverse.has(spec) || DEFAULT_SPECS.has(spec))) return reverse.get(spec) ?? null;

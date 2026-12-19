@@ -2,7 +2,8 @@ import type { UndoEntry } from "../ipc/types";
 import type { createTranslator } from "../i18n";
 
 export function undoDescription(entry: UndoEntry, tr: ReturnType<typeof createTranslator>): string {
-  const kind = tr(`undoLabel.${entry.kind}`);
+  const action = tr(`undoLabel.${entry.kind}`);
+  const kind = entry.location ? `${entry.location} — ${action}` : action;
   return entry.first ? `${kind}: ${entry.first}${entry.more ? tr("undo.more", { count: entry.more }) : ""}` : kind;
 }
 

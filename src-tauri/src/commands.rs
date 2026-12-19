@@ -105,6 +105,52 @@ pub async fn check_names(
     run(state, move |s| s.check_names(&parent, &names)).await
 }
 
+// Only the main window has a Properties dialog. A newer check supersedes the old one.
+use std::sync::atomic::{AtomicU64, Ordering};
+static CONTENT_CHECK: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+pub fn cancel_file_content(window: tauri::Window, request: u64) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    let _ = CONTENT_CHECK.compare_exchange(request, 0, Ordering::Relaxed, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn check_file_content(
+    window: tauri::Window,
+    state: Shared<'_>,
+    path: String,
+    request: u64,
+) -> Result<Option<&'static str>, UiError> {
+    use dualfile_core::places_pool::Pool;
+    use std::time::{Duration, Instant};
+    static POOL: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
+    const LIMIT: Duration = Duration::from_secs(5);
+    job_main_window(window.label())?;
+    if request == 0 {
+        return Err(UiError::new("invalidInput", "Ungültige Anfrage"));
+    }
+    CONTENT_CHECK.store(request, Ordering::Relaxed);
+    let deadline = Instant::now() + LIMIT;
+    let cancelled =
+        move || CONTENT_CHECK.load(Ordering::Relaxed) != request || Instant::now() >= deadline;
+    let app = Arc::clone(state.inner());
+    run(state, move |_| {
+        POOL.get_or_init(|| Pool::new(2))
+            .run_keyed_watchdog(path.clone(), LIMIT, cancelled, move |_| {
+                app.check_file_content(&path, cancelled)
+            })
+            .unwrap_or_else(|| {
+                Err(UiError::new(
+                    "timeout",
+                    "Zeitlimit für die Prüfung erreicht",
+                ))
+            })
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn detect_file_kinds(
     window: tauri::Window,
@@ -300,6 +346,15 @@ pub async fn answer_conflict(
 #[tauri::command]
 pub async fn jobs(state: Shared<'_>) -> Result<Vec<JobStatusDto>, UiError> {
     run(state, |s| Ok(s.jobs())).await
+}
+
+#[tauri::command]
+pub async fn discard_interrupted_move(state: Shared<'_>, id: String) -> Result<(), UiError> {
+    run(state, move |_| {
+        dualfile_core::sort::discard_interrupted_move(&id)
+            .map_err(|_| UiError::new("cleanupFailed", "Could not discard interrupted move"))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1006,6 +1061,16 @@ pub async fn thumbnail_cancel_batch(
 }
 
 #[tauri::command]
+pub async fn system_check(
+    window: tauri::Window,
+) -> Result<dualfile_core::helpers::SystemCheck, UiError> {
+    thumb_cache_window(window.label())?;
+    tauri::async_runtime::spawn_blocking(dualfile_core::helpers::system_check)
+        .await
+        .map_err(|_| UiError::internal())
+}
+
+#[tauri::command]
 pub async fn thumbnail_video_available(window: tauri::Window) -> Result<bool, UiError> {
     thumb_cache_window(window.label())?;
     tauri::async_runtime::spawn_blocking(dualfile_core::thumbs::video::available)
@@ -1214,4 +1279,36 @@ pub async fn sort_run(
     names: Vec<String>,
 ) -> Result<u64, UiError> {
     run(state, move |s| s.sort_run(&token, names)).await
+}
+
+#[tauri::command]
+pub async fn plan_transfer(
+    state: Shared<'_>,
+    sources: Vec<String>,
+    destination: String,
+    moving: bool,
+) -> Result<serde_json::Value, UiError> {
+    run(state, move |s| {
+        s.plan_transfer(&sources, &destination, moving)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn edit_transfer(
+    state: Shared<'_>,
+    token: String,
+    index: usize,
+    name: String,
+) -> Result<serde_json::Value, UiError> {
+    run(state, move |s| s.edit_transfer(&token, index, name)).await
+}
+
+#[tauri::command]
+pub async fn run_transfer(
+    state: Shared<'_>,
+    token: String,
+    indices: Vec<usize>,
+) -> Result<u64, UiError> {
+    run(state, move |s| s.run_transfer(&token, &indices)).await
 }

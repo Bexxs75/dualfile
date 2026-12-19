@@ -1,0 +1,789 @@
+//! Metadata-only previews. Only the server retains the observations used for execution.
+use super::*;
+use crate::exclude::{ExclusionSet, ExclusionSettings, ExclusionTally, IgnoreFile, ScanRoot};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+pub const LIMIT: usize = 20_000;
+
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    kind: EntryKind,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    link: Option<String>,
+    local: Option<(u64, u64, i64, i64)>,
+}
+
+fn stamp(vfs: &dyn Vfs, path: &VPath) -> Option<Stamp> {
+    let entry = vfs.stat(path).ok()?;
+    if entry.error.is_some() {
+        return None;
+    }
+    let local = if path.scheme() == Scheme::Local {
+        let m = std::fs::symlink_metadata(path.path()).ok()?;
+        Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+    } else {
+        None
+    };
+    Some(Stamp {
+        kind: entry.kind,
+        size: entry.size,
+        modified: entry.modified,
+        link: entry.link_target,
+        local,
+    })
+}
+
+fn marked(vfs: &dyn Vfs, dir: &VPath, set: &ExclusionSet, root: &ScanRoot) -> bool {
+    set.literal_marker(root, |name| {
+        dir.join(name).is_ok_and(|path| vfs.stat(&path).is_ok())
+    })
+}
+
+// A rule file that exists but cannot be read safely is not an empty rule file.
+fn load_ignore(dir: &Path, tally: &mut ExclusionTally, files: &mut Vec<IgnoreFile>) -> bool {
+    match std::fs::symlink_metadata(dir.join(".gitignore")) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(meta) if meta.is_file() => {
+            let Some(file) = IgnoreFile::read(dir, tally) else {
+                return false;
+            };
+            files.push(file);
+            !tally.gitignore_truncated
+        }
+        _ => false,
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct Row {
+    #[serde(skip)]
+    pub source: VPath,
+    #[serde(skip)]
+    original: Option<Stamp>,
+    #[serde(skip)]
+    protected: bool,
+    #[serde(skip)]
+    observed: Option<&'static str>,
+    pub name: String,
+    pub size: Option<u64>,
+    pub kind: &'static str,
+    pub conflict: Option<&'static str>,
+}
+
+pub struct Plan {
+    pub rows: Vec<Row>,
+    pub destination: VPath,
+    pub moving: bool,
+    parent: Option<Stamp>,
+    profile: NameProfile,
+    available: Option<u64>,
+    roots: [ScanRoot; 2],
+}
+
+impl Plan {
+    // All sources belong to one pane. The caller validates this before constructing the roots.
+    pub fn new(
+        sv: &dyn Vfs,
+        dv: &dyn Vfs,
+        sources: &[VPath],
+        destination: VPath,
+        moving: bool,
+        profile: NameProfile,
+        rules: (&ExclusionSettings, [ScanRoot; 2]),
+    ) -> Self {
+        let (settings, roots) = rules;
+        let mut plan = Self {
+            rows: Vec::new(),
+            parent: stamp(dv, &destination),
+            available: dv.space_free(&destination).map(|s| s.available),
+            destination,
+            moving,
+            profile,
+            roots,
+        };
+        let set = ExclusionSet::compile(settings, &plan.roots).0;
+        let protected =
+            sources
+                .first()
+                .and_then(VPath::parent)
+                .is_some_and(|parent| {
+                    parent.path().file_name().is_some_and(|name| {
+                        set.entry(&plan.roots[0], Path::new(name), true).is_some()
+                    }) || marked(sv, &parent, &set, &plan.roots[0])
+                })
+                || marked(dv, &plan.destination, &set, &plan.roots[1]);
+        for source in sources.iter().take(LIMIT) {
+            let original = stamp(sv, source);
+            let name = source
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let kind = match original.as_ref().map(|s| s.kind) {
+                Some(EntryKind::Dir) => "dir",
+                Some(EntryKind::Symlink) => "symlink",
+                _ => "file",
+            };
+            let size = original
+                .as_ref()
+                .filter(|s| s.kind != EntryKind::Dir)
+                .map(|s| s.size);
+            let mut row = Row {
+                source: source.clone(),
+                protected: protected
+                    || (kind == "dir"
+                        && marked(sv, source, &set, &plan.roots[0].join(Path::new(&name)))),
+                original,
+                name,
+                size,
+                kind,
+                observed: None,
+                conflict: None,
+            };
+            row.observed = plan.check(&row, dv, &set);
+            plan.rows.push(row);
+        }
+        plan.summarize();
+        plan
+    }
+
+    pub fn edit(
+        &mut self,
+        index: usize,
+        name: String,
+        dv: &dyn Vfs,
+        settings: &ExclusionSettings,
+    ) -> bool {
+        let Some(row) = self.rows.get_mut(index) else {
+            return false;
+        };
+        if row.name == name {
+            return true;
+        }
+        row.name = name;
+        let set = ExclusionSet::compile(settings, &self.roots).0;
+        self.rows[index].observed = self.check(&self.rows[index], dv, &set);
+        self.summarize();
+        true
+    }
+
+    fn summarize(&mut self) {
+        let names = self.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        let mut free = self.available;
+        for (row, issue) in self.rows.iter_mut().zip(check_batch(&names, self.profile)) {
+            row.conflict = row.observed.or(issue.map(|_| "duplicateTarget"));
+            if row.conflict.is_none() {
+                if let (Some(left), Some(size)) = (&mut free, row.size) {
+                    if size > *left {
+                        row.conflict = Some("noSpace")
+                    } else {
+                        *left -= size
+                    }
+                }
+            }
+        }
+    }
+
+    fn check(&self, row: &Row, dv: &dyn Vfs, set: &ExclusionSet) -> Option<&'static str> {
+        let Some(original) = &row.original else {
+            return Some("sourceGone");
+        };
+        if row.protected {
+            return Some("excluded");
+        }
+        if name_issue(&row.name, self.profile).is_some() {
+            return Some("nameInvalid");
+        }
+        let Ok(target) = self.destination.join(&row.name) else {
+            return Some("nameInvalid");
+        };
+        if self
+            .parent
+            .as_ref()
+            .is_none_or(|p| p.kind != EntryKind::Dir)
+        {
+            return Some("targetNotFolder");
+        }
+        let src = &row.source;
+        let dir = original.kind == EntryKind::Dir;
+        let same_parent = src.parent().is_some_and(|p| {
+            p == self.destination
+                || (p.scheme() == Scheme::Local
+                    && self.destination.scheme() == Scheme::Local
+                    && identity(p.path())
+                        .is_some_and(|id| Some(id) == identity(self.destination.path())))
+        });
+        if same_parent && src.path().file_name() == target.path().file_name() {
+            return Some("samePath");
+        }
+        if dir && !same_parent && source_destination_error(src, &self.destination).is_some() {
+            return Some("insideSource");
+        }
+        if set
+            .entry(&self.roots[0], Path::new(src.path().file_name()?), dir)
+            .is_some()
+            || set
+                .entry(&self.roots[1], Path::new(&row.name), dir)
+                .is_some()
+            || self
+                .destination
+                .path()
+                .file_name()
+                .is_some_and(|name| set.entry(&self.roots[1], Path::new(name), true).is_some())
+        {
+            return Some("excluded");
+        }
+        match dv.stat(&target) {
+            Ok(_) => Some("targetExists"),
+            Err(Error::NotFound(_)) => None,
+            Err(_) => Some("targetUnverified"),
+        }
+    }
+
+    pub fn select(&mut self, indices: &[usize]) -> bool {
+        let mut selected = std::collections::HashSet::new();
+        if indices.is_empty()
+            || indices.iter().any(|&i| {
+                !selected.insert(i) || self.rows.get(i).is_none_or(|r| r.conflict.is_some())
+            })
+        {
+            return false;
+        }
+        let mut i = 0;
+        self.rows.retain(|_| {
+            i += 1;
+            selected.contains(&(i - 1))
+        });
+        true
+    }
+
+    fn parent_matches(&self, dv: &dyn Vfs) -> bool {
+        let Some(now) = stamp(dv, &self.destination) else {
+            return false;
+        };
+        self.parent.as_ref().is_some_and(|before| {
+            now.kind == EntryKind::Dir
+                && before.local.map(|s| (s.0, s.1)) == now.local.map(|s| (s.0, s.1))
+        })
+    }
+
+    pub fn run(
+        &self,
+        sv: &dyn Vfs,
+        dv: &dyn Vfs,
+        settings: &ExclusionSettings,
+        job: &JobHandle,
+        verify: VerifyMode,
+    ) -> OpReport {
+        let mut report = OpReport {
+            reviewed_transfer: true,
+            ..Default::default()
+        };
+        let set = ExclusionSet::compile(settings, &self.roots).0;
+        let mut job = job.clone();
+        job.reviewed = Some(self.profile);
+        job.error_resolver = None;
+        job.verify = verify;
+        // Wildcard markers require a listing. Keep that work out of the preview.
+        let Some(parent) = self.rows.first().and_then(|row| row.source.parent()) else {
+            return report;
+        };
+        let blocked = [(sv, &parent), (dv, &self.destination)]
+            .into_iter()
+            .zip(&self.roots)
+            .find_map(|((vfs, path), root)| {
+                if path
+                    .path()
+                    .file_name()
+                    .is_some_and(|n| set.entry(root, Path::new(n), true).is_some())
+                {
+                    return Some("excluded");
+                }
+                match vfs.list_for_name_check(path, NAME_SCAN_LIMITS.0, &job) {
+                    Ok(entries) => set
+                        .marker(root, entries.iter().map(|e| e.name.as_str()))
+                        .map(|_| "excluded"),
+                    Err(_) => Some("targetUnverified"),
+                }
+            });
+        for row in &self.rows {
+            if job.checkpoint() {
+                report.cancelled = true;
+                break;
+            }
+            let src = &row.source;
+            let skip = |r: &mut OpReport, code: &str| {
+                r.skipped.push(src.clone());
+                r.warnings.push((src.clone(), code.into()));
+                job.emit(ProgressEvent::ItemSkipped(src.clone()));
+            };
+            if let Some(reason) = row.conflict.or(blocked) {
+                skip(&mut report, reason);
+                continue;
+            }
+            if dv.is_read_only() || (self.moving && sv.is_read_only()) || !self.parent_matches(dv) {
+                skip(&mut report, "targetChanged");
+                continue;
+            }
+            if stamp(sv, src) != row.original {
+                skip(&mut report, "sourceChanged");
+                continue;
+            }
+            if let Some(reason) = self.check(row, dv, &set) {
+                skip(
+                    &mut report,
+                    if reason == "targetExists" {
+                        "targetChanged"
+                    } else {
+                        reason
+                    },
+                );
+                continue;
+            }
+            let Ok(dst) = self.destination.join(&row.name) else {
+                skip(&mut report, "nameInvalid");
+                continue;
+            };
+            let scan = if row.kind == "dir" {
+                scan_names_inner(
+                    sv,
+                    std::slice::from_ref(src),
+                    self.profile,
+                    NAME_SCAN_LIMITS,
+                    &job,
+                    false,
+                )
+            } else {
+                NameScan::default()
+            };
+            if scan.rejected(&job) {
+                skip(&mut report, "targetUnverified");
+                continue;
+            }
+            if self.excluded(row, &scan, &set, settings, &job) {
+                skip(&mut report, "excluded");
+                continue;
+            }
+            if stamp(sv, src) != row.original {
+                skip(&mut report, "sourceChanged");
+                continue;
+            }
+            if !self.parent_matches(dv) || !matches!(dv.stat(&dst), Err(Error::NotFound(_))) {
+                skip(&mut report, "targetChanged");
+                continue;
+            }
+            if row.size.is_some_and(|size| {
+                dv.space_free(&self.destination)
+                    .is_some_and(|s| size > s.available)
+            }) {
+                skip(&mut report, "noSpace");
+                continue;
+            }
+            // Preserve local file identity and permissions on a same-device move.
+            if self.moving
+                && verify == VerifyMode::Off
+                && sv.is_local()
+                && dv.is_local()
+                && row.kind != "dir"
+            {
+                match dv.rename(src, &dst, ReplaceMode::NoReplace) {
+                    Ok(()) => {
+                        report.renamed_in_place = true;
+                        report.done.push(src.clone());
+                        report.created.push((src.clone(), dst));
+                        job.emit(ProgressEvent::ItemDone(src.clone()));
+                        continue;
+                    }
+                    Err(Error::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::CrossesDevices => {}
+                    Err(Error::Exists(_)) => {
+                        skip(&mut report, "targetChanged");
+                        continue;
+                    }
+                    Err(error) => {
+                        failed(&mut report, src, error, &job);
+                        continue;
+                    }
+                }
+            }
+            // Never remove a descendant that was replaced while a folder was copied.
+            let mut before = HashMap::new();
+            if self.moving {
+                for (dir, children) in &scan.dirs {
+                    for child in children {
+                        let Ok(path) = join(dir, &child.name) else {
+                            continue;
+                        };
+                        if let Some(id) = stamp(sv, &path) {
+                            before.insert(path, id);
+                        }
+                    }
+                }
+                if before.len() != scan.dirs.values().map(Vec::len).sum::<usize>() {
+                    skip(&mut report, "sourceChanged");
+                    continue;
+                }
+            }
+            let mut part = OpReport::default();
+            let checked = job.with_checked_names(scan);
+            copy_one(sv, src, dv, &dst, None, &checked, &mut part);
+            if self.moving
+                && !part.cancelled
+                && part.failed.is_empty()
+                && part.skipped.is_empty()
+                && part.done.contains(src)
+            {
+                if stamp(sv, src) != row.original
+                    || !self.parent_matches(dv)
+                    || before
+                        .iter()
+                        .any(|(path, id)| stamp(sv, path).as_ref() != Some(id))
+                    || part
+                        .created
+                        .iter()
+                        .any(|(_, target)| dv.stat(target).is_err())
+                {
+                    skip(&mut report, "sourceChanged");
+                    continue;
+                }
+                let copied = std::mem::take(&mut part.done);
+                remove_successful_parts(sv, &copied, &[], &checked, &mut part);
+            }
+            report.cancelled |= part.cancelled;
+            if let Some((_, err)) = part.failed.into_iter().next() {
+                if matches!(err, Error::Exists(_)) {
+                    skip(&mut report, "targetChanged")
+                } else {
+                    report.failed.push((src.clone(), err))
+                }
+            } else if !part.skipped.is_empty() {
+                skip(&mut report, "targetChanged")
+            } else if part.done.contains(src) {
+                report.done.push(src.clone());
+                report.created.extend(part.created);
+                report.remote_created.extend(part.remote_created);
+                report.created_dirs.extend(part.created_dirs);
+                report.removed_source_dirs.extend(part.removed_source_dirs)
+            } else if !part.cancelled {
+                skip(&mut report, "sourceChanged")
+            }
+            report.warnings.extend(part.warnings);
+        }
+        report.cancelled |= job.is_cancelled();
+        report.verified = verify == VerifyMode::Sha256
+            && !report.done.is_empty()
+            && report.failed.is_empty()
+            && report.skipped.is_empty()
+            && !report.cancelled;
+        report
+    }
+
+    // Inspect the exact manifest consumed by copy_one. An excluded descendant blocks
+    // the whole top-level row, so a move never deletes a partially included tree.
+    fn excluded(
+        &self,
+        row: &Row,
+        scan: &NameScan,
+        set: &ExclusionSet,
+        settings: &ExclusionSettings,
+        job: &JobHandle,
+    ) -> bool {
+        let Some(parent) = row.source.parent() else {
+            return true;
+        };
+        let mut tally = set.tally();
+        let mut ignores = Vec::new();
+        if settings.use_gitignore {
+            for path in [&parent, &self.destination] {
+                if path.scheme() == Scheme::Local
+                    && !load_ignore(path.path(), &mut tally, &mut ignores)
+                {
+                    return true;
+                }
+            }
+            if tally.gitignore_truncated
+                || IgnoreFile::hit(&ignores, row.source.path(), row.kind == "dir").is_some()
+                || IgnoreFile::hit(
+                    &ignores,
+                    &self.destination.path().join(&row.name),
+                    row.kind == "dir",
+                )
+                .is_some()
+            {
+                return true;
+            }
+        }
+        let base_len = ignores.len();
+        for (dir, children) in &scan.dirs {
+            let Ok(rel) = dir.path().strip_prefix(row.source.path()) else {
+                return true;
+            };
+            let Ok(from) = dir.path().strip_prefix(parent.path()) else {
+                return true;
+            };
+            let to = Path::new(&row.name).join(rel);
+            for (root, base) in self.roots.iter().zip([from, to.as_path()]) {
+                if set
+                    .marker(&root.join(base), children.iter().map(|c| c.name.as_str()))
+                    .is_some()
+                    || children.iter().any(|c| {
+                        set.entry(root, &base.join(&c.name), c.kind == Some(EntryKind::Dir))
+                            .is_some()
+                    })
+                {
+                    return true;
+                }
+            }
+            if job.checkpoint() {
+                return true;
+            }
+            if settings.use_gitignore {
+                ignores.truncate(base_len);
+                if parent.scheme() == Scheme::Local {
+                    let ancestors = dir
+                        .path()
+                        .ancestors()
+                        .take_while(|a| *a != parent.path())
+                        .collect::<Vec<_>>();
+                    for ancestor in ancestors.into_iter().rev() {
+                        if !load_ignore(ancestor, &mut tally, &mut ignores) {
+                            return true;
+                        }
+                    }
+                }
+                if tally.gitignore_truncated
+                    || children.iter().any(|c| {
+                        let folder = c.kind == Some(EntryKind::Dir);
+                        IgnoreFile::hit(&ignores, &dir.path().join(&c.name), folder).is_some()
+                            || IgnoreFile::hit(
+                                &ignores[..base_len],
+                                &self.destination.path().join(&to).join(&c.name),
+                                folder,
+                            )
+                            .is_some()
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs::LocalVfs;
+    use std::fs;
+
+    fn plan(root: &Path, names: &[&str], target: &str, moving: bool) -> Plan {
+        let sources = names
+            .iter()
+            .map(|n| VPath::local(root.join(n)).unwrap())
+            .collect::<Vec<_>>();
+        let dst = VPath::local(root.join(target)).unwrap();
+        let roots = [ScanRoot::local(root), ScanRoot::local(dst.path())];
+        Plan::new(
+            &LocalVfs,
+            &LocalVfs,
+            &sources,
+            dst,
+            moving,
+            NameProfile::Standard,
+            (&Default::default(), roots),
+        )
+    }
+    fn run(plan: &Plan) -> OpReport {
+        plan.run(
+            &LocalVfs,
+            &LocalVfs,
+            &Default::default(),
+            &JobHandle::silent(),
+            VerifyMode::Off,
+        )
+    }
+    #[test]
+    fn exclusions_are_rechecked_before_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "secret").unwrap();
+        let p = plan(root, &["a"], "out", true);
+        fs::write(root.join("out/.git"), "marker").unwrap();
+        assert_eq!(run(&p).warnings[0].1, "excluded");
+        assert_eq!(
+            plan(root, &["a"], "out", true).rows[0].conflict,
+            Some("excluded")
+        );
+        fs::remove_file(root.join("out/.git")).unwrap();
+        fs::write(root.join(".gitignore"), "a").unwrap();
+        let settings = ExclusionSettings {
+            use_gitignore: true,
+            ..Default::default()
+        };
+        let r = p.run(
+            &LocalVfs,
+            &LocalVfs,
+            &settings,
+            &JobHandle::silent(),
+            VerifyMode::Off,
+        );
+        assert_eq!(r.warnings[0].1, "excluded");
+        assert!(root.join("a").exists());
+        assert!(!root.join("out/a").exists());
+    }
+    #[test]
+    fn server_metadata_is_rechecked_in_both_directions() {
+        use crate::remote_tests::MemServer;
+        let server = MemServer::new(Scheme::Sftp, "test");
+        server.put("/remote", b"old", 1);
+        let temp = tempfile::tempdir().unwrap();
+        let root = VPath::local(temp.path()).unwrap();
+        let roots = [ScanRoot::Other, ScanRoot::local(temp.path())];
+        let p = Plan::new(
+            &*server,
+            &LocalVfs,
+            &[server.vp("/remote")],
+            root.clone(),
+            false,
+            NameProfile::Standard,
+            (&Default::default(), roots.clone()),
+        );
+        server.put("/remote", b"new", 2);
+        let r = p.run(
+            &*server,
+            &LocalVfs,
+            &Default::default(),
+            &JobHandle::silent(),
+            VerifyMode::Off,
+        );
+        assert_eq!(r.warnings[0].1, "sourceChanged");
+        assert!(!temp.path().join("remote").exists());
+        fs::write(temp.path().join("upload"), b"local").unwrap();
+        let p = Plan::new(
+            &LocalVfs,
+            &*server,
+            &[root.join("upload").unwrap()],
+            server.vp("/"),
+            true,
+            NameProfile::Standard,
+            (&Default::default(), [roots[1].clone(), ScanRoot::Other]),
+        );
+        server.put("/upload", b"other", 3);
+        let r = p.run(
+            &LocalVfs,
+            &*server,
+            &Default::default(),
+            &JobHandle::silent(),
+            VerifyMode::Off,
+        );
+        assert_eq!(r.warnings[0].1, "targetChanged");
+        assert!(temp.path().join("upload").exists());
+    }
+    #[test]
+    fn reviewed_upload_reports_remote_created_for_undo() {
+        use crate::remote_tests::MemServer;
+        let server = MemServer::new(Scheme::Sftp, "undo");
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("up"), b"data").unwrap();
+        let p = Plan::new(
+            &LocalVfs,
+            &*server,
+            &[VPath::local(temp.path().join("up")).unwrap()],
+            server.vp("/"),
+            false,
+            NameProfile::Standard,
+            (
+                &Default::default(),
+                [ScanRoot::local(temp.path()), ScanRoot::Other],
+            ),
+        );
+        let r = p.run(
+            &LocalVfs,
+            &*server,
+            &Default::default(),
+            &JobHandle::silent(),
+            VerifyMode::Off,
+        );
+        assert_eq!(r.done.len(), 1);
+        assert_eq!(r.remote_created.len(), 1);
+    }
+    #[test]
+    fn metadata_conflicts_and_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("folder/sub")).unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        fs::write(root.join("a"), b"abc").unwrap();
+        fs::write(root.join("folder/a"), b"old").unwrap();
+        let mut p = plan(root, &["a", "missing", "node_modules"], "folder", false);
+        assert_eq!(p.rows[0].conflict, Some("targetExists"));
+        assert_eq!(p.rows[1].conflict, Some("sourceGone"));
+        assert_eq!(p.rows[2].conflict, Some("excluded"));
+        assert!(!p.select(&[0]));
+        assert_eq!(
+            plan(root, &["a"], "", false).rows[0].conflict,
+            Some("samePath")
+        );
+        assert_eq!(
+            plan(root, &["folder"], "folder/sub", true).rows[0].conflict,
+            Some("insideSource")
+        );
+        p.edit(0, "../escape".into(), &LocalVfs, &Default::default());
+        assert_eq!(p.rows[0].conflict, Some("nameInvalid"));
+        p.available = Some(2);
+        p.edit(0, "free".into(), &LocalVfs, &Default::default());
+        assert_eq!(p.rows[0].conflict, Some("noSpace"));
+        assert!(!root.join("folder/free").exists());
+    }
+    #[test]
+    fn only_selected_unchanged_sources_and_absent_targets_are_moved() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        let names = ["one", "two", "three", "four"];
+        for n in names {
+            fs::write(root.join(n), n).unwrap();
+        }
+        let mut p = plan(root, &names, "out", true);
+        fs::write(root.join("out/one"), "other").unwrap();
+        fs::write(root.join("two"), "modified").unwrap();
+        p.edit(2, "edited".into(), &LocalVfs, &Default::default());
+        assert!(p.select(&[0, 1, 2]));
+        let r = run(&p);
+        assert_eq!(r.skipped.len(), 2);
+        assert_eq!(r.done.len(), 1, "{:?}", r.failed);
+        assert_eq!(fs::read_to_string(root.join("out/one")).unwrap(), "other");
+        assert_eq!(
+            fs::read_to_string(root.join("out/edited")).unwrap(),
+            "three"
+        );
+        for n in ["one", "two", "four"] {
+            assert!(root.join(n).exists());
+        }
+        assert!(!root.join("three").exists());
+        assert!(!root.join("out/four").exists());
+    }
+    #[test]
+    fn folder_manifest_respects_exclusions_and_never_merges() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("folder/node_modules")).unwrap();
+        fs::create_dir(root.join("out")).unwrap();
+        let p = plan(root, &["folder"], "out", true);
+        assert_eq!(p.rows[0].size, None);
+        assert_eq!(run(&p).warnings[0].1, "excluded");
+        assert!(root.join("folder/node_modules").exists());
+        assert!(!root.join("out/folder").exists());
+        fs::remove_dir(root.join("folder/node_modules")).unwrap();
+        fs::write(root.join("folder/file"), "ok").unwrap();
+        let p = plan(root, &["folder"], "out", false);
+        fs::create_dir(root.join("out/folder")).unwrap();
+        assert_eq!(run(&p).skipped.len(), 1);
+        assert!(!root.join("out/folder/file").exists());
+    }
+}

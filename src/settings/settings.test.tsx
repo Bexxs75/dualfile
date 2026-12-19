@@ -419,3 +419,30 @@ test.each([true, null])("available or unknown ffmpeg does not claim it is missin
   expect(await screen.findByText(/Video previews need ffmpeg/)).toBeInTheDocument();
   expect(screen.queryByText(/ffmpeg not found/)).toBeNull();
 });
+
+test("system check shows statuses, remembers the distro, copies commands and refreshes", async () => {
+  const app = await setup();
+  const info = app.dlg.getByRole("tab", { name: "Info & Hilfe" });
+  await app.user.click(info);
+  const table = within(await app.dlg.findByRole("table", { name: "Hilfsprogramme" }));
+  expect(table.getByRole("row", { name: /Fehlt.*7-Zip/ })).toHaveTextContent("sudo pacman -S 7zip");
+  expect(table.getByRole("row", { name: /Gefunden.*ffmpeg/ })).not.toHaveTextContent("sudo");
+  expect(table.getByRole("row", { name: /Nicht nötig.*Avahi/ })).toBeInTheDocument();
+  await app.user.selectOptions(app.dlg.getByLabelText(/Installationsbefehl für/), "deb");
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValueOnce().mockRejectedValueOnce(new Error());
+  const rar = within(table.getByRole("row", { name: /Fehlt.*7-Zip/ }));
+  await app.user.click(rar.getByRole("button", { name: "Kopieren" }));
+  expect(write).toHaveBeenCalledWith("sudo apt install 7zip");
+  await app.user.click(await rar.findByRole("button", { name: "Kopiert" }));
+  expect(await rar.findByText("Markieren und Strg+C")).toBeInTheDocument();
+  write.mockRestore();
+  await app.user.click(app.dlg.getByRole("tab", { name: "Allgemein" }));
+  await app.user.click(info);
+  expect(await app.dlg.findByText("sudo apt install 7zip")).toBeInTheDocument();
+  const report = await app.runtime.api.systemCheck();
+  vi.spyOn(app.runtime.api, "systemCheck").mockResolvedValueOnce({ ...report, packaging: "appImage", bundled: true, rar: "7zz" });
+  await app.user.click(app.dlg.getByRole("button", { name: "Erneut prüfen" }));
+  expect(await app.dlg.findByText("Im AppImage mitgeliefert")).toBeInTheDocument();
+  expect(app.dlg.queryByText("sudo apt install 7zip")).toBeNull();
+  localStorage.removeItem("dualfile.systemCheck.distro");
+});

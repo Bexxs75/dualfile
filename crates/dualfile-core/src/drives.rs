@@ -103,7 +103,7 @@ pub fn network_type(fs: &str) -> bool {
 pub fn local_space_type(fs: &str) -> bool {
     [
         "ext2", "ext3", "ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs3", "f2fs", "zfs", "tmpfs",
-        "bcachefs", "jfs", "overlay",
+        "bcachefs", "jfs", "overlay", "devtmpfs",
     ]
     .contains(&fs)
 }

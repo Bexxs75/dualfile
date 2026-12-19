@@ -91,6 +91,9 @@ impl AppState {
             .take_checked(token, &names)
             .map_err(|_| UiError::new("invalidInput", "sortSelection"))?
             .ok_or_else(invalid_token)?;
+        if !plan.exclusions_unchanged(&self.load_core_settings().0.exclusions) {
+            return Err(invalid_token());
+        }
         let selected = sort::select(&plan, &names)?;
         let mut dirs = vec![
             vpath_text(&plan.source_dir),

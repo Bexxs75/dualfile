@@ -88,6 +88,16 @@ fn detect(
 }
 
 impl AppState {
+    pub fn check_file_content(
+        &self,
+        raw: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<&'static str>, UiError> {
+        let path = self.path(raw)?;
+        let vfs = self.vfs_for_read(&path)?;
+        Ok(filekind::check_content(vfs.as_ref(), &path, cancelled)?.map(|kind| kind.id()))
+    }
+
     pub fn detect_file_kinds(&self, dir: &str, names: &[String]) -> Result<FileKindsDto, UiError> {
         validate_names(names)?;
         let deadline = Instant::now() + DETECT_BUDGET;

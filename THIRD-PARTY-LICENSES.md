@@ -8,7 +8,7 @@ platform-specific dependencies. This is an inventory, not a list of files shippe
 Rust metadata: `vendor/*/Cargo.toml`; npm: lockfile, falling back to matching installed package metadata.
 Use `--vendor DIR` for an offline metadata mirror. No downloads or dependency resolution are performed.
 
-Packages: **882**. Unknown: **0**.
+Packages: **887**. Unknown: **0**.
 
 UNKNOWN is a release-review blocker: provide matching source metadata and regenerate before distribution.
 License expressions are upstream declarations; alternatives (OR) and exceptions need individual review.
@@ -194,6 +194,7 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 |
 | Cargo | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | Cargo | float-cmp | 0.9.0 | MIT |
+| Cargo | flume | 0.12.0 | MIT OR Apache-2.0 |
 | Cargo | fnv | 1.0.7 | Apache-2.0 / MIT |
 | Cargo | foldhash | 0.2.0 | Zlib |
 | Cargo | foreign-types | 0.5.0 | MIT/Apache-2.0 |
@@ -273,6 +274,7 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | ident_case | 1.0.1 | MIT/Apache-2.0 |
 | Cargo | idna | 1.1.0 | MIT OR Apache-2.0 |
 | Cargo | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
+| Cargo | if-addrs | 0.15.0 | MIT OR BSD-3-Clause |
 | Cargo | image | 0.25.10 | MIT OR Apache-2.0 |
 | Cargo | image-webp | 0.2.4 | MIT OR Apache-2.0 |
 | Cargo | imagesize | 0.13.0 | MIT |
@@ -329,6 +331,7 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | md-5 | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | md4 | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | md5 | 0.8.1 | Apache-2.0 OR MIT |
+| Cargo | mdns-sd | 0.22.0 | Apache-2.0 OR MIT |
 | Cargo | memchr | 2.8.3 | Unlicense OR MIT |
 | Cargo | memoffset | 0.9.1 | MIT |
 | Cargo | mime | 0.3.18 | MIT OR Apache-2.0 |
@@ -525,10 +528,12 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | smallvec | 1.16.4 | MIT OR Apache-2.0 |
 | Cargo | smallvec | 1.16.5 | MIT OR Apache-2.0 |
 | Cargo | smb2 | 0.43.0 | MIT OR Apache-2.0 |
+| Cargo | socket-pktinfo | 0.4.0 | MIT |
 | Cargo | socket2 | 0.6.5 | MIT OR Apache-2.0 |
 | Cargo | softbuffer | 0.4.8 | MIT OR Apache-2.0 |
 | Cargo | soup3 | 0.5.0 | MIT |
 | Cargo | soup3-sys | 0.5.0 | MIT |
+| Cargo | spin | 0.9.8 | MIT |
 | Cargo | spki | 0.8.1 | Apache-2.0 OR MIT |
 | Cargo | sponge-cursor | 0.1.0 | MIT OR Apache-2.0 |
 | Cargo | ssh-cipher | 0.3.0 | Apache-2.0 OR MIT |

@@ -65,6 +65,8 @@ pub struct SftpServerState {
     pub refuse_connects_after: Option<u32>,
     /// The next request never gets an answer.
     pub hang_next: bool,
+    /// Drop the reply after applying this REMOVE.
+    pub lose_remove_reply: Option<String>,
     /// Writes lose the connection once this many bytes arrived in total (counted from now).
     pub cut_writes_after: Option<usize>,
     /// Names answered for every directory read instead of the real content.
@@ -104,6 +106,7 @@ impl FakeSftpServer {
             connects: 0,
             refuse_connects_after: None,
             hang_next: false,
+            lose_remove_reply: None,
             cut_writes_after: None,
             raw_names: None,
             page_size: 1000,
@@ -720,6 +723,10 @@ impl SftpTransport for FakeSftpTransport {
         match state.nodes.get(&path) {
             Some(SNode::File { .. } | SNode::Link { .. }) => {
                 state.nodes.remove(&path);
+                if state.lose_remove_reply.as_ref() == Some(&path) {
+                    self.dead = true;
+                    return Err(TransportError::Connection("lost reply".into()));
+                }
                 Ok(())
             }
             Some(SNode::Dir) => Err(Self::failure(&state)),

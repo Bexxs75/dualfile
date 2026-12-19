@@ -28,6 +28,7 @@ use dualfile_core::names::{check_batch, profile_for, validate_name_for, NameProf
 use dualfile_core::ops::{self, JobHandle, OpReport};
 use dualfile_core::poison::MutexExt;
 use dualfile_core::settings;
+use dualfile_core::undo::{RemoteOperation, UndoError, UndoKind};
 use dualfile_core::vfs::{EntryKind, LocalVfs, Scheme, VPath, Vfs};
 use dualfile_core::VfsRouter;
 use std::collections::{BTreeSet, HashMap};
@@ -136,12 +137,14 @@ impl Shared {
         dto.title = lock(&self.metas)
             .get(&id)
             .and_then(|meta| meta.title.clone());
-        if dto.title.as_ref().is_some_and(|title| {
-            matches!(
-                title.kind.as_str(),
-                "rename" | "sync" | "dupesTrash" | "sort"
-            )
-        }) {
+        if status.report.as_ref().is_some_and(|r| r.reviewed_transfer)
+            || dto.title.as_ref().is_some_and(|title| {
+                matches!(
+                    title.kind.as_str(),
+                    "rename" | "sync" | "dupesTrash" | "sort"
+                )
+            })
+        {
             if let Some(report) = status.report.as_ref() {
                 dto.done_paths = report.done.iter().map(vpath_text).collect();
             }
@@ -467,9 +470,14 @@ fn wait_for_flatpak_opener(mut command: Command) -> Result<(), UiError> {
 fn spawn_opener_reporting(mut command: Command) -> Result<(), UiError> {
     use std::io::Read;
     command.stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|_| UiError::new("unsupported", "xdg-open konnte nicht gestartet werden"))?;
+    let mut child = command.spawn().map_err(|error| {
+        let kind = if error.kind() == std::io::ErrorKind::NotFound {
+            "xdgMissing"
+        } else {
+            "unsupported"
+        };
+        UiError::new(kind, "xdg-open konnte nicht gestartet werden")
+    })?;
     for _ in 0..8 {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
@@ -620,6 +628,7 @@ mod similar_impl;
 mod sort_impl;
 mod space_impl;
 mod thumbs_impl;
+mod transfer_impl;
 mod undo_impl;
 
 /// Where previews are cached: the app's cache folder when the configuration is in its normal
@@ -654,6 +663,7 @@ pub struct AppState {
     config_dir: PathBuf,
     jobs: Arc<JobManager>,
     shared: Arc<Shared>,
+    transfers: transfer_impl::Store,
     plans: PlanStore,
     usage: crate::space::ScanStore<dualfile_core::usage::UsageResult>,
     dupes: crate::space::ScanStore<dualfile_core::dupes::DupeResult>,
@@ -737,6 +747,7 @@ impl AppState {
             config_dir,
             jobs,
             shared,
+            transfers: Default::default(),
             plans: PlanStore::default(),
             usage: Default::default(),
             dupes: Default::default(),
@@ -1124,6 +1135,7 @@ impl AppState {
         destination: &str,
         moving: bool,
         new_folder: Option<&str>,
+        reviewed: Option<transfer_impl::Stored>,
     ) -> Result<u64, UiError> {
         let sources = self.paths(sources)?;
         reject_roots(&sources)?;
@@ -1138,7 +1150,25 @@ impl AppState {
         // Source and destination each get their own back end (local, archive or server).
         let source_vfs = self.source_vfs(&sources)?;
         let dest_vfs = self.vfs(&destination)?;
-        self.require_dir(&destination, &*dest_vfs)?;
+        if let Some(stored) = &reviewed {
+            if !stored.source.ptr_eq(&Arc::downgrade(&source_vfs))
+                || !stored.target.ptr_eq(&Arc::downgrade(&dest_vfs))
+                || stored.plan.destination != destination
+                || !stored
+                    .plan
+                    .rows
+                    .iter()
+                    .map(|r| &r.source)
+                    .eq(sources.iter())
+            {
+                return Err(UiError::new(
+                    "invalidInput",
+                    "Übertragungsziel hat sich geändert",
+                ));
+            }
+        } else {
+            self.require_dir(&destination, &*dest_vfs)?;
+        }
         let profile = self.name_profile(&destination);
         let subfolder = new_folder
             .filter(|name| !name.is_empty())
@@ -1181,10 +1211,14 @@ impl AppState {
         let name = describe(verb, &sources);
         let title = title_of(kind, &sources);
         let recorder = self.undo_recorder(dirs.clone());
+        let remote = self
+            .undo_location(&destination)
+            .or_else(|| moving.then(|| self.undo_location(&sources[0])).flatten());
         let local = destination.scheme() == Scheme::Local
             && (!moving || sources.iter().all(|p| p.scheme() == Scheme::Local));
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
+        let config_dir = self.config_dir.clone();
         let policy = self.load_core_settings().0.verify_policy;
         let verify = crate::verification::mode(&destination, policy);
         #[cfg(test)]
@@ -1214,7 +1248,7 @@ impl AppState {
                             sink: resolver.sink.clone(),
                         },
                     )));
-                    let job = if transfer_profile == NameProfile::Compatible {
+                    let job = if reviewed.is_none() && transfer_profile == NameProfile::Compatible {
                         let scan = ops::scan_names(
                             &*source_vfs,
                             &sources,
@@ -1234,6 +1268,7 @@ impl AppState {
                         job
                     };
                     let mut created_dirs = Vec::new();
+                    let mut remote_dir = None;
                     let destination = if let Some(folder) = subfolder {
                         if job.checkpoint() {
                             return OpReport {
@@ -1243,6 +1278,9 @@ impl AppState {
                         }
                         let result = match dest_vfs.mkdir(&folder) {
                             Ok(()) => {
+                                if remote.is_some() && !local {
+                                    remote_dir = Some(folder.clone());
+                                }
                                 if local {
                                     created_dirs.push(dualfile_core::vfs::CreatedDir::capture(
                                         folder.clone(),
@@ -1273,7 +1311,15 @@ impl AppState {
                     } else {
                         destination
                     };
-                    let mut report = if moving {
+                    let mut report = if let Some(stored) = reviewed {
+                        stored.plan.run(
+                            &*source_vfs,
+                            &*dest_vfs,
+                            &settings::load(&config_dir).0.exclusions,
+                            &job,
+                            verify,
+                        )
+                    } else if moving {
                         ops::move_verified(
                             &*source_vfs,
                             &sources,
@@ -1295,7 +1341,48 @@ impl AppState {
                         )
                     };
                     report.created_dirs.extend(created_dirs);
-                    if local && moving {
+                    if let Some(location) = remote {
+                        if moving {
+                            let roots = undo_impl::roots(&report.created);
+                            let safe = !report.replaced
+                                && roots.iter().all(|(p, _)| sources.contains(p))
+                                && report.removed_source_dirs.iter().all(|dir| {
+                                    roots
+                                        .iter()
+                                        .any(|(source, _)| dir.path().starts_with(source.path()))
+                                })
+                                && remote_dir.is_none();
+                            let op = if safe && !roots.is_empty() {
+                                RemoteOperation::Move(&roots)
+                            } else {
+                                RemoteOperation::Unavailable(
+                                    UndoKind::Move,
+                                    &report.done,
+                                    UndoError::Unsupported,
+                                )
+                            };
+                            recorder.remote(location, &*dest_vfs, op);
+                        } else if report.replaced {
+                            recorder.remote(
+                                location,
+                                &*dest_vfs,
+                                RemoteOperation::Unavailable(
+                                    UndoKind::Copy,
+                                    &report.done,
+                                    UndoError::Unsupported,
+                                ),
+                            );
+                        } else {
+                            if let Some(folder) = remote_dir {
+                                report.remote_created.push((folder, EntryKind::Dir, 0));
+                            }
+                            recorder.remote(
+                                location,
+                                &*dest_vfs,
+                                RemoteOperation::Copy(&report.remote_created),
+                            );
+                        }
+                    } else if local && moving {
                         let pairs = undo_impl::roots(&report.created);
                         let mut report_dirs = report.created_dirs.clone();
                         if pairs.iter().all(|(source, _)| sources.contains(source))
@@ -1423,7 +1510,7 @@ impl AppState {
         destination: &str,
         new_folder: Option<&str>,
     ) -> Result<u64, UiError> {
-        self.transfer(sources, destination, false, new_folder)
+        self.transfer(sources, destination, false, new_folder, None)
     }
 
     /// "Duplicate here" (#46): copies each source into its own folder under a free name
@@ -1439,6 +1526,7 @@ impl AppState {
         let name = describe("Duplizieren", &sources);
         let title = title_of("copy", &sources);
         let recorder = self.undo_recorder(dirs.clone());
+        let remote = self.undo_location(&sources[0]);
         let local = sources.iter().all(|p| p.scheme() == Scheme::Local);
         let lane = sources
             .first()
@@ -1467,7 +1555,13 @@ impl AppState {
                     let report = ops::duplicate_checked(&*vfs, &sources, &job, |parent| {
                         profile_for(parent, mount_table.as_deref())
                     });
-                    if local {
+                    if let Some(location) = remote {
+                        recorder.remote(
+                            location,
+                            &*vfs,
+                            RemoteOperation::Copy(&report.remote_created),
+                        );
+                    } else if local {
                         recorder.record_copy(&report);
                     }
                     report
@@ -1477,7 +1571,7 @@ impl AppState {
     }
 
     pub fn move_items(&self, sources: &[String], destination: &str) -> Result<u64, UiError> {
-        self.transfer(sources, destination, true, None)
+        self.transfer(sources, destination, true, None, None)
     }
 
     pub fn trash_empty(&self) -> Result<TrashEmptyDto, UiError> {
@@ -1645,8 +1739,26 @@ impl AppState {
                 self.router.vfs_for(&root).map_err(|_| mismatch())?
             }
         };
+        let remote = vfs
+            .remote_endpoint()
+            .and_then(|(scheme, id)| self.undo_endpoint(scheme, id));
+        let recorder = self.undo_recorder(stored.dirs.clone());
         self.submit_job_titled(stored.name, stored.title, stored.dirs, move |_| {
-            Box::new(move |job| ops::delete_permanent(&*vfs, &stored.plan, token, job))
+            Box::new(move |job| {
+                let report = ops::delete_permanent(&*vfs, &stored.plan, token, job);
+                if let Some(location) = remote {
+                    recorder.remote(
+                        location,
+                        &*vfs,
+                        RemoteOperation::Unavailable(
+                            UndoKind::Delete,
+                            &report.done,
+                            UndoError::NoTrash,
+                        ),
+                    );
+                }
+                report
+            })
         })
     }
 
@@ -1668,9 +1780,18 @@ impl AppState {
             });
         }
         let _lease = crate::mount_guard::job(&[vpath_text(&path)])?;
+        let remote = self.undo_location(&path);
         let result = ops::rename_entry(&*vfs, &path, new_name)?;
-        self.undo_recorder(parent_dirs(std::slice::from_ref(&path)))
-            .record(self.undo.record_rename(&path, &result.new, false));
+        let recorder = self.undo_recorder(parent_dirs(std::slice::from_ref(&path)));
+        if let Some(location) = remote {
+            recorder.remote(
+                location,
+                &*vfs,
+                RemoteOperation::Rename(&[(path.clone(), result.new.clone())]),
+            );
+        } else {
+            recorder.record(self.undo.record_rename(&path, &result.new, false));
+        }
         if let Some(parent) = path.parent() {
             self.announce_dir(&vpath_text(&parent));
         }
@@ -1738,6 +1859,7 @@ impl AppState {
         let name = describe("Umbenennen", &old_paths);
         let title = title_of("rename", &old_paths);
         let dirs = vec![vpath_text(&folder)];
+        let remote = self.undo_location(&folder);
         let recorder = self.undo_recorder(dirs.clone());
         self.submit_job_titled(name, title, dirs, move |_| {
             Box::new(move |job| {
@@ -1807,7 +1929,11 @@ impl AppState {
                             .iter()
                             .map(|r| (r.old.clone(), r.new.clone()))
                             .collect::<Vec<_>>();
-                        recorder.record(recorder.journal.record_renames(&pairs));
+                        if let Some(location) = remote {
+                            recorder.remote(location, &*vfs, RemoteOperation::Rename(&pairs));
+                        } else {
+                            recorder.record(recorder.journal.record_renames(&pairs));
+                        }
                         report.into_op_report()
                     }
                     Err(error) => OpReport {
@@ -1826,9 +1952,14 @@ impl AppState {
         validate_name_for(name, self.name_profile(&parent))?;
         let vfs = self.vfs(&parent)?;
         let _lease = crate::mount_guard::job(&[vpath_text(&parent)])?;
+        let remote = self.undo_location(&parent);
         let created = ops::make_dir(&*vfs, &parent, name)?;
-        self.undo_recorder(vec![vpath_text(&parent)])
-            .record(self.undo.record_make_dir(&created));
+        let recorder = self.undo_recorder(vec![vpath_text(&parent)]);
+        if let Some(location) = remote {
+            recorder.remote(location, &*vfs, RemoteOperation::MakeDir(&created));
+        } else {
+            recorder.record(self.undo.record_make_dir(&created));
+        }
         self.announce_dir(&vpath_text(&parent));
         Ok(vpath_text(&created))
     }
@@ -1840,9 +1971,14 @@ impl AppState {
         validate_name_for(name, self.name_profile(&parent))?;
         let vfs = self.vfs(&parent)?;
         let _lease = crate::mount_guard::job(&[vpath_text(&parent)])?;
+        let remote = self.undo_location(&parent);
         let created = ops::make_file(&*vfs, &parent, name)?;
-        self.undo_recorder(vec![vpath_text(&parent)])
-            .record(self.undo.record_make_file(&created));
+        let recorder = self.undo_recorder(vec![vpath_text(&parent)]);
+        if let Some(location) = remote {
+            recorder.remote(location, &*vfs, RemoteOperation::MakeFile(&created));
+        } else {
+            recorder.record(self.undo.record_make_file(&created));
+        }
         self.announce_dir(&vpath_text(&parent));
         Ok(vpath_text(&created))
     }
@@ -1971,6 +2107,7 @@ impl AppState {
     pub fn load_settings(&self) -> LoadedSettingsDto {
         let (loaded, outcome) = self.load_core_settings();
         LoadedSettingsDto {
+            interrupted_moves: dualfile_core::sort::interrupted_moves(),
             settings: SettingsDto::from(&loaded),
             outcome: outcome.into(),
         }

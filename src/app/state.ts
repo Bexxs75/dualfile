@@ -24,6 +24,7 @@ export interface PaneListing {
 }
 
 export interface Toast {
+  interruptedMoveId?: string;
   id: number;
   text: string;
   kind: "info" | "error";
@@ -54,7 +55,7 @@ export type Dialog =
   | { kind: "whatsNew"; versions: readonly string[] }
   | { kind: "history" }
   | { kind: "connections"; entry?: { action: "import" | "system" | "connect" | "disconnect"; profile?: import("../ipc/types").ConnectionProfile; onConnected?: (root: string) => Promise<boolean> } }
-  | { kind: "transfer"; plan: OperationPlan; from: WinIdx }
+  | { kind: "transfer"; plan: OperationPlan; from: WinIdx; checking?: "review" | "confirm"; review?: import("../ipc/types").TransferPreview }
   | { kind: "delete"; model: DeleteDialogModel; plan: DeletePlan; reason: "permanent" | "trashFailed" }
   | { kind: "rename"; w: WinIdx; dir: string; name: string; existing: readonly string[] }
   | { kind: "makeDir"; w: WinIdx; parent: string; existing: readonly string[] }
@@ -64,8 +65,9 @@ export type Dialog =
   /** Packen (Strg+Umschalt+P): Quellen des Fensters `w`, Ziel ist der Ordner des Gegenfensters. */
   | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
-  | { kind: "archiveError"; path: string; message: string; external: boolean }
-  | { kind: "properties"; entry: Entry; path: string }
+  | { kind: "xdgMissing"; path: string }
+  | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
+  | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
   | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
@@ -182,6 +184,7 @@ export const defaultSettings: Settings = {
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
   version: 9,
   exclusions: { rules: [], builtin: [], useGitignore: false },
+  transferReview: "conflicts",
   verifyPolicy: "auto",
   thumbSize: "m",
   thumbRememberView: true,
@@ -192,6 +195,7 @@ export const defaultSettings: Settings = {
   accent: "#4f8cff",
   accentAutomatic: true,
   showParentEntry: true,
+  showMountBanner: true,
   springLoad: true,
   springLoadDelayMs: 1250,
   terminalHeight: 260,
@@ -206,6 +210,7 @@ export const defaultSettings: Settings = {
   paneTintStrength: 100,
   checkUpdatesOnStart: true,
   trayEnabled: false,
+  titleBar: "auto",
   startMenuPrompted: false,
   startMenuPromptCount: 0,
   autostartPrompted: false,
@@ -358,7 +363,7 @@ export type Action =
   | { type: "conflictDone"; jobId: number }
   | { type: "dialog"; dialog: Dialog | null }
   | { type: "menu"; menu: ContextMenuState | null }
-  | { type: "toastAdd"; text: string; kind: Toast["kind"] }
+  | { type: "toastAdd"; interruptedMoveId?: string; text: string; kind: Toast["kind"] }
   | { type: "toastRemove"; id: number }
   | { type: "drag"; drag: DragState | null }
   | { type: "lister"; lister: ListerState | null }
@@ -561,7 +566,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "toastAdd":
       return {
         ...state,
-        toasts: [...state.toasts.filter((toast, index) => toast.kind === "error" || index >= state.toasts.length - 3), { id: state.nextToastId, text: action.text, kind: action.kind }],
+        toasts: [...state.toasts.filter((toast, index) => toast.kind === "error" || index >= state.toasts.length - 3), { id: state.nextToastId, interruptedMoveId: action.interruptedMoveId, text: action.text, kind: action.kind }],
         nextToastId: state.nextToastId + 1,
       };
     case "toastRemove":

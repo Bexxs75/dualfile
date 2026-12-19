@@ -56,6 +56,7 @@ impl SortPlanStore {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SortPlanDto {
+    free_bytes: Option<u64>,
     token: String,
     source: String,
     target_root: String,
@@ -93,6 +94,8 @@ pub struct SortPlanPageDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SortRowDto {
+    cross_drive: bool,
+    symlink: bool,
     name: String,
     size: u64,
     modified: Option<i64>,
@@ -113,6 +116,8 @@ fn row_dto(row: &SortRow) -> SortRowDto {
         Outcome::Blocked(reason) => ("blocked", Some(reason)),
     };
     SortRowDto {
+        cross_drive: row.cross_drive,
+        symlink: row.symlink,
         name: row.name.clone(),
         size: row.size,
         modified: row.modified.map(millis),
@@ -137,6 +142,7 @@ pub fn plan_dto(plan: &SortPlan) -> SortPlanDto {
         }
     }
     SortPlanDto {
+        free_bytes: plan.free_bytes,
         token: token_text(plan.token.into()),
         source: vpath_text(&plan.source_dir),
         target_root: vpath_text(&plan.target_root),

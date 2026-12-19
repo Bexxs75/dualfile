@@ -1,3 +1,4 @@
+import { PLAN_ROW_LIMIT } from "../state/planReview";
 import { sortMatcher, validSortSettings } from "./sortMock";
 import type { SortPlan, SortRow } from "./types";
 import { classify as classifyKind, decodeHead } from "./fileKindMock";
@@ -108,6 +109,7 @@ export interface MockOptions {
   /** Uhr für neu angelegte Einträge (Millisekunden seit 1970). */
   now?: () => number;
   initialSettings?: Settings;
+  interruptedMoves?: Awaited<ReturnType<DualfileApi["loadSettings"]>>["interruptedMoves"];
   /**
    * Legt im persönlichen Ordner `Ansicht/` Beispieldateien für den Lister an (echte PNG-/WAV-Dateien,
    * SVG, Text in mehreren Kodierungen, Binärdatei, sehr große Text-, Bild- und Videodatei). Standard
@@ -400,14 +402,14 @@ const isRootPath = (path: string): boolean =>
  * `ftp:<id>!<pfad>`, `sftp:<id>!<pfad>`, in Einstellungen `conn:<profil-id>!<pfad>`, dazu
  * `plugin:<plugin-id>!<pfad>` (Dateisystem-Plugin); der Pfad steht wörtlich hinter dem ersten `!`.
  */
-const isRemotePath = (path: string): boolean => /^(?:ftp|sftp|smb|conn|plugin):/.test(path);
+const isRemotePath = (path: string): boolean => /^(?:ftp|sftp|smb|webdav|conn|plugin):/.test(path);
 interface RemoteRef {
-  scheme: "ftp" | "sftp" | "smb" | "conn" | "plugin";
+  scheme: "ftp" | "sftp" | "smb" | "webdav" | "conn" | "plugin";
   id: string;
   inner: string;
 }
 function splitRemote(path: string): RemoteRef {
-  const match = /^(ftp|sftp|smb|conn|plugin):([a-z0-9-]{1,32})!(\/[^]*)$/.exec(path);
+  const match = /^(ftp|sftp|smb|webdav|conn|plugin):([a-z0-9-]{1,32})!(\/[^]*)$/.exec(path);
   if (!match || path.includes("\0") || match[3]!.split("/").includes("..")) {
     throw new CoreError(`Der Serverpfad ist ungültig: ${path}`, "invalidPath");
   }
@@ -807,7 +809,7 @@ export const DEMO_PASSWORD = "demo";
 /** Obergrenzen wie im Kern. */
 export const MAX_CONNECTIONS = 8;
 export const MAX_PROFILES = 100;
-const DEMO_HOSTS: Record<string, ConnectionProtocol[]> = { "demo-ftp": ["ftp", "ftps"], "demo-sftp": ["sftp"], "demo-smb": ["smb"] };
+const DEMO_HOSTS: Record<string, ConnectionProtocol[]> = { "demo-ftp": ["ftp", "ftps"], "demo-sftp": ["sftp"], "demo-smb": ["smb"], "demo-webdav": ["webdav"] };
 const NO_CONTROL = /^[^\u0000-\u001f\u007f-\u009f]*$/;
 const disconnected = (): CoreError =>
   new CoreError("Die Verbindung ist getrennt oder nicht mehr vorhanden. Bitte erneut verbinden.", "disconnected");
@@ -914,7 +916,7 @@ function validateProfile(profile: ConnectionProfile): ConnectionProfile {
     user: profile.user,
     startFolder: folder,
     tls: profile.tls,
-    allowPlaintext: profile.protocol === "ftp" && profile.allowPlaintext === true,
+    allowPlaintext: (profile.protocol === "ftp" || profile.protocol === "webdav") && profile.allowPlaintext === true,
     auth: auth.kind === "keyFile" ? { kind: "keyFile", path: auth.path } : { kind: "password" },
     saveSecret: profile.saveSecret === true,
   };
@@ -923,6 +925,7 @@ function validateProfile(profile: ConnectionProfile): ConnectionProfile {
 // ---------------------------------------------------------------- Aufträge
 
 interface Job {
+  reviewedNames?: Map<string, string>;
   paused: boolean;
   gate: (() => void) | null;
   undoPairs?: [string, string][];
@@ -1038,6 +1041,7 @@ const MOCK_LOG = [
 ].join("\n");
 
 export function createMockApi(options: MockOptions = {}): MockApi {
+  const interruptedMoves = structuredClone(options.interruptedMoves ?? []);
   const unmountedSystemPlaces = new Set<string>();
   const home = normalize(options.home ?? "/home/demo");
   const places: import("./types").PlacesSnapshot = {
@@ -1081,7 +1085,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
   interface LiveConnection {
     profileId: string;
-    scheme: "ftp" | "sftp" | "smb";
+    scheme: "ftp" | "sftp" | "smb" | "webdav";
     tree: Node;
     root: string;
   }
@@ -1184,7 +1188,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       tree = share;
     }
     const connectionId = `c${nextConnection++}`;
-    const scheme = profile.protocol === "smb" ? "smb" : profile.protocol === "sftp" ? "sftp" : "ftp";
+    const scheme = profile.protocol === "webdav" ? "webdav" : profile.protocol === "smb" ? "smb" : profile.protocol === "sftp" ? "sftp" : "ftp";
     const root = formatRemote(scheme, connectionId, profile.startFolder ?? "/");
     live.set(connectionId, { profileId: profile.id, scheme, tree, root });
     byProfile.set(profile.id, connectionId);
@@ -1425,13 +1429,18 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       addFailure(job.id, sourcePath, source.entry.error);
       return false;
     }
-    if (join(targetPath, name) === normalize(sourcePath)) {
+    const plannedName = job.reviewedNames?.get(sourcePath) ?? name;
+    if (join(targetPath, plannedName) === normalize(sourcePath)) {
       addFailure(job.id, sourcePath, "Quelle und Ziel sind dieselbe Datei");
       return false;
     }
 
-    let finalName = name;
-    const existing = target.children?.get(name);
+    let finalName = plannedName;
+    const existing = target.children?.get(finalName);
+    if (existing && job.reviewedNames) {
+      skipTransfer(job, sourcePath, "targetChanged");
+      return false;
+    }
     let merge = false;
     if (existing) {
       if (source.children && existing.children) merge = true; // Ordner werden zusammengeführt
@@ -1563,6 +1572,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       target.children?.delete(partName);
       partials.get(target)?.delete(finalName);
     }
+    if (job.reviewedNames && (target.children?.has(finalName) || find(sourcePath) !== source || find(targetPath) !== target)) {
+      skipTransfer(job, sourcePath, "targetChanged");
+      return false;
+    }
     target.children?.set(finalName, cloneNode(source, finalName));
     const policy = settings?.verifyPolicy ?? "auto";
     if (options.verifyFailure && (policy === "always" || (policy === "auto" && (isRemotePath(targetPath) || targetPath.startsWith("/media/"))))) {
@@ -1581,10 +1594,47 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const undoChanged = (): void => undoHandlers.forEach((h) => h());
   const localUndoPath = (path: string): boolean => path.startsWith("/") && !isRemotePath(path) && !isArchivePath(path);
   type UndoItem = { original: string; target: string; stamp: string; done: boolean };
-  const history: { entry: UndoEntry; items: UndoItem[]; dirs: [string, Node][]; restoreDirs: Map<string, Node | null> }[] = [];
+  const history: { remote?: { id: string; profileId: string }; entry: UndoEntry; items: UndoItem[]; dirs: [string, Node][]; restoreDirs: Map<string, Node | null> }[] = [];
   let nextUndo = 1;
   const stamp = (node: Node): string => node.children ? "dir" : JSON.stringify([node.entry.kind, node.entry.size, node.entry.modified, node.version ?? 0]);
+  const remoteStamp = (node: Node) => JSON.stringify([node.entry.kind, node.children ? 0 : node.entry.size]);
+  const blockedReason = (r: typeof history[number]): UndoErrorKind | undefined =>
+    r.entry.blocked ?? (r.remote && !r.entry.undone && live.get(r.remote.id)?.profileId !== r.remote.profileId ? "disconnected" : undefined);
   const recordUndo = (kind: UndoKind, pairs: [string, string][], dirs: [string, Node][] = [], restore: string[] = []): void => {
+    const path = pairs[0]?.[1] ?? dirs[0]?.[0] ?? restore[0];
+    const server = path && isRemotePath(path) ? path : kind === "move" && pairs[0] && isRemotePath(pairs[0][0]) ? pairs[0][0] : undefined;
+    if (server?.startsWith("plugin:")) return;
+    if (server) {
+      const { id } = splitRemote(server);
+      const connection = live.get(id);
+      if (!connection) return;
+      const { profileId } = connection;
+      const profile = record(profileId).profile;
+      if (profile.protocol === "nfs") return;
+      let blocked: UndoErrorKind | undefined;
+      if (kind === "delete") blocked = "noTrash";
+      else if (restore.length || (kind === "move" && dirs.length) ||
+        pairs.some(([a,b]) => placeOf(b) !== placeOf(server) || (kind !== "copy" && placeOf(a) !== placeOf(server)))) blocked = "unsupported";
+      const all = [...pairs];
+      if (!all.length && kind === "move") {
+        if (!restore.length) return;
+        for (const dir of restore) all.push([dir, dir]);
+      }
+      if (kind === "copy") for (const [dir] of dirs) all.push([dir, dir]);
+      const items: UndoItem[] = [];
+      if (!blocked) for (const [source, target] of all) {
+        const node = find(target);
+        if (!node || node.entry.kind === "symlink") { blocked = "unsupported"; break; }
+        if (node.children && connection.scheme === "webdav" && (kind === "copy" || kind === "mkdir")) { blocked = "unsafeFolder"; break; }
+        items.push({ original: kind === "copy" ? target : source, target, stamp: remoteStamp(node), done: false });
+      }
+      items.sort((a,b) => b.target.split("/").length - a.target.split("/").length);
+      history.unshift({ remote: { id, profileId }, entry: { id: nextUndo++, time: clock(), kind, first: basename(all[0]![0]),
+        more: all.length - 1, label: `undoLabel.${kind}`, undone: false, location: profile.name, blocked }, items, dirs: [], restoreDirs: new Map() });
+      history.splice(200);
+      undoChanged();
+      return;
+    }
     if ((!pairs.length && !dirs.length && !restore.length) || restore.some(path => !localUndoPath(path)) ||
         pairs.some(([a, b]) => !(localUndoPath(a) || kind === "copy" && isArchivePath(a)) ||
           (kind !== "trash" && !localUndoPath(b)))) return;
@@ -1621,14 +1671,38 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const record = history.find((r) => r.entry.id === id);
     if (!record) result.errors.push("notFound");
     else if (record.entry.undone) result.errors.push("alreadyUndone");
+    else if (blockedReason(record)) result.errors.push(blockedReason(record)!);
     else {
       try {
-        for (const item of record.items.filter((i) => !i.done)) {
+        const pending = record.items.filter(i => !i.done);
+        const planned = new Set(pending.map(i => i.target));
+        const checkRemote = (item: UndoItem, preflight: boolean): UndoErrorKind | undefined => {
+          if (blockedReason(record)) return "disconnected";
+          const node = find(item.target);
+          if (!node) return "notFound";
+          if (remoteStamp(node) !== item.stamp) return "changed";
+          if (["move", "rename"].includes(record.entry.kind)) {
+            if (find(item.original)) return "conflict";
+            if (!find(parentOf(item.original))?.children) return "notFound";
+          } else if (node.children) {
+            for (const name of node.children.keys()) if (!preflight || !planned.has(join(item.target, name))) return "changed";
+          }
+        };
+        if (record.remote) for (const item of pending) {
+          const reason = checkRemote(item, true);
+          if (!reason) continue;
+          result.errors.push(reason);
+          result.items.push({ name: basename(item.target), status: "skipped", reason });
+          break;
+        }
+        for (const item of pending) {
+          if (record.remote && result.errors.length) break;
           await pause(job);
           const kind = record.entry.kind;
-          const node = kind === "trash" ? trashed.get(item.target)?.node : find(item.target);
+          const node = blockedReason(record) ? null : kind === "trash" ? trashed.get(item.target)?.node : find(item.target);
           let error: UndoErrorKind | undefined;
-          if (!node) error = "notFound";
+          if (record.remote) error = checkRemote(item, false);
+          else if (!node) error = "notFound";
           else if (stamp(node) !== item.stamp) error = "changed";
           else if (kind === "mkdir" && node.children?.size) error = "changed";
           else if (["move", "rename", "trash"].includes(kind) && find(item.original)) error = "conflict";
@@ -1641,7 +1715,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           else result.more++;
           if (error) { result.errors.push(error); continue; }
           if (kind === "copy" || kind === "mkdir" || kind === "mkfile") {
-            trashed.set(`trash://undo-${id}/${result.done}`, { originalPath: item.target, node: node! });
+            if (!record.remote) trashed.set(`trash://undo-${id}/${result.done}`, { originalPath: item.target, node: node! });
             need(parentOf(item.target)).children!.delete(basename(item.target));
           } else {
             if (kind === "trash") trashed.delete(item.target);
@@ -1688,7 +1762,61 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     return result;
   };
 
-  const startTransfer = (sources: string[], destination: string, moving: boolean, newFolder?: string): number => {
+  type Preview = import("./types").TransferPreview;
+  type Observation = { path: string; node: Node | null; stamp: string; row: Preview["rows"][number] };
+  type Review = { destination: string; parent: Node; moving: boolean; items: Observation[] };
+  const transferPlans = new Map<string, Review>();
+  let nextTransfer = 0;
+  const skipTransfer = (job: Job, path: string, message: string) => publish(job.id, {
+    skipped: [...statusOf(job.id).skipped, path], warnings: [...statusOf(job.id).warnings, { path, message }],
+  });
+  function observe(path: string, destination: string, name: string, node: Node | null): Preview["rows"][number] {
+    const target = join(destination, name);
+    const dir = !!node?.children;
+    const rules = compileExclusions(settings?.exclusions ?? defaultExclusions, [parentOf(path), destination]);
+    const conflict = !node ? "sourceGone" : mockNameIssue(name, nameProfile(destination)) ? "nameInvalid"
+      : path === target ? "samePath" : dir && (destination === path || destination.startsWith(path + "/")) ? "insideSource"
+      : rules.entry(path, basename(path), dir) || rules.entry(target, name, dir) || rules.entry(destination, basename(destination), true) ? "excluded"
+      : find(target) ? "targetExists" : null;
+    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, conflict };
+  }
+  function excludedTree(item: Observation, destination: string) {
+    const source = parentOf(item.path);
+    const rules = compileExclusions(settings?.exclusions ?? defaultExclusions, [source, destination]);
+    const budget = { used: 0 };
+    const ignores = (dir: string) => settings?.exclusions?.useGitignore && !isRemotePath(dir)
+      ? readIgnore(dir, ignoreText(dir), rules.tally, budget) : null;
+    const valid = (file: IgnoreFile | null): file is IgnoreFile => !!file;
+    const stack = [{ node: item.node!, from: item.path, to: join(destination, item.row.name),
+      files: [ignores(source), ignores(destination)].filter(valid) }];
+    while (stack.length) {
+      const { node, from, to, files } = stack.pop()!;
+      const dir = !!node.children;
+      if (rules.tally.gitignoreTruncated || ignoreHit(files, from, dir) || ignoreHit(files, to, dir)
+        || rules.entry(from, from.slice(source.length + 1), dir) || rules.entry(to, to.slice(destination.length + 1), dir)) return true;
+      if (!node.children) continue;
+      const names = [...node.children.keys()];
+      if (rules.marker(from, names) || rules.marker(to, names)) return true;
+      const nested = [...files, ignores(from)].filter(valid);
+      for (const [name, child] of node.children) stack.push({ node: child, from: join(from, name), to: join(to, name), files: nested });
+    }
+    return false;
+  }
+  function previewTransfer(plan: Review): Preview {
+    const token = String(++nextTransfer);
+    const { issues } = mockCheckBatch(plan.items.map(item => item.row.name), nameProfile(plan.destination));
+    const rows = plan.items.map(({ row }, i) => ({ ...row, conflict: row.conflict ?? (issues[i] === "duplicate" ? "duplicateTarget" as const : null) }));
+    transferPlans.set(token, plan);
+    if (transferPlans.size > 8) transferPlans.delete(transferPlans.keys().next().value!);
+    return { token, rows };
+  }
+  function takeTransfer(token: string) {
+    const plan = transferPlans.get(token);
+    if (!plan) throw new CoreError("Ungültiger Plan", "invalidInput");
+    transferPlans.delete(token);
+    return plan;
+  }
+  const startTransfer = (sources: string[], destination: string, moving: boolean, newFolder?: string, review?: Review): number => {
     const parentPath = resolvePath(destination);
     if (newFolder) validateName(newFolder, parentPath);
     const targetPath = newFolder ? join(parentPath, newFolder) : parentPath;
@@ -1700,8 +1828,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       refuseArchiveWrite(...paths);
       refusePluginWrite(...paths);
     }
-    const parent = needDir(parentPath);
-    const nodes = paths.map(need);
+    const parent = review?.parent ?? needDir(parentPath);
+    const nodes = review?.items.map(item => item.node!) ?? paths.map(need);
     if (paths.some((path) => placeOf(path) !== placeOf(paths[0]!))) {
       throw new CoreError("Die Einträge liegen nicht im selben Ordner oder Archiv", "invalidInput");
     }
@@ -1717,6 +1845,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const verb = moving ? "Verschieben" : isArchivePath(paths[0] ?? "") ? "Entpacken" : "Kopieren";
     const kind = moving ? "move" : isArchivePath(paths[0] ?? "") ? "extract" : "copy";
     const job = newJob(describe(verb, paths), countByKind(nodes).bytes, destinationLane(targetPath), titleOf(kind, paths));
+    const observations = new Map(review?.items.map(item => [item.path, item]));
+    if (review) job.reviewedNames = new Map(review.items.map(item => [item.path, item.row.name]));
     job.undoPairs = [];
     job.undoDirs = [];
     job.removedSourceDirs = [];
@@ -1749,11 +1879,19 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           await pause(job); // auch der erste Schritt läuft über den Zeitgeber
           const node = find(path);
           const parent = find(parentOf(path));
+          const expected = observations.get(path);
+          if (expected) {
+            if (!node || node !== expected.node || stamp(node) !== expected.stamp) { skipTransfer(job, path, "sourceChanged"); continue; }
+            if (excludedTree(expected, targetPath)) { skipTransfer(job, path, "excluded"); continue; }
+            const conflict = observe(path, targetPath, expected.row.name, node).conflict;
+            if (find(targetPath) !== target || conflict) { skipTransfer(job, path, conflict === "excluded" ? conflict : "targetChanged"); continue; }
+          }
           if (!node || !parent) {
             addFailure(job.id, path, "Nicht mehr vorhanden");
             continue;
           }
-          await transfer(job, moving, touched, path, node, parent, targetPath, target);
+          const complete = await transfer(job, moving, touched, path, node, parent, targetPath, target);
+          if (expected && complete) publish(job.id, { donePaths: [...(statusOf(job.id).donePaths ?? []), path] });
           touched.forEach(changed);
           touched.clear();
         }
@@ -1767,7 +1905,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           publish(job.id, { state: "failed", bytesPerSecond: 0 });
         }
       } finally {
-        if (!job.undoReplaced && localUndoPath(targetPath)) {
+        if (!job.undoReplaced && (localUndoPath(targetPath) || isRemotePath(targetPath))) {
           const pairs = job.undoPairs ?? [];
           if (moving) {
             const roots = pairs.filter(([, target], _, all) => !all.some(([, other]) => other !== target && target.startsWith(`${other}/`)));
@@ -2546,6 +2684,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       cancel: id => {void api.cancelJob(id);},
       trash: paths => trashItems(paths, true),
     }),
+    async systemCheck() { return { packaging: "plain", distro: "arch", rar: null, bundled: false, ffmpeg: true, gio: true, avahi: false, xdg: true }; },
     ...createThumbMock({
       resolve: resolvePath, entry: path => need(path).entry,
       // Browser design only: a little latency so loading states are visible.
@@ -2756,7 +2895,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return home;
     },
 
-    async undoList() { return history.map((r) => ({ ...r.entry })); },
+    async undoList() { return history.map((r) => ({ ...r.entry, blocked: blockedReason(r) })); },
     undoRun: runUndo,
     onNativeDrop() { return () => {}; },
     takeLaunchTargets: async () => ({ targets: [], skipped: 0 }),
@@ -2775,6 +2914,15 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const { rulesActive, rulesInvalid } = compileExclusions(settings?.exclusions ?? defaultExclusions, paths).tally;
       return { rulesActive, rulesInvalid };
     },
+    async checkFileContent(path) {
+      const { node, name } = regularFile(path);
+      if (node.entry.error) throw new CoreError("Zugriff verweigert", "permission");
+      const hex = options.heads?.[resolvePath(path)];
+      const bytes = hex === undefined ? mockFileBytes(name, node.entry.size, 0, 512) : decodeHead(hex.slice(0, 1024));
+      const match = classifyKind("", bytes);
+      return match.byContent ? match.kind : null;
+    },
+    async cancelFileContent() {},
     async detectFileKinds(dir, names) {
       if (names.length > 200 || names.some(name => !name || name === "." || name === ".." ||
         /[\/\0]/u.test(name) || new TextEncoder().encode(name).length > 255)) {
@@ -2796,6 +2944,31 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (names.length > 100_000) throw new CoreError("Zu viele Einträge", "invalidInput");
       if (!parent || new TextEncoder().encode(parent).length > 4096 || parent.includes("\0") || parent.split("/").includes("..")) throw new CoreError("Ungültiger Pfad", "invalidPath");
       return mockCheckBatch(names, nameProfile(resolvePath(parent)));
+    },
+    async planTransfer(sources, destination, moving) {
+      destination = resolvePath(destination);
+      const items = sources.slice(0, PLAN_ROW_LIMIT).map(resolvePath).map(path => {
+        const node = find(path);
+        return { path, node, stamp: node ? stamp(node) : "", row: observe(path, destination, basename(path), node) };
+      });
+      return previewTransfer({ destination, parent: needDir(destination), moving, items });
+    },
+    async editTransfer(token, index, name) {
+      const plan = takeTransfer(token);
+      const item = plan.items[index];
+      if (!item) throw new CoreError("Ungültige Zeile", "invalidInput");
+      if (name !== item.row.name) item.row = observe(item.path, plan.destination, name, item.node);
+      return previewTransfer(plan);
+    },
+    async runTransfer(token, indices) {
+      const plan = takeTransfer(token);
+      const selected = new Set(indices);
+      const { issues } = mockCheckBatch(plan.items.map(item => item.row.name), nameProfile(plan.destination));
+      if (!indices.length || indices.length !== selected.size || indices.some(i => !plan.items[i] || plan.items[i]!.row.conflict || issues[i])) {
+        throw new CoreError("Ungültige Auswahl", "invalidInput");
+      }
+      plan.items = plan.items.filter((_, i) => selected.has(i));
+      return startTransfer(plan.items.map(item => item.path), plan.destination, plan.moving, undefined, plan);
     },
     async copy(sources, destination, newFolder): Promise<number> {
       return startTransfer(sources, destination, false, newFolder);
@@ -2851,7 +3024,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         changed(parentPath);
       }
       publish(job.id, { state: "done", filesDone: planned.length, bytesPerSecond: 0 });
-      if (paths.every(localUndoPath)) recordUndo("copy", pairs, dirs);
+      recordUndo("copy", pairs, dirs);
       return job.id;
     },
 
@@ -3022,6 +3195,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         need(parentOf(path)).children?.delete(basename(path));
         changed(parentOf(path));
       }
+      if (planned.connectionId) recordUndo("delete", paths.map(path => [path,path]));
       publish(job.id, { state: "done", filesDone: totals.files + totals.links, bytesDone: totals.bytes });
       return job.id;
     },
@@ -3245,13 +3419,21 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return [...statuses.values()].map((s) => structuredClone(s));
     },
 
+    async discardInterruptedMove(id) {
+      const index = interruptedMoves.findIndex(entry => entry.id === id);
+      if (index < 0) throw new CoreError("Unterbrochene Verschiebung nicht gefunden", "notFound");
+      interruptedMoves.splice(index, 1);
+    },
+
     async loadSettings() {
+      const recovery = interruptedMoves.length ? { interruptedMoves: structuredClone(interruptedMoves) } : {};
       if (!settings) {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
           version: 9,
           exclusions: defaultExclusions,
+          transferReview: "conflicts",
           verifyPolicy: "auto",
           theme: "schiefer",
           accent: "#e0a45c",
@@ -3265,9 +3447,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
         };
-        return { settings: fresh, outcome: { kind: "fresh" as const } };
+        return { ...recovery, settings: fresh, outcome: { kind: "fresh" as const } };
       }
-      return { settings: structuredClone({ ...settings, exclusions: settings.exclusions ?? defaultExclusions }), outcome: { kind: "loaded" as const } };
+      return { ...recovery, settings: structuredClone({ ...settings, exclusions: settings.exclusions ?? defaultExclusions }), outcome: { kind: "loaded" as const } };
     },
 
     async saveSettings(next): Promise<void> {
@@ -3285,6 +3467,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           return marker.names.length > 8 || marker.names.some(name => byteLength(name) > 128 || name.includes("\0"))
             || [...marker.label].length > 60 || marker.label.includes("\0");
         })) throw new CoreError("Ungültige Einstellungen: exclusions", "invalidSettings");
+      if (next.transferReview !== undefined && !["never", "conflicts", "always"].includes(next.transferReview)) throw new CoreError("Ungültige Einstellungen", "invalidSettings");
       if (!["never", "auto", "always"].includes(next.verifyPolicy)) throw new CoreError("Ungültige Einstellungen: Prüfsumme", "invalidSettings");
       // Serverorte gehören nicht in die Einstellungen (dort steht `conn:<profil-id>!<pfad>`).
       const paths = [
@@ -3576,29 +3759,33 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         }
         return left.length - right.length;
       };
+      const mountPath = (path: string) => [
+          ...places.drives.filter(drive => drive.mounted !== false).map(drive => drive.path),
+          ...places.networkMounts.flatMap(mount => mount.mountedAt ? [mount.mountedAt] : []),
+        ].filter(root => path === root || path.startsWith(root.replace(/\/$/, "") + "/")).sort((a, b) => b.length - a.length)[0] ?? "/";
+      const crossDrive = mountPath(source) !== mountPath(targetRoot);
+      const network = (path: string) => places.networkMounts.some(mount => mount.mountedAt === mountPath(path))
+        || places.drives.some(d => d.path === mountPath(path) && d.kind === "network");
       if (!ignoreUnverified) for (const name of namesToCheck.sort(compareBytes)) {
         const node = from.get(name);
         if (!node) { skipped.special++; continue; }
         if (name.startsWith(".")) { skipped.hidden++; continue; }
         if (node.entry.kind === "dir") { skipped.folders++; continue; }
-        if (node.entry.kind === "symlink") { skipped.links++; continue; }
-        if (node.entry.kind !== "file") { skipped.special++; continue; }
+        if (node.entry.kind === "symlink" && !crossDrive) { skipped.links++; continue; }
+        if (node.entry.kind !== "file" && node.entry.kind !== "symlink") { skipped.special++; continue; }
         if (exclusions.entry(join(source, name), name, false) || (ignore && ignoreHit([ignore], join(source, name), false))) { skipped.excluded++; continue; }
-        const readable = !extensionOnlyReason(source) && !places.networkMounts.some(mount =>
-          mount.mountedAt && (source === mount.mountedAt || source.startsWith(mount.mountedAt + "/")));
+        const readable = node.entry.kind === "file" && !network(source);
         const row = match({ ...node.entry, exif: node.exifOriginal, readable });
         row.previewAllowed = readable;
-        const mountPath = (path: string) => [
-          ...places.drives.filter(drive => drive.mounted !== false).map(drive => drive.path),
-          ...places.networkMounts.flatMap(mount => mount.mountedAt ? [mount.mountedAt] : []),
-        ].filter(root => path === root || path.startsWith(root.replace(/\/$/, "") + "/")).sort((a, b) => b.length - a.length)[0] ?? "/";
+        row.symlink = node.entry.kind === "symlink";
         if (row.targetDir) {
           const destination = join(targetRoot, row.targetDir);
+          row.crossDrive = crossDrive;
           if (destination === source) {
             Object.assign(row, { outcome: "unassigned", targetDir: null, reason: "alreadyInPlace" });
           } else if (mockNameIssue(name, profile)) {
             Object.assign(row, { outcome: "blocked", reason: "targetNameInvalid" });
-          } else if (mountPath(source) !== mountPath(destination)) {
+          } else if (mountPath(destination) !== mountPath(targetRoot) || (crossDrive && (network(source) || network(destination)))) {
             Object.assign(row, { outcome: "blocked", reason: "differentDrive" });
           } else if (row.targetDir.split("/").some(part => mockNameIssue(part, profile))) {
             Object.assign(row, { outcome: "unassigned", targetDir: null, reason: "templateInvalid" });
@@ -3631,7 +3818,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         if (rows.length >= 20_000) { truncated = "rows"; break; }
       }
       const token = `sort-${nextSortToken++}`;
-      const plan: SortPlan = { token, source, targetRoot, rows, counts, skipped, truncated, total: rows.length, ignoreUnverified, notes: [] };
+      const freeBytes = places.drives.filter(d => targetRoot === d.path || targetRoot.startsWith(d.path.replace(/\/$/, "") + "/"))
+        .sort((a, b) => b.path.length - a.path.length)[0]?.space?.available ?? null;
+      const plan: SortPlan = { token, source, targetRoot, freeBytes, rows, counts, skipped, truncated, total: rows.length, ignoreUnverified, notes: [] };
       sortPlans.set(token, { plan, identities });
       if (sortPlans.size > 8) sortPlans.delete(sortPlans.keys().next().value!);
       return structuredClone({ ...plan, rows: rows.slice(0, 200) });
@@ -3652,6 +3841,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const rows = plan.rows.filter(row => row.outcome === "move" && selected.has(row.name));
       if (!rows.length || rows.length !== names.length || selected.size !== names.length) throw new CoreError("sortSelection", "invalidInput");
       sortPlans.delete(token);
+      const required = rows.reduce((sum, row) => sum + (row.crossDrive ? row.size : 0), 16 * 1024 * 1024);
       const job = newJob(`Einsortieren: ${basename(plan.source)}`, 0, null, { kind: "sort", first: basename(plan.source), more: 0 });
       void (async () => {
         const skipped: string[] = [];
@@ -3667,9 +3857,14 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             await pause(job);
             await checkpoint(job);
             const source = join(plan.source, row.name);
+            if (row.crossDrive && (plan.freeBytes == null || required > plan.freeBytes)) {
+              failed.push({ path: source, message: "noSpace" });
+              warnings.push({ path: source, message: "noSpace" });
+              continue;
+            }
             const node = find(source);
             if (!node) { skip(source, "sourceMissing"); continue; }
-            if (node !== identities.get(row.name) || node.entry.kind !== "file" || node.entry.size !== row.size || node.entry.modified !== row.modified) {
+            if (node !== identities.get(row.name) || node.entry.kind !== (row.symlink ? "symlink" : "file") || node.entry.size !== row.size || node.entry.modified !== row.modified) {
               skip(source, "sourceChanged");
               continue;
             }
@@ -3693,8 +3888,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
               skip(source, "targetExists");
               continue;
             }
+            destination.set(row.name, row.crossDrive ? structuredClone(node) : node);
             needDir(plan.source).children!.delete(row.name);
-            destination.set(row.name, node);
+            if (row.crossDrive) publish(job.id, { bytesDone: row.size, bytesTotal: row.size });
             pairs.push([source, join(directory, row.name)]);
             changed(plan.source);
             changed(directory);

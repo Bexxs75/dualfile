@@ -2302,3 +2302,26 @@ fn job_status_reports_all_rows_for_sort() {
         (20_000, 20_000, 20_000)
     );
 }
+
+#[test]
+fn transfer_review_is_single_use_and_reports_only_selected_rows() {
+    let f = fixture();
+    let sources = [f.file("in/a", "a"), f.file("in/b", "b")];
+    let dto = f
+        .state
+        .plan_transfer(&sources, &f.dir("out"), false)
+        .unwrap();
+    let token = dto["token"].as_str().unwrap();
+    let edited = f.state.edit_transfer(token, 0, "new".into()).unwrap();
+    assert!(f.state.run_transfer(token, &[0]).is_err());
+    let token = edited["token"].as_str().unwrap();
+    let id = f.state.run_transfer(token, &[0]).unwrap();
+    let status = f.finish(id);
+    assert_eq!(
+        f.state.shared.status_dto(id, &status).done_paths,
+        vec![sources[0].clone()]
+    );
+    assert!(f.state.run_transfer(token, &[0]).is_err());
+    assert_eq!(f.read("out/new"), "a");
+    assert!(!Path::new(&f.p("out/b")).exists());
+}

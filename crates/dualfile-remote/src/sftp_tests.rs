@@ -1686,3 +1686,169 @@ fn an_error_that_echoes_the_secret_is_scrubbed() {
     let scrubbed = status.scrubbed(&Secret::new("secret"));
     assert!(!scrubbed.to_string().contains("secret"), "{scrubbed}");
 }
+
+use dualfile_core::undo::{RemoteLocation, RemoteOperation, UndoError, UndoJournal};
+fn location(root: VPath) -> RemoteLocation {
+    RemoteLocation {
+        profile_id: "saved".into(),
+        name: "Test".into(),
+        root,
+    }
+}
+
+#[test]
+fn undo_sftp_and_smb_never_use_replacing_rename() {
+    use dualfile_core::vfs::Scheme;
+    for scheme in [Scheme::Sftp, Scheme::Smb] {
+        let server = FakeSftpServer::new();
+        let open =
+            |s: &FakeSftpServer| s.connect("user", &SftpAuth::Password, &Secret::new("secret"));
+        let s = server.clone();
+        let v = SftpVfs::with_scheme(
+            "s1",
+            open(&server).unwrap(),
+            Arc::new(move || open(&s)),
+            cfg(),
+            None,
+            scheme,
+        )
+        .unwrap();
+        let path = |name: &str| {
+            if scheme == Scheme::Smb {
+                VPath::smb("s1", name).unwrap()
+            } else {
+                p(name)
+            }
+        };
+        let journal = UndoJournal::new();
+        server.put("/new", b"a");
+        let id = journal
+            .record_remote(
+                location(path("/")),
+                &*v,
+                RemoteOperation::Rename(&[(path("/old"), path("/new"))]),
+            )
+            .unwrap()
+            .unwrap();
+        server.put("/old", b"keep");
+        let run = || journal.undo(id, &*v, &JobHandle::silent()).unwrap();
+        assert_eq!(run().failed[0].1, UndoError::Conflict);
+        assert_eq!(server.get("/old").unwrap(), b"keep");
+        server.state().nodes.remove("/old");
+        server.put_with_mtime("/new", b"a", 900);
+        assert_eq!(run().done.len(), 1);
+        assert!(server.log().contains(&"RENAME /new /old".into()));
+        assert!(!server.log().iter().any(|s| s.starts_with("POSIX-RENAME")));
+    }
+}
+
+#[test]
+fn undo_copy_preflights_every_item_and_never_replays_a_lost_reply() {
+    let (server, v) = setup();
+    let journal = UndoJournal::new();
+    server.put("/d/a", b"a");
+    server.put("/d/b", b"b");
+    let id = journal
+        .record_remote(
+            location(p("/")),
+            &*v,
+            RemoteOperation::Copy(&[
+                (p("/d/a"), EntryKind::File, 1),
+                (p("/d/b"), EntryKind::File, 1),
+                (p("/d"), EntryKind::Dir, 0),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+    let run = || journal.undo(id, &*v, &JobHandle::silent()).unwrap();
+    server.put("/d/b", b"longer");
+    assert_eq!(run().failed[0].1, UndoError::Changed);
+    server.state().nodes.remove("/d/b");
+    assert_eq!(run().failed[0].1, UndoError::NotFound);
+    server.mkdirs("/d/b");
+    assert_eq!(run().failed[0].1, UndoError::Changed);
+    server.put("/d/b", b"b");
+    server.put("/d/other", b"keep");
+    assert_eq!(run().failed[0].1, UndoError::Changed);
+    assert!(server.exists("/d/a") && server.exists("/d/b") && server.exists("/d/other"));
+    server.state().nodes.remove("/d/other");
+    server.state().lose_remove_reply = Some("/d/b".into());
+    let report = run();
+    assert_eq!(report.done, vec![p("/d/a")]);
+    assert_eq!(report.failed, vec![(p("/d/b"), UndoError::Uncertain)]);
+    assert_eq!(report.remaining.len(), 2);
+    assert_eq!(report.items.len(), 2);
+    assert!(!journal.list()[0].undone && server.exists("/d"));
+    assert_eq!(
+        journal.undo(id, &*v, &JobHandle::silent()).unwrap_err(),
+        UndoError::Uncertain
+    );
+    assert_eq!(
+        server
+            .log()
+            .iter()
+            .filter(|s| s.as_str() == "REMOVE /d/b")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn undo_copy_removes_only_new_children_of_a_merged_directory() {
+    let (server, v) = setup();
+    server.put("/existing/keep", b"unrelated");
+    server.put("/existing/new/file", b"data");
+    let journal = UndoJournal::new();
+    let id = journal
+        .record_remote(
+            location(p("/")),
+            &*v,
+            RemoteOperation::Copy(&[
+                (p("/existing/new"), EntryKind::Dir, 0),
+                (p("/existing/new/file"), EntryKind::File, 4),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+    let report = journal.undo(id, &*v, &JobHandle::silent()).unwrap();
+    assert_eq!(
+        report.done,
+        vec![p("/existing/new/file"), p("/existing/new")]
+    );
+    assert!(report.remaining.is_empty());
+    assert_eq!(server.get("/existing/keep").unwrap(), b"unrelated");
+    assert!(!server.exists("/existing/new"));
+}
+
+#[test]
+fn undo_stops_on_timeout_or_permission_denial_during_preflight() {
+    for timeout in [true, false] {
+        let (server, v) = setup();
+        server.put("/file", b"data");
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_remote(
+                location(p("/")),
+                &*v,
+                RemoteOperation::Copy(&[(p("/file"), EntryKind::File, 4)]),
+            )
+            .unwrap()
+            .unwrap();
+        if timeout {
+            server.state().hang_next = true;
+        } else {
+            server.state().fail_next = Some((SftpStatus::PermissionDenied, "denied".into()));
+        }
+        let report = journal.undo(id, &*v, &JobHandle::silent()).unwrap();
+        assert_eq!(
+            report.failed[0].1,
+            if timeout {
+                UndoError::Disconnected
+            } else {
+                UndoError::ServerCheck
+            }
+        );
+        assert!(report.done.is_empty() && !journal.list()[0].undone);
+        assert!(server.exists("/file"));
+    }
+}
