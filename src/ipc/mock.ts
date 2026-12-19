@@ -400,14 +400,14 @@ const isRootPath = (path: string): boolean =>
  * `ftp:<id>!<pfad>`, `sftp:<id>!<pfad>`, in Einstellungen `conn:<profil-id>!<pfad>`, dazu
  * `plugin:<plugin-id>!<pfad>` (Dateisystem-Plugin); der Pfad steht wörtlich hinter dem ersten `!`.
  */
-const isRemotePath = (path: string): boolean => /^(?:ftp|sftp|smb|conn|plugin):/.test(path);
+const isRemotePath = (path: string): boolean => /^(?:ftp|sftp|smb|webdav|conn|plugin):/.test(path);
 interface RemoteRef {
-  scheme: "ftp" | "sftp" | "smb" | "conn" | "plugin";
+  scheme: "ftp" | "sftp" | "smb" | "webdav" | "conn" | "plugin";
   id: string;
   inner: string;
 }
 function splitRemote(path: string): RemoteRef {
-  const match = /^(ftp|sftp|smb|conn|plugin):([a-z0-9-]{1,32})!(\/[^]*)$/.exec(path);
+  const match = /^(ftp|sftp|smb|webdav|conn|plugin):([a-z0-9-]{1,32})!(\/[^]*)$/.exec(path);
   if (!match || path.includes("\0") || match[3]!.split("/").includes("..")) {
     throw new CoreError(`Der Serverpfad ist ungültig: ${path}`, "invalidPath");
   }
@@ -807,7 +807,7 @@ export const DEMO_PASSWORD = "demo";
 /** Obergrenzen wie im Kern. */
 export const MAX_CONNECTIONS = 8;
 export const MAX_PROFILES = 100;
-const DEMO_HOSTS: Record<string, ConnectionProtocol[]> = { "demo-ftp": ["ftp", "ftps"], "demo-sftp": ["sftp"], "demo-smb": ["smb"] };
+const DEMO_HOSTS: Record<string, ConnectionProtocol[]> = { "demo-ftp": ["ftp", "ftps"], "demo-sftp": ["sftp"], "demo-smb": ["smb"], "demo-webdav": ["webdav"] };
 const NO_CONTROL = /^[^\u0000-\u001f\u007f-\u009f]*$/;
 const disconnected = (): CoreError =>
   new CoreError("Die Verbindung ist getrennt oder nicht mehr vorhanden. Bitte erneut verbinden.", "disconnected");
@@ -1081,7 +1081,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
   interface LiveConnection {
     profileId: string;
-    scheme: "ftp" | "sftp" | "smb";
+    scheme: "ftp" | "sftp" | "smb" | "webdav";
     tree: Node;
     root: string;
   }
@@ -1184,7 +1184,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       tree = share;
     }
     const connectionId = `c${nextConnection++}`;
-    const scheme = profile.protocol === "smb" ? "smb" : profile.protocol === "sftp" ? "sftp" : "ftp";
+    const scheme = profile.protocol === "webdav" ? "webdav" : profile.protocol === "smb" ? "smb" : profile.protocol === "sftp" ? "sftp" : "ftp";
     const root = formatRemote(scheme, connectionId, profile.startFolder ?? "/");
     live.set(connectionId, { profileId: profile.id, scheme, tree, root });
     byProfile.set(profile.id, connectionId);
@@ -1581,10 +1581,47 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const undoChanged = (): void => undoHandlers.forEach((h) => h());
   const localUndoPath = (path: string): boolean => path.startsWith("/") && !isRemotePath(path) && !isArchivePath(path);
   type UndoItem = { original: string; target: string; stamp: string; done: boolean };
-  const history: { entry: UndoEntry; items: UndoItem[]; dirs: [string, Node][]; restoreDirs: Map<string, Node | null> }[] = [];
+  const history: { remote?: { id: string; profileId: string }; entry: UndoEntry; items: UndoItem[]; dirs: [string, Node][]; restoreDirs: Map<string, Node | null> }[] = [];
   let nextUndo = 1;
   const stamp = (node: Node): string => node.children ? "dir" : JSON.stringify([node.entry.kind, node.entry.size, node.entry.modified, node.version ?? 0]);
+  const remoteStamp = (node: Node) => JSON.stringify([node.entry.kind, node.children ? 0 : node.entry.size]);
+  const blockedReason = (r: typeof history[number]): UndoErrorKind | undefined =>
+    r.entry.blocked ?? (r.remote && !r.entry.undone && live.get(r.remote.id)?.profileId !== r.remote.profileId ? "disconnected" : undefined);
   const recordUndo = (kind: UndoKind, pairs: [string, string][], dirs: [string, Node][] = [], restore: string[] = []): void => {
+    const path = pairs[0]?.[1] ?? dirs[0]?.[0] ?? restore[0];
+    const server = path && isRemotePath(path) ? path : kind === "move" && pairs[0] && isRemotePath(pairs[0][0]) ? pairs[0][0] : undefined;
+    if (server?.startsWith("plugin:")) return;
+    if (server) {
+      const { id } = splitRemote(server);
+      const connection = live.get(id);
+      if (!connection) return;
+      const { profileId } = connection;
+      const profile = record(profileId).profile;
+      if (profile.protocol === "nfs") return;
+      let blocked: UndoErrorKind | undefined;
+      if (kind === "delete") blocked = "noTrash";
+      else if (restore.length || (kind === "move" && dirs.length) ||
+        pairs.some(([a,b]) => placeOf(b) !== placeOf(server) || (kind !== "copy" && placeOf(a) !== placeOf(server)))) blocked = "unsupported";
+      const all = [...pairs];
+      if (!all.length && kind === "move") {
+        if (!restore.length) return;
+        for (const dir of restore) all.push([dir, dir]);
+      }
+      if (kind === "copy") for (const [dir] of dirs) all.push([dir, dir]);
+      const items: UndoItem[] = [];
+      if (!blocked) for (const [source, target] of all) {
+        const node = find(target);
+        if (!node || node.entry.kind === "symlink") { blocked = "unsupported"; break; }
+        if (node.children && connection.scheme === "webdav" && (kind === "copy" || kind === "mkdir")) { blocked = "unsafeFolder"; break; }
+        items.push({ original: kind === "copy" ? target : source, target, stamp: remoteStamp(node), done: false });
+      }
+      items.sort((a,b) => b.target.split("/").length - a.target.split("/").length);
+      history.unshift({ remote: { id, profileId }, entry: { id: nextUndo++, time: clock(), kind, first: basename(all[0]![0]),
+        more: all.length - 1, label: `undoLabel.${kind}`, undone: false, location: profile.name, blocked }, items, dirs: [], restoreDirs: new Map() });
+      history.splice(200);
+      undoChanged();
+      return;
+    }
     if ((!pairs.length && !dirs.length && !restore.length) || restore.some(path => !localUndoPath(path)) ||
         pairs.some(([a, b]) => !(localUndoPath(a) || kind === "copy" && isArchivePath(a)) ||
           (kind !== "trash" && !localUndoPath(b)))) return;
@@ -1621,14 +1658,38 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const record = history.find((r) => r.entry.id === id);
     if (!record) result.errors.push("notFound");
     else if (record.entry.undone) result.errors.push("alreadyUndone");
+    else if (blockedReason(record)) result.errors.push(blockedReason(record)!);
     else {
       try {
-        for (const item of record.items.filter((i) => !i.done)) {
+        const pending = record.items.filter(i => !i.done);
+        const planned = new Set(pending.map(i => i.target));
+        const checkRemote = (item: UndoItem, preflight: boolean): UndoErrorKind | undefined => {
+          if (blockedReason(record)) return "disconnected";
+          const node = find(item.target);
+          if (!node) return "notFound";
+          if (remoteStamp(node) !== item.stamp) return "changed";
+          if (["move", "rename"].includes(record.entry.kind)) {
+            if (find(item.original)) return "conflict";
+            if (!find(parentOf(item.original))?.children) return "notFound";
+          } else if (node.children) {
+            for (const name of node.children.keys()) if (!preflight || !planned.has(join(item.target, name))) return "changed";
+          }
+        };
+        if (record.remote) for (const item of pending) {
+          const reason = checkRemote(item, true);
+          if (!reason) continue;
+          result.errors.push(reason);
+          result.items.push({ name: basename(item.target), status: "skipped", reason });
+          break;
+        }
+        for (const item of pending) {
+          if (record.remote && result.errors.length) break;
           await pause(job);
           const kind = record.entry.kind;
-          const node = kind === "trash" ? trashed.get(item.target)?.node : find(item.target);
+          const node = blockedReason(record) ? null : kind === "trash" ? trashed.get(item.target)?.node : find(item.target);
           let error: UndoErrorKind | undefined;
-          if (!node) error = "notFound";
+          if (record.remote) error = checkRemote(item, false);
+          else if (!node) error = "notFound";
           else if (stamp(node) !== item.stamp) error = "changed";
           else if (kind === "mkdir" && node.children?.size) error = "changed";
           else if (["move", "rename", "trash"].includes(kind) && find(item.original)) error = "conflict";
@@ -1641,7 +1702,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           else result.more++;
           if (error) { result.errors.push(error); continue; }
           if (kind === "copy" || kind === "mkdir" || kind === "mkfile") {
-            trashed.set(`trash://undo-${id}/${result.done}`, { originalPath: item.target, node: node! });
+            if (!record.remote) trashed.set(`trash://undo-${id}/${result.done}`, { originalPath: item.target, node: node! });
             need(parentOf(item.target)).children!.delete(basename(item.target));
           } else {
             if (kind === "trash") trashed.delete(item.target);
@@ -1767,7 +1828,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           publish(job.id, { state: "failed", bytesPerSecond: 0 });
         }
       } finally {
-        if (!job.undoReplaced && localUndoPath(targetPath)) {
+        if (!job.undoReplaced && (localUndoPath(targetPath) || isRemotePath(targetPath))) {
           const pairs = job.undoPairs ?? [];
           if (moving) {
             const roots = pairs.filter(([, target], _, all) => !all.some(([, other]) => other !== target && target.startsWith(`${other}/`)));
@@ -2756,7 +2817,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return home;
     },
 
-    async undoList() { return history.map((r) => ({ ...r.entry })); },
+    async undoList() { return history.map((r) => ({ ...r.entry, blocked: blockedReason(r) })); },
     undoRun: runUndo,
     onNativeDrop() { return () => {}; },
     takeLaunchTargets: async () => ({ targets: [], skipped: 0 }),
@@ -2860,7 +2921,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         changed(parentPath);
       }
       publish(job.id, { state: "done", filesDone: planned.length, bytesPerSecond: 0 });
-      if (paths.every(localUndoPath)) recordUndo("copy", pairs, dirs);
+      recordUndo("copy", pairs, dirs);
       return job.id;
     },
 
@@ -3031,6 +3092,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         need(parentOf(path)).children?.delete(basename(path));
         changed(parentOf(path));
       }
+      if (planned.connectionId) recordUndo("delete", paths.map(path => [path,path]));
       publish(job.id, { state: "done", filesDone: totals.files + totals.links, bytesDone: totals.bytes });
       return job.id;
     },

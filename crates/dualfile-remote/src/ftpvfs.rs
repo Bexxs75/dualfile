@@ -319,6 +319,15 @@ fn list_on<T: FtpTransport>(
     dir: &str,
     limits: &Limits,
 ) -> TResult<Vec<(ListedEntry, Option<&'static str>)>> {
+    list_checked(transport, features, dir, limits, false)
+}
+fn list_checked<T: FtpTransport>(
+    transport: &mut T,
+    features: &Features,
+    dir: &str,
+    limits: &Limits,
+    strict: bool,
+) -> TResult<Vec<(ListedEntry, Option<&'static str>)>> {
     wire_str(dir)?;
     let mut use_mlsd = features.mlsd;
     let lines = loop {
@@ -334,10 +343,13 @@ fn list_on<T: FtpTransport>(
         }
     };
     let parsed = if use_mlsd {
-        parse_mlsd(&lines, limits)
+        crate::listing::parse_facts(&lines, limits, strict)
     } else {
         parse_list_unix(&lines, limits, SystemTime::now())
     };
+    if strict && parsed.skipped > 0 {
+        return Err(TransportError::Unsupported("Unvollständige Ordnerliste"));
+    }
     if parsed.truncated {
         return Err(TransportError::TooLarge(
             "Das Verzeichnis hat zu viele Einträge",
@@ -922,6 +934,55 @@ impl<T: FtpTransport> Vfs for FtpVfs<T> {
     fn list(&self, p: &VPath) -> Result<Vec<Entry>> {
         let entries = self.cached_listing(p, false)?;
         Ok(entries.as_ref().clone())
+    }
+
+    fn undo_remove(&self, p: &VPath, kind: EntryKind) -> Result<()> {
+        self.own(p)?;
+        let path = wire(p)?;
+        let result = self.shared.with_control_path(p, false, |t, _| match kind {
+            EntryKind::Dir => t.rmdir(&path),
+            EntryKind::File => t.delete(&path),
+            _ => Err(TransportError::Rejected),
+        });
+        self.shared.invalidate();
+        result
+    }
+
+    fn undo_children(&self, p: &VPath) -> Result<Vec<Entry>> {
+        self.own(p)?;
+        let dir = wire(p)?;
+        let entries = self.shared.with_control_path(p, false, |t, f| {
+            list_checked(t, f, &dir, &self.shared.cfg.limits, true)
+        })?;
+        Ok(entries
+            .into_iter()
+            .map(|(entry, mark)| entry_from(&entry, mark))
+            .collect())
+    }
+
+    fn undo_stat(&self, p: &VPath) -> Result<Entry> {
+        let parent = p.parent().ok_or(Error::Unsupported("Serverwurzel"))?;
+        let name = p
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(Error::Unsupported("Dateiname"))?;
+        // A failed LIST (including an ambiguous 550) never proves vacancy.
+        let entries = self.undo_children(&parent).map_err(|error| match error {
+            Error::NotFound(_) => Error::Unsupported("Ordner nicht prüfbar"),
+            other => other,
+        })?;
+        if entries.iter().any(|e| e.error.is_some()) {
+            return Err(Error::Unsupported("Mehrdeutige Ordnerliste"));
+        }
+        let mut matches = entries.into_iter().filter(|e| e.name == name);
+        let entry = matches
+            .next()
+            .ok_or_else(|| Error::NotFound(p.path().to_path_buf()))?;
+        if matches.next().is_some() {
+            return Err(Error::Unsupported("Mehrdeutiger Dateiname"));
+        }
+        Ok(entry)
     }
 
     fn stat(&self, p: &VPath) -> Result<Entry> {

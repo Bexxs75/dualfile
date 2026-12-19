@@ -560,6 +560,18 @@ pub trait Vfs: Send + Sync {
         Ok(entries)
     }
     fn stat(&self, p: &VPath) -> Result<Entry>;
+    /// Uncached metadata with a definite kind and file size. Remote implementations
+    /// must opt in, as display listings may substitute zero for unknown sizes.
+    fn undo_stat(&self, _p: &VPath) -> Result<Entry> {
+        Err(Error::Unsupported("Rücknahme auf diesem Server"))
+    }
+    /// Use the checked object type. Never switch from rmdir to unlink or vice versa.
+    fn undo_remove(&self, _p: &VPath, _kind: EntryKind) -> Result<()> {
+        Err(Error::Unsupported("Sicheres Entfernen auf diesem Server"))
+    }
+    fn undo_children(&self, p: &VPath) -> Result<Vec<Entry>> {
+        self.list(p)
+    }
     fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>>;
 
     /// Thumbnail reads may impose stricter decompression and cancellation budgets.

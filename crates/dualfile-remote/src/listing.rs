@@ -80,6 +80,9 @@ fn within(line: &str, limits: &Limits) -> bool {
 /// Parses `MLSD` lines (`fact=value;fact=value; name`). `cdir` and `pdir` entries and the
 /// names `.`/`..` are dropped.
 pub fn parse_mlsd(lines: &[String], limits: &Limits) -> Parsed {
+    parse_facts(lines, limits, false)
+}
+pub(crate) fn parse_facts(lines: &[String], limits: &Limits, strict: bool) -> Parsed {
     let mut out = Parsed::default();
     for line in lines {
         if out.entries.len() >= limits.max_entries {
@@ -100,17 +103,19 @@ pub fn parse_mlsd(lines: &[String], limits: &Limits) -> Parsed {
             continue;
         }
         let mut kind = None;
-        let mut size = 0u64;
+        let mut size = None;
         let mut modified = None;
         let mut mode = None;
         let mut link_target = None;
         let mut skip = false;
+        let mut ambiguous = false;
         for fact in facts.split(';').filter(|f| !f.is_empty()) {
             let Some((key, value)) = fact.split_once('=') else {
                 continue;
             };
             match key.to_ascii_lowercase().as_str() {
                 "type" => {
+                    ambiguous |= kind.is_some() || skip;
                     let lower = value.to_ascii_lowercase();
                     match lower.as_str() {
                         "file" => kind = Some(EntryKind::File),
@@ -128,6 +133,7 @@ pub fn parse_mlsd(lines: &[String], limits: &Limits) -> Parsed {
                             } else if other == "os.unix=slink" || other == "os.unix=symlink" {
                                 kind = Some(EntryKind::Symlink);
                             } else {
+                                ambiguous = true;
                                 // sockets, devices, unknown types: shown as files would
                                 // invite reading them
                                 skip = true;
@@ -136,8 +142,11 @@ pub fn parse_mlsd(lines: &[String], limits: &Limits) -> Parsed {
                     }
                 }
                 "size" | "sizd" => {
+                    ambiguous |= size.is_some();
                     if let Ok(parsed) = value.parse::<u64>() {
-                        size = parsed;
+                        size = Some(parsed);
+                    } else {
+                        ambiguous = true;
                     }
                 }
                 "modify" => modified = parse_mlsd_time(value),
@@ -148,6 +157,10 @@ pub fn parse_mlsd(lines: &[String], limits: &Limits) -> Parsed {
                 }
                 _ => {}
             }
+        }
+        if strict && (ambiguous || (kind == Some(EntryKind::File) && size.is_none())) {
+            out.skipped += 1;
+            continue;
         }
         if skip {
             continue;
@@ -161,7 +174,11 @@ pub fn parse_mlsd(lines: &[String], limits: &Limits) -> Parsed {
             gid: None,
             name: name.to_owned(),
             kind,
-            size: if kind == EntryKind::File { size } else { 0 },
+            size: if kind == EntryKind::File {
+                size.unwrap_or_default()
+            } else {
+                0
+            },
             modified,
             mode,
             link_target,
@@ -333,6 +350,25 @@ mod tests {
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
     }
+    #[test]
+    fn undo_distinguishes_empty_files_from_ambiguous_facts() {
+        let parsed = parse_facts(
+            &lines(&[
+                "type=file;size=0; empty",
+                "type=file; missing",
+                "type=file;size=x; malformed",
+                "type=file;size=1;size=2; inconsistent",
+                "type=dir;type=file;size=1; ambiguous",
+                "type=unknown; special",
+            ]),
+            &limits(),
+            true,
+        );
+        assert_eq!(parsed.skipped, 5);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].name, "empty");
+    }
+
     fn limits() -> Limits {
         Limits::default()
     }

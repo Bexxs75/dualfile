@@ -28,6 +28,7 @@ use dualfile_core::names::{check_batch, profile_for, validate_name_for, NameProf
 use dualfile_core::ops::{self, JobHandle, OpReport};
 use dualfile_core::poison::MutexExt;
 use dualfile_core::settings;
+use dualfile_core::undo::{RemoteOperation, UndoError, UndoKind};
 use dualfile_core::vfs::{EntryKind, LocalVfs, Scheme, VPath, Vfs};
 use dualfile_core::VfsRouter;
 use std::collections::{BTreeSet, HashMap};
@@ -1181,6 +1182,9 @@ impl AppState {
         let name = describe(verb, &sources);
         let title = title_of(kind, &sources);
         let recorder = self.undo_recorder(dirs.clone());
+        let remote = self
+            .undo_location(&destination)
+            .or_else(|| moving.then(|| self.undo_location(&sources[0])).flatten());
         let local = destination.scheme() == Scheme::Local
             && (!moving || sources.iter().all(|p| p.scheme() == Scheme::Local));
         let lane = crate::lanes::destination_lane(&destination);
@@ -1234,6 +1238,7 @@ impl AppState {
                         job
                     };
                     let mut created_dirs = Vec::new();
+                    let mut remote_dir = None;
                     let destination = if let Some(folder) = subfolder {
                         if job.checkpoint() {
                             return OpReport {
@@ -1243,6 +1248,9 @@ impl AppState {
                         }
                         let result = match dest_vfs.mkdir(&folder) {
                             Ok(()) => {
+                                if remote.is_some() && !local {
+                                    remote_dir = Some(folder.clone());
+                                }
                                 if local {
                                     created_dirs.push(dualfile_core::vfs::CreatedDir::capture(
                                         folder.clone(),
@@ -1295,7 +1303,48 @@ impl AppState {
                         )
                     };
                     report.created_dirs.extend(created_dirs);
-                    if local && moving {
+                    if let Some(location) = remote {
+                        if moving {
+                            let roots = undo_impl::roots(&report.created);
+                            let safe = !report.replaced
+                                && roots.iter().all(|(p, _)| sources.contains(p))
+                                && report.removed_source_dirs.iter().all(|dir| {
+                                    roots
+                                        .iter()
+                                        .any(|(source, _)| dir.path().starts_with(source.path()))
+                                })
+                                && remote_dir.is_none();
+                            let op = if safe && !roots.is_empty() {
+                                RemoteOperation::Move(&roots)
+                            } else {
+                                RemoteOperation::Unavailable(
+                                    UndoKind::Move,
+                                    &report.done,
+                                    UndoError::Unsupported,
+                                )
+                            };
+                            recorder.remote(location, &*dest_vfs, op);
+                        } else if report.replaced {
+                            recorder.remote(
+                                location,
+                                &*dest_vfs,
+                                RemoteOperation::Unavailable(
+                                    UndoKind::Copy,
+                                    &report.done,
+                                    UndoError::Unsupported,
+                                ),
+                            );
+                        } else {
+                            if let Some(folder) = remote_dir {
+                                report.remote_created.push((folder, EntryKind::Dir, 0));
+                            }
+                            recorder.remote(
+                                location,
+                                &*dest_vfs,
+                                RemoteOperation::Copy(&report.remote_created),
+                            );
+                        }
+                    } else if local && moving {
                         let pairs = undo_impl::roots(&report.created);
                         let mut report_dirs = report.created_dirs.clone();
                         if pairs.iter().all(|(source, _)| sources.contains(source))
@@ -1439,6 +1488,7 @@ impl AppState {
         let name = describe("Duplizieren", &sources);
         let title = title_of("copy", &sources);
         let recorder = self.undo_recorder(dirs.clone());
+        let remote = self.undo_location(&sources[0]);
         let local = sources.iter().all(|p| p.scheme() == Scheme::Local);
         let lane = sources
             .first()
@@ -1467,7 +1517,13 @@ impl AppState {
                     let report = ops::duplicate_checked(&*vfs, &sources, &job, |parent| {
                         profile_for(parent, mount_table.as_deref())
                     });
-                    if local {
+                    if let Some(location) = remote {
+                        recorder.remote(
+                            location,
+                            &*vfs,
+                            RemoteOperation::Copy(&report.remote_created),
+                        );
+                    } else if local {
                         recorder.record_copy(&report);
                     }
                     report
@@ -1645,8 +1701,26 @@ impl AppState {
                 self.router.vfs_for(&root).map_err(|_| mismatch())?
             }
         };
+        let remote = vfs
+            .remote_endpoint()
+            .and_then(|(scheme, id)| self.undo_endpoint(scheme, id));
+        let recorder = self.undo_recorder(stored.dirs.clone());
         self.submit_job_titled(stored.name, stored.title, stored.dirs, move |_| {
-            Box::new(move |job| ops::delete_permanent(&*vfs, &stored.plan, token, job))
+            Box::new(move |job| {
+                let report = ops::delete_permanent(&*vfs, &stored.plan, token, job);
+                if let Some(location) = remote {
+                    recorder.remote(
+                        location,
+                        &*vfs,
+                        RemoteOperation::Unavailable(
+                            UndoKind::Delete,
+                            &report.done,
+                            UndoError::NoTrash,
+                        ),
+                    );
+                }
+                report
+            })
         })
     }
 
@@ -1668,9 +1742,18 @@ impl AppState {
             });
         }
         let _lease = crate::mount_guard::job(&[vpath_text(&path)])?;
+        let remote = self.undo_location(&path);
         let result = ops::rename_entry(&*vfs, &path, new_name)?;
-        self.undo_recorder(parent_dirs(std::slice::from_ref(&path)))
-            .record(self.undo.record_rename(&path, &result.new, false));
+        let recorder = self.undo_recorder(parent_dirs(std::slice::from_ref(&path)));
+        if let Some(location) = remote {
+            recorder.remote(
+                location,
+                &*vfs,
+                RemoteOperation::Rename(&[(path.clone(), result.new.clone())]),
+            );
+        } else {
+            recorder.record(self.undo.record_rename(&path, &result.new, false));
+        }
         if let Some(parent) = path.parent() {
             self.announce_dir(&vpath_text(&parent));
         }
@@ -1738,6 +1821,7 @@ impl AppState {
         let name = describe("Umbenennen", &old_paths);
         let title = title_of("rename", &old_paths);
         let dirs = vec![vpath_text(&folder)];
+        let remote = self.undo_location(&folder);
         let recorder = self.undo_recorder(dirs.clone());
         self.submit_job_titled(name, title, dirs, move |_| {
             Box::new(move |job| {
@@ -1807,7 +1891,11 @@ impl AppState {
                             .iter()
                             .map(|r| (r.old.clone(), r.new.clone()))
                             .collect::<Vec<_>>();
-                        recorder.record(recorder.journal.record_renames(&pairs));
+                        if let Some(location) = remote {
+                            recorder.remote(location, &*vfs, RemoteOperation::Rename(&pairs));
+                        } else {
+                            recorder.record(recorder.journal.record_renames(&pairs));
+                        }
                         report.into_op_report()
                     }
                     Err(error) => OpReport {
@@ -1826,9 +1914,14 @@ impl AppState {
         validate_name_for(name, self.name_profile(&parent))?;
         let vfs = self.vfs(&parent)?;
         let _lease = crate::mount_guard::job(&[vpath_text(&parent)])?;
+        let remote = self.undo_location(&parent);
         let created = ops::make_dir(&*vfs, &parent, name)?;
-        self.undo_recorder(vec![vpath_text(&parent)])
-            .record(self.undo.record_make_dir(&created));
+        let recorder = self.undo_recorder(vec![vpath_text(&parent)]);
+        if let Some(location) = remote {
+            recorder.remote(location, &*vfs, RemoteOperation::MakeDir(&created));
+        } else {
+            recorder.record(self.undo.record_make_dir(&created));
+        }
         self.announce_dir(&vpath_text(&parent));
         Ok(vpath_text(&created))
     }
@@ -1840,9 +1933,14 @@ impl AppState {
         validate_name_for(name, self.name_profile(&parent))?;
         let vfs = self.vfs(&parent)?;
         let _lease = crate::mount_guard::job(&[vpath_text(&parent)])?;
+        let remote = self.undo_location(&parent);
         let created = ops::make_file(&*vfs, &parent, name)?;
-        self.undo_recorder(vec![vpath_text(&parent)])
-            .record(self.undo.record_make_file(&created));
+        let recorder = self.undo_recorder(vec![vpath_text(&parent)]);
+        if let Some(location) = remote {
+            recorder.remote(location, &*vfs, RemoteOperation::MakeFile(&created));
+        } else {
+            recorder.record(self.undo.record_make_file(&created));
+        }
         self.announce_dir(&vpath_text(&parent));
         Ok(vpath_text(&created))
     }

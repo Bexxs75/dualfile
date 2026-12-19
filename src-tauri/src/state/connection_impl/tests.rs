@@ -1209,7 +1209,13 @@ fn copy_works_in_both_directions_as_jobs() {
         .unwrap();
     assert_eq!(f.wait(job), JobState::Done);
     assert_eq!(f.ftp.get("/up/hoch.txt").unwrap(), b"zum-server");
-    assert!(f.state.undo_list().is_empty());
+    let history = f.state.undo_list();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].location.as_deref(), Some("FTPS"));
+    let json = serde_json::to_string(&history).unwrap();
+    assert!(!json.contains(PW) && !json.contains("password") && !json.contains("privateKey"));
+    assert!(f.state.undo_run(history[0].id).ok);
+    assert!(!f.ftp.exists("/up/hoch.txt"));
     assert!(f
         .state
         .jobs()
@@ -1247,7 +1253,16 @@ fn rename_mkdir_and_move_work_on_a_server() {
         .unwrap();
     assert_eq!(f.wait(job), JobState::Done);
     assert!(f.ftp.exists("/w/sub/b.txt") && !f.ftp.exists("/w/b.txt"));
-    assert!(f.state.undo_list().is_empty());
+    let history = f.state.undo_list();
+    assert_eq!(history.len(), 3);
+    for entry in history {
+        let result = f.state.undo_run(entry.id);
+        assert!(result.ok, "{result:?}");
+    }
+    assert!(f.ftp.exists("/w/a.txt") && !f.ftp.exists("/w/sub"));
+    let log = f.ftp.log();
+    let rename = log.iter().rposition(|s| s == "RNFR /w/b.txt").unwrap();
+    assert_eq!(log[rename - 1], "MLST /w/a.txt");
 }
 
 #[test]
@@ -1286,6 +1301,9 @@ fn delete_plans_on_a_server_are_bound_to_that_connection() {
     let job = f.state.delete_permanent(&input, &plan.token).unwrap();
     assert_eq!(f.wait(job), JobState::Done);
     assert!(!f.ftp.exists("/d/x.txt") && f.ftp.exists("/d/y.txt"));
+    let entry = f.state.undo_list().remove(0);
+    assert_eq!(entry.blocked, Some("noTrash"));
+    assert!(!f.state.undo_run(entry.id).ok);
     assert_eq!(
         kind(f.state.delete_permanent(&input, &plan.token)),
         "invalidToken"
@@ -1391,4 +1409,19 @@ fn watching_skips_server_locations() {
             f.local("home")
         ])
         .is_ok());
+}
+
+#[test]
+fn remote_undo_cannot_follow_a_reconnected_profile() {
+    let f = fixture();
+    let (id, root) = f.connect_ftps();
+    f.state.make_dir(&root, "made").unwrap();
+    let entry = f.state.undo_list().remove(0);
+    f.state.connection_disconnect(&id).unwrap();
+    f.state
+        .connection_connect(&id, Some(PW.into()), None)
+        .unwrap();
+    assert_eq!(f.state.undo_list()[0].blocked, Some("disconnected"));
+    assert!(!f.state.undo_run(entry.id).ok);
+    assert!(f.ftp.exists("/made"));
 }

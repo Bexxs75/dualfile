@@ -1053,7 +1053,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (disposed) return;
       const history = [...entries].sort((a, b) => b.time - a.time || b.id - a.id);
       const known = new Set(get().history.map((entry) => entry.id));
-      const fresh = historyInitialized ? history.find((entry) => !known.has(entry.id) && !entry.undone) : undefined;
+      const fresh = historyInitialized ? history.find((entry) => !known.has(entry.id) && !entry.undone && !entry.blocked) : undefined;
       historyInitialized = true;
       dispatch({ type: "undoState", patch: { history, ...(fresh ? { undoToast: fresh } : {}) } });
     }).catch(() => { if (!disposed) toast(tr("undoError.io"), "error"); });
@@ -1065,6 +1065,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const entry = id === undefined ? get().history.find((item) => !item.undone) : get().history.find((item) => item.id === id);
     if (!entry) return toast(tr("toast.nothingToUndo"));
     if (entry.undone) return;
+    if (entry.blocked) return toast(tr(`undoError.${entry.blocked}`), "error");
     dispatch({ type: "undoState", patch: { undoBusy: true, undoJob: null } });
     try {
       const result = await api.undoRun(entry.id);
@@ -1950,6 +1951,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return reloadMatching(event.path);
       // A profile was saved, deleted or imported, possibly in the editor window.
       case "connectionsChanged":
+        void refreshHistory();
         return void refreshConnections();
     }
   }
@@ -2283,7 +2285,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       }
       dispatch({ type: "dialog", dialog: null });
     },
-    openDialog: (dialog: NonNullable<AppState["dialog"]>): void => dispatch({ type: "dialog", dialog }),
+    openDialog: (dialog: NonNullable<AppState["dialog"]>): void => {
+      if (dialog.kind === "history") void refreshHistory();
+      dispatch({ type: "dialog", dialog });
+    },
     sortBy,
     setFilter, setChips, clearFilter, applySavedFilter,
     newTab,
