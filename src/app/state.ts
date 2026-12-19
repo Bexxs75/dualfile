@@ -192,6 +192,7 @@ export const defaultSettings: Settings = {
   accent: "#4f8cff",
   accentAutomatic: true,
   showParentEntry: true,
+  showMountBanner: true,
   springLoad: true,
   springLoadDelayMs: 1250,
   terminalHeight: 260,

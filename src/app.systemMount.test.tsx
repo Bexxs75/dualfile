@@ -1,5 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { setupApp } from "./test-utils";
 import type { DualfileApi } from "./ipc/api";
 
@@ -11,8 +11,6 @@ function wrap(api: DualfileApi) {
   api.list = async path => path.startsWith(runtime) ? { path, entries: [] } : list(path);
   return api;
 }
-
-afterEach(() => localStorage.clear());
 
 test("conversion creates a copy and opens the same folder only in the invoking pane", async () => {
   const app = await setupApp({ right: source, wrap });
@@ -35,15 +33,23 @@ test("conversion creates a copy and opens the same folder only in the invoking p
   expect(app.runtime.store.getState().listings[1].path).toBe(source);
 });
 
-test("dismissal covers the same share in both panes and survives a remount", async () => {
-  const path = runtime + "kio-fuse-X/smb/user@nas/team";
-  const app = await setupApp({ left: path, right: path + "/docs", wrap });
+test("Don't ask again hides the banner for all mounts and persists the setting", async () => {
+  const app = await setupApp({ left: source, right: runtime + "kio-fuse-X/smb/user@nas/team", wrap });
+  expect(screen.getAllByText("Umwandeln …")).toHaveLength(2);
   await app.user.click(within(app.pane(0)).getByText("Nicht mehr fragen"));
   expect(screen.queryByText("Umwandeln …")).toBeNull();
-  app.view.unmount();
-  const next = await setupApp({ left: path.replace("-X", "-Y"), right: path.replace("team", "public"), wrap });
-  expect(within(next.pane(0)).queryByText("Umwandeln …")).toBeNull();
-  expect(within(next.pane(1)).getByText("Umwandeln …")).toBeVisible();
+  await waitFor(async () => expect((await app.api.loadSettings()).settings.showMountBanner).toBe(false));
+});
+
+test("the saved setting suppresses the banner until re-enabled in File list", async () => {
+  const app = await setupApp({ left: source, settings: { showMountBanner: false }, wrap });
+  expect(screen.queryByText("Umwandeln …")).toBeNull();
+  await app.user.click(screen.getByRole("button", { name: /Einstellungen/ }));
+  await app.user.click(screen.getByRole("tab", { name: "Dateiliste" }));
+  const toggle = screen.getByRole("switch", { name: "Hinweis zum Umwandeln von Netzwerkorten anzeigen" });
+  expect(toggle).not.toBeChecked();
+  await app.user.click(toggle);
+  expect(within(app.pane(0)).getByText("Umwandeln …")).toBeVisible();
 });
 
 test("exotic mounts stay untouched and plaintext requires explicit consent", async () => {

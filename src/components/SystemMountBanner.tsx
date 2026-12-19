@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAppState, useController, useT } from "../app/context";
 import { activeTabOf, type WinIdx } from "../app/state";
@@ -6,16 +6,6 @@ import { CoreError } from "../ipc/api";
 import { parseSystemMountPath, type SystemMount } from "../ipc/systemMountPath";
 import { errorKey } from "../i18n";
 import { Modal } from "./Modal";
-
-const changed = "dualfile-mount-preference";
-function subscribe(notify: () => void) {
-  window.addEventListener(changed, notify);
-  window.addEventListener("storage", notify);
-  return () => {
-    window.removeEventListener(changed, notify);
-    window.removeEventListener("storage", notify);
-  };
-}
 
 export function SystemMountBanner({ w }: { w: WinIdx }) {
   const path = useAppState(state => activeTabOf(state, w).path);
@@ -27,17 +17,11 @@ function Banner({ mount, path, w }: { mount: SystemMount; path: string; w: WinId
   const tr = useT();
   const controller = useController();
   const [open, setOpen] = useState(false);
-  const key = "dualfile.hideMount." + mount.placeKey;
-  const hidden = useSyncExternalStore(subscribe, () => {
-    try { return localStorage.getItem(key) === "1"; } catch { return false; }
-  });
+  const showBanner = useAppState(state => state.settings.showMountBanner !== false);
   function dismiss() {
-    try {
-      localStorage.setItem(key, "1");
-      window.dispatchEvent(new Event(changed));
-    } catch { controller.toast(tr("mount.preferenceError"), "error"); }
+    controller.updateSettings(settings => ({ ...settings, showMountBanner: false }));
   }
-  if (hidden) return null;
+  if (!showBanner) return null;
   return <>
     <div className="mount-banner" role="status">
       <div><strong>{tr("mount.intro", { source: mount.source })}</strong> {tr("mount.offer")}</div>

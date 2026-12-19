@@ -484,7 +484,7 @@ const en: Record<keyof typeof de, string> = {
   "mount.copyHint": "A new connection will be created. The system password won’t be copied and the original location will remain available. You can disconnect it later in Dolphin or your system file manager.",
   "mount.create": "Create connection",
   "mount.created": "Connection “{name}” created. This pane is using it now.",
-  "mount.preferenceError": "Couldn’t save the preference for this network location.",
+  "settings.showMountBanner": "Show the conversion prompt for system network locations",
   "system.title": "Network locations from the system",
   "system.empty": "No network locations found. Searched Dolphin network folders and bookmarks, GTK 3 and GTK bookmarks, and GVfs and KIO-FUSE mounts.",
   "system.hint": "Network locations were found on your system. You can import them here.",

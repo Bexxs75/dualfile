@@ -483,7 +483,7 @@ const de = {
   "mount.copyHint": "Es wird eine neue Verbindung angelegt. Das Passwort des Systems wird nicht übernommen, der bisherige Ort bleibt bestehen. Du kannst ihn danach in Dolphin oder im Dateimanager des Systems trennen.",
   "mount.create": "Verbindung anlegen",
   "mount.created": "Verbindung „{name}“ angelegt. Dieses Fenster nutzt sie jetzt.",
-  "mount.preferenceError": "Die Einstellung für diesen Netzwerkort konnte nicht gespeichert werden.",
+  "settings.showMountBanner": "Hinweis zum Umwandeln von Netzwerkorten anzeigen",
   "system.title": "Netzwerkorte aus dem System",
   "system.empty": "Keine Netzwerkorte gefunden. Gesucht wurde in Dolphin-Netzwerkordnern und -Lesezeichen, GTK-3- und GTK-Lesezeichen sowie GVfs- und KIO-FUSE-Einhängungen.",
   "system.hint": "Im System wurden Netzwerkorte gefunden. Du kannst sie hier übernehmen.",
