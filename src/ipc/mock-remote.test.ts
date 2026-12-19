@@ -546,6 +546,9 @@ describe("Operationen auf dem Server", () => {
     const job = await api.deletePermanent(plan, plan.token);
     expect((await jobOf(api, job)).state).toBe("done");
     expect(await names(api, c.root)).not.toContain("readme.md");
+    const entry = (await api.undoList())[0]!;
+    expect(entry).toMatchObject({ kind: "delete", blocked: "noTrash" });
+    expect((await api.undoRun(entry.id)).ok).toBe(false);
     expect(await kindOf(api.deletePermanent(plan, plan.token))).toBe("invalidToken");
 
     const old = await api.planDelete([`${c.root}backup.bin`]);
@@ -688,7 +691,7 @@ describe("Übertragungen: Abbruch und Fortsetzen", () => {
   });
 });
 
-test("remote operations and downloads never create undo history", async () => {
+test("remote operations create undo history and local downloads remain excluded", async () => {
   const { api, scheduler } = setup();
   const { root } = await connect(api);
   await api.makeDir(root, "undo-excluded");
@@ -700,5 +703,44 @@ test("remote operations and downloads never create undo history", async () => {
   await api.copy([`${root}/notizen.txt`], folder);
   await scheduler.runAll();
   expect(await api.undoList()).toHaveLength(before);
-  expect(before).toBe(1);
+  expect(before).toBe(4);
+  const history = await api.undoList();
+  expect(history.slice(1).map(e => e.kind)).toEqual(["copy", "rename", "mkdir"]);
+  for (const entry of history.slice(1)) {
+    expect(entry.location).toBe("Demo SFTP");
+    const result = api.undoRun(entry.id);
+    await scheduler.runAll();
+    expect((await result).ok).toBe(true);
+  }
+  expect(await names(api,root)).not.toContain("notizen.txt");
+});
+
+test("remote undo stops on disconnect and stays disabled after reconnect", async () => {
+  const { api, scheduler } = setup();
+  const c = await connect(api);
+  await api.makeFile(HOME, "one");
+  await api.makeFile(HOME, "two");
+  await api.copy([HOME + "/one", HOME + "/two"], c.root);
+  await scheduler.runAll();
+  const entry = (await api.undoList())[0]!;
+  const undo = api.undoRun(entry.id);
+  await scheduler.step();
+  api.dropConnection(c.connectionId);
+  await scheduler.runAll();
+  expect(await undo).toMatchObject({ ok: false, done: 1, remaining: 1, errors: ["disconnected"],
+    items: [{ status: "restored" }, { status: "skipped" }] });
+  const next = await reconnect(api, c.profileId);
+  expect((await api.undoList())[0]).toMatchObject({ blocked: "disconnected", undone: false });
+  expect((await api.undoRun(entry.id)).ok).toBe(false);
+  expect((await names(api, next.root)).filter(name => ["one", "two"].includes(name))).toHaveLength(1);
+});
+
+test("WebDAV folder undo is unavailable even when empty", async () => {
+  const { api } = setup();
+  const c = await connect(api, profile({ host: "demo-webdav", protocol: "webdav", tls: "explicit", port: 443, share: "/" }));
+  await api.makeDir(c.root, "keep");
+  const entry = (await api.undoList())[0]!;
+  expect(entry.blocked).toBe("unsafeFolder");
+  expect((await api.undoRun(entry.id)).ok).toBe(false);
+  expect(await names(api, c.root)).toContain("keep");
 });

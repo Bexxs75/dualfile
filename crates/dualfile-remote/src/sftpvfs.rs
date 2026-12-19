@@ -1010,6 +1010,53 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
             .collect())
     }
 
+    fn undo_children(&self, p: &VPath) -> Result<Vec<Entry>> {
+        self.own(p)?;
+        let dir = path_text(p)?;
+        let (listed, _) = self
+            .shared
+            .with_control_path(p, false, |t, _| list_on(t, &dir, &self.shared.cfg))?;
+        Ok(listed
+            .iter()
+            .map(|(entry, problem)| entry_from(entry, *problem))
+            .collect())
+    }
+
+    fn undo_remove(&self, p: &VPath, kind: EntryKind) -> Result<()> {
+        self.own(p)?;
+        let path = path_text(p)?;
+        self.shared.with_control_path(p, false, |t, _| match kind {
+            EntryKind::Dir => t.rmdir(&path),
+            EntryKind::File => t.remove(&path),
+            _ => Err(TransportError::Rejected),
+        })
+    }
+
+    fn undo_stat(&self, p: &VPath) -> Result<Entry> {
+        self.own(p)?;
+        let text = path_text(p)?;
+        let attrs = self
+            .shared
+            .with_control_path(p, false, |t, _| lstat_opt(t, &text))?
+            .ok_or_else(|| Error::NotFound(p.path().to_path_buf()))?;
+        if !matches!(attrs.kind, RawKind::Dir | RawKind::File)
+            || (attrs.kind == RawKind::File && attrs.size.is_none())
+        {
+            return Err(Error::Unsupported("Dateityp oder Größe unklar"));
+        }
+        let listed = listed_from(
+            &RawEntry {
+                name: file_name_of(p)?,
+                attrs,
+            },
+            None,
+        );
+        Ok(entry_from(
+            &listed,
+            problems(std::slice::from_ref(&listed))[0],
+        ))
+    }
+
     fn stat(&self, p: &VPath) -> Result<Entry> {
         self.require(p)
     }
@@ -1288,6 +1335,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
                     }
                     match t.rename(&a, &b) {
                         Ok(()) => Ok(Ok(())),
+                        Err(error) if error.is_connection_lost() => Err(error),
                         Err(error) => match lstat_opt(t, &b) {
                             Ok(Some(_)) => Ok(Err(Error::Exists(target_path.clone()))),
                             _ => Err(error),

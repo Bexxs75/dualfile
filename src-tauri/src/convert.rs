@@ -1144,6 +1144,10 @@ pub enum CoreEventDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoEntryDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<&'static str>,
     pub id: u64,
     pub time: u64,
     pub label: String,
@@ -1159,6 +1163,7 @@ impl From<dualfile_core::undo::UndoEntry> for UndoEntryDto {
             UndoKind::Move => "move",
             UndoKind::Rename => "rename",
             UndoKind::Trash => "trash",
+            UndoKind::Delete => "delete",
             UndoKind::Copy => "copy",
             UndoKind::MakeDir => "mkdir",
             UndoKind::MakeFile => "mkfile",
@@ -1171,6 +1176,8 @@ impl From<dualfile_core::undo::UndoEntry> for UndoEntryDto {
                 .unwrap_or_default()
                 .as_millis()
                 .min(u64::MAX as u128) as u64,
+            location: e.remote.map(|r| r.name),
+            blocked: e.blocked.map(undo_error),
             label: format!("undoLabel.{kind}"),
             kind,
             first: e.first,
@@ -1187,6 +1194,11 @@ pub fn undo_error(error: dualfile_core::undo::UndoError) -> &'static str {
         AlreadyUndone => "alreadyUndone",
         NotFound => "notFound",
         Unsupported => "unsupported",
+        Disconnected => "disconnected",
+        ServerCheck => "serverCheck",
+        UnsafeFolder => "unsafeFolder",
+        NoTrash => "noTrash",
+        Uncertain => "uncertain",
         NotLocal => "notLocal",
         Io => "io",
     }
@@ -1237,7 +1249,9 @@ impl UndoResultDto {
                             .path()
                             .file_name()
                             .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                        status: if item.result.is_ok() {
+                        status: if item.result == Err(dualfile_core::undo::UndoError::Uncertain) {
+                            "uncertain"
+                        } else if item.result.is_ok() {
                             "restored"
                         } else {
                             "skipped"

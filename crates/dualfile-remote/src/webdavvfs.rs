@@ -690,6 +690,39 @@ impl Vfs for WebdavVfs {
         Ok(entries)
     }
 
+    fn undo_remove(&self, p: &VPath, kind: EntryKind) -> Result<()> {
+        // Never issue a collection DELETE. The caller has just validated a
+        // single file with depth zero, including the exact href and length.
+        if kind != EntryKind::File {
+            return Err(unsupported());
+        }
+        let resp = self
+            .transport
+            .request("DELETE", &self.server_path(p), &[], None)?;
+        match resp.status {
+            200 | 204 => Ok(()),
+            s => Err(status_to_err(s, p)),
+        }
+    }
+
+    fn undo_stat(&self, p: &VPath) -> Result<Entry> {
+        let path = self.server_path(p);
+        let responses = self.propfind(&path, 0, p)?;
+        let [r] = responses.as_slice() else {
+            return Err(remote("Mehrdeutige WebDAV-Antwort"));
+        };
+        let mut segments = raw_segments(&path);
+        let name = segments.pop().ok_or_else(|| remote("Serverwurzel"))?;
+        if child_of(&r.href, &segments) != Some((name.clone(), true))
+            || r.response_status.is_some_and(|s| !(200..300).contains(&s))
+            || !r.resourcetype_known
+            || (!r.is_collection && !r.size_known)
+        {
+            return Err(remote("WebDAV-Metadaten unklar"));
+        }
+        Ok(entry_from(name, r.is_collection, r.size))
+    }
+
     fn stat(&self, p: &VPath) -> Result<Entry> {
         let path = self.server_path(p);
         let mut responses = self.propfind(&path, 0, p)?;
@@ -1007,6 +1040,46 @@ mod tests {
             total += chunk.len();
         }
         assert!(hit, "an oversized write must be refused");
+    }
+
+    #[test]
+    fn undo_rename_sends_move_with_destination_and_overwrite() {
+        use dualfile_core::undo::{RemoteLocation, RemoteOperation, UndoJournal};
+        let stat=(207,br#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/a.txt</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>1</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#.to_vec());
+        let (v, t) = vfs_t(vec![
+            stat.clone(),
+            stat.clone(),
+            (404, vec![]),
+            stat,
+            (404, vec![]),
+            (201, vec![]),
+        ]);
+        let v = v.with_connection("id");
+        let p = |s: &str| VPath::webdav("id", s).unwrap();
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_remote(
+                RemoteLocation {
+                    profile_id: "p".into(),
+                    name: "DAV".into(),
+                    root: p("/"),
+                },
+                &v,
+                RemoteOperation::Rename(&[(p("/b.txt"), p("/a.txt"))]),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            journal
+                .undo(id, &v, &dualfile_core::ops::JobHandle::silent())
+                .unwrap()
+                .done
+                .len(),
+            1
+        );
+        let call = t.calls.lock().unwrap().last().unwrap().clone();
+        assert_eq!(call.method, "MOVE");
+        assert!(call.headers.contains(&("Overwrite".into(), "F".into())));
     }
 
     #[test]

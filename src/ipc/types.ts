@@ -751,15 +751,15 @@ export const MAX_PLUGIN_DIAGNOSTIC_CHARS = 512;
 export const MAX_PLUGIN_CELL_CHARS = 256;
 export const MAX_PLUGIN_PREVIEW_TEXT_CHARS = 256 * 1024;
 
-export type UndoErrorKind = "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
-export type UndoKind = "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
-export interface UndoEntry { first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
+export type UndoErrorKind = "serverCheck" | "disconnected" | "uncertain" | "unsafeFolder" | "noTrash" | "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
+export type UndoKind = "delete" | "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
+export interface UndoEntry { location?: string; blocked?: UndoErrorKind; first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
 export type NameProfile = "standard" | "compatible";
 export type NameIssue = "empty" | "dot" | "separator" | "nul" | "tooLong" | "backslash" |
   "forbiddenChar" | "control" | "reservedName" | "edgeSpace" | "edgeDot" | "duplicate";
 export interface NameCheck { profile: NameProfile; issues: (NameIssue | null)[] }
 
-export interface UndoItemOutcome { name: string; status: "restored" | "skipped"; reason: UndoErrorKind | null }
+export interface UndoItemOutcome { name: string; status: "restored" | "skipped" | "uncertain"; reason: UndoErrorKind | null }
 export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[]; items: UndoItemOutcome[]; more: number; removedDirs: number }
 /** Transient OpenSSH question; the answer never travels in an event. */
 export interface SshPrompt {

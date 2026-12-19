@@ -11,6 +11,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+mod remote;
+pub use remote::{RemoteLocation, RemoteOperation};
+
 pub type UndoId = u64;
 type Result<T> = std::result::Result<T, UndoError>;
 
@@ -18,6 +21,16 @@ type Result<T> = std::result::Result<T, UndoError>;
 pub enum UndoError {
     #[error("Rückgängig ist nur für lokale Pfade möglich")]
     NotLocal,
+    #[error("Verbindung nicht verfügbar")]
+    Disconnected,
+    #[error("Serverprüfung fehlgeschlagen")]
+    ServerCheck,
+    #[error("Kein Papierkorb auf dem Server")]
+    NoTrash,
+    #[error("Ordner kann nicht sicher entfernt werden")]
+    UnsafeFolder,
+    #[error("Serverantwort unklar. Zustand vor einer weiteren Aktion prüfen")]
+    Uncertain,
     #[error("Der Eintrag hat sich inzwischen geändert")]
     Changed,
     #[error("Der Ursprungspfad ist bereits belegt oder der Eintrag ist mehrdeutig")]
@@ -48,6 +61,7 @@ pub enum UndoKind {
     Move,
     Rename,
     Trash,
+    Delete,
     Copy,
     MakeDir,
     MakeFile,
@@ -61,6 +75,8 @@ pub struct UndoEntry {
     pub more: usize,
     pub kind: UndoKind,
     pub undone: bool,
+    pub remote: Option<RemoteLocation>,
+    pub blocked: Option<UndoError>,
 }
 #[derive(Debug, Default)]
 pub struct UndoReport {
@@ -113,6 +129,9 @@ struct Record {
 }
 fn present_record(record: &Record) -> UndoEntry {
     let mut entry = record.entry.clone();
+    if entry.blocked.is_some() && record.items.is_empty() {
+        return entry;
+    }
     entry.first = record
         .items
         .first()
@@ -379,6 +398,17 @@ impl UndoJournal {
         }) {
             return Err(UndoError::Conflict);
         }
+        self.push(kind, items, created_dirs, restore_dirs, None, None)
+    }
+    fn push(
+        &self,
+        kind: UndoKind,
+        items: Vec<Item>,
+        created_dirs: Vec<CreatedDir>,
+        restore_dirs: Vec<VPath>,
+        remote: Option<RemoteLocation>,
+        blocked: Option<(UndoError, String, usize)>,
+    ) -> Result<Option<UndoId>> {
         let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
         state.next = state.next.checked_add(1).ok_or(UndoError::Io)?;
         let id = state.next;
@@ -386,6 +416,7 @@ impl UndoJournal {
             UndoKind::Move => "Verschieben",
             UndoKind::Rename => "Umbenennen",
             UndoKind::Trash => "Papierkorb",
+            UndoKind::Delete => "Endgültig löschen",
             UndoKind::Copy => "Kopieren",
             UndoKind::MakeDir => "Ordner anlegen",
             UndoKind::MakeFile => "Datei anlegen",
@@ -396,8 +427,10 @@ impl UndoJournal {
                 id,
                 time: SystemTime::now(),
                 label,
-                first: String::new(),
-                more: 0,
+                first: blocked.as_ref().map(|b| b.1.clone()).unwrap_or_default(),
+                more: blocked.as_ref().map_or(0, |b| b.2),
+                blocked: blocked.map(|b| b.0),
+                remote,
                 kind,
                 undone: false,
             },
@@ -421,7 +454,9 @@ impl UndoJournal {
             .collect()
     }
     pub fn last_undoable(&self) -> Option<UndoEntry> {
-        self.list().into_iter().find(|e| !e.undone)
+        self.list()
+            .into_iter()
+            .find(|e| !e.undone && e.blocked.is_none())
     }
 
     /// Serializes attempts, preserves successful items on failure, and retries only
@@ -437,9 +472,6 @@ impl UndoJournal {
         job: &JobHandle,
         trust_mtime: &dyn Fn(&VPath) -> bool,
     ) -> Result<UndoReport> {
-        if !vfs.is_local() {
-            return Err(UndoError::NotLocal);
-        }
         let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
         let record = state
             .records
@@ -448,6 +480,24 @@ impl UndoJournal {
             .ok_or(UndoError::NotFound)?;
         if record.entry.undone {
             return Err(UndoError::AlreadyUndone);
+        }
+        if let Some(reason) = record.entry.blocked {
+            return Err(reason);
+        }
+        if let Some(location) = &record.entry.remote {
+            if vfs.remote_endpoint()
+                != Some((
+                    location.root.scheme(),
+                    location.root.conn_id().ok_or(UndoError::Disconnected)?,
+                ))
+                || vfs.is_read_only()
+            {
+                return Err(UndoError::Disconnected);
+            }
+            return Ok(remote::run(record, vfs, job));
+        }
+        if !vfs.is_local() {
+            return Err(UndoError::NotLocal);
         }
         let mut report = UndoReport::default();
         for item in record.items.iter_mut().filter(|i| !i.done) {
@@ -583,6 +633,7 @@ fn revert(
             restore_parent(vfs, &parent, dirs)?;
             vfs.rename(&item.target, original, ReplaceMode::NoReplace)?;
         }
+        UndoKind::Delete => return Err(UndoError::NoTrash),
         UndoKind::Trash => {
             let original = item.original.as_ref().ok_or(UndoError::Io)?;
             vacant(vfs, original)?;
@@ -662,6 +713,8 @@ mod tests {
                 label: String::new(),
                 first: String::new(),
                 more: 0,
+                remote: None,
+                blocked: None,
                 kind: UndoKind::Trash,
                 undone: false,
             },

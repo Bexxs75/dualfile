@@ -310,6 +310,8 @@ fn retry_io<T>(job: &JobHandle, path: &VPath, mut attempt: impl FnMut() -> Resul
 pub struct OpReport {
     /// Actual newly created destinations, including conflict-renamed targets.
     pub created: Vec<(VPath, VPath)>,
+    /// Successful new remote copies, with the type and size from this transfer.
+    pub remote_created: Vec<(VPath, EntryKind, u64)>,
     pub created_dirs: Vec<crate::vfs::CreatedDir>,
     /// Source directories copied successfully (including merges).
     pub copied_dirs: Vec<VPath>,
@@ -1238,6 +1240,11 @@ fn copy_one_inner(
     }
     report.replaced |= replace;
     if existing.is_none() {
+        if target.scheme().is_server() {
+            report
+                .remote_created
+                .push((target.clone(), entry_kind, entry_size));
+        }
         report.created.push((src.clone(), target));
     }
     if entry_kind == EntryKind::Dir {
