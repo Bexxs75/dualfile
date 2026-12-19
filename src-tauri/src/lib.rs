@@ -420,6 +420,7 @@ pub fn run() {
             commands::similar_thumbnail,
             commands::thumbnail_get,
             commands::thumbnail_cancel_batch,
+            commands::system_check,
             commands::thumbnail_video_available,
             commands::thumbnail_cache_info,
             commands::thumbnail_cache_clear,

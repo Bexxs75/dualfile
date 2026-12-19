@@ -580,12 +580,15 @@ test("newerVersion skips strict persistence and still loads", async () => {
 
 test("local videos request the shared pipeline and missing ffmpeg stays a symbol", async () => {
   const gets = vi.fn<DualfileApi["thumbnailGet"]>(async () => ({ status: "unsupported" }));
-  const app = await setupApp({ language: "en", left: DOCS, wrap: api => ({ ...api, thumbnailGet: gets }) });
+  const app = await setupApp({ language: "en", left: DOCS, wrap: api => ({ ...api, thumbnailGet: gets, systemCheck: async () => ({ ...await api.systemCheck(), ffmpeg: false, distro: "fed" as const }) }) });
   show(app, [entry("clip.mp4")]);
   thumbsOn(app);
   await waitFor(() => expect(gets).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(app.pane(0).querySelector("[aria-busy=true]")).toBeNull());
   expect(within(app.pane(0)).getByText("No preview")).toBeInTheDocument();
+  expect(await within(app.pane(0)).findByText("sudo dnf install ffmpeg-free")).toBeInTheDocument();
+  await app.user.click(within(app.pane(0)).getByRole("button", { name: "Open system check" }));
+  expect(await screen.findByRole("table", { name: "Helper programs" })).toBeInTheDocument();
   expect(app.pane(0).textContent).not.toContain("Can’t be read");
 });
 

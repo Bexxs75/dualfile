@@ -1006,6 +1006,16 @@ pub async fn thumbnail_cancel_batch(
 }
 
 #[tauri::command]
+pub async fn system_check(
+    window: tauri::Window,
+) -> Result<dualfile_core::helpers::SystemCheck, UiError> {
+    thumb_cache_window(window.label())?;
+    tauri::async_runtime::spawn_blocking(dualfile_core::helpers::system_check)
+        .await
+        .map_err(|_| UiError::internal())
+}
+
+#[tauri::command]
 pub async fn thumbnail_video_available(window: tauri::Window) -> Result<bool, UiError> {
     thumb_cache_window(window.label())?;
     tauri::async_runtime::spawn_blocking(dualfile_core::thumbs::video::available)

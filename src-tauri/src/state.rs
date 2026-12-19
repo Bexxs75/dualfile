@@ -467,9 +467,14 @@ fn wait_for_flatpak_opener(mut command: Command) -> Result<(), UiError> {
 fn spawn_opener_reporting(mut command: Command) -> Result<(), UiError> {
     use std::io::Read;
     command.stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|_| UiError::new("unsupported", "xdg-open konnte nicht gestartet werden"))?;
+    let mut child = command.spawn().map_err(|error| {
+        let kind = if error.kind() == std::io::ErrorKind::NotFound {
+            "xdgMissing"
+        } else {
+            "unsupported"
+        };
+        UiError::new(kind, "xdg-open konnte nicht gestartet werden")
+    })?;
     for _ in 0..8 {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {

@@ -64,7 +64,8 @@ export type Dialog =
   /** Packen (Strg+Umschalt+P): Quellen des Fensters `w`, Ziel ist der Ordner des Gegenfensters. */
   | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
-  | { kind: "archiveError"; path: string; message: string; external: boolean }
+  | { kind: "xdgMissing"; path: string }
+  | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
   | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }

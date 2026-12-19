@@ -20,6 +20,7 @@ import { PackDialog } from "./components/dialogs/PackDialog";
 import { CompareDialog } from "./components/dialogs/CompareDialog";
 import { DiffDialog } from "./components/dialogs/DiffDialog";
 import { SyncDialog } from "./components/dialogs/SyncDialog";
+import { MissingOpenerDialog } from "./components/SystemCheck";
 import { ArchiveErrorDialog } from "./components/dialogs/ArchiveErrorDialog";
 import { MakeDirDialog, MakeFileDialog, RenameDialog } from "./components/dialogs/NameDialog";
 import { MultiRenameDialog } from "./components/dialogs/MultiRenameDialog";
@@ -70,7 +71,8 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "pack" ? (
         <PackDialog sourceNames={dialog.sourceNames} destination={dialog.destination} existing={dialog.existing} suggestion={dialog.suggestion} />
       ) : null}
-      {dialog?.kind === "archiveError" ? <ArchiveErrorDialog path={dialog.path} message={dialog.message} external={dialog.external} /> : null}
+      {dialog?.kind === "xdgMissing" && <MissingOpenerDialog path={dialog.path} />}
+      {dialog?.kind === "archiveError" ? <ArchiveErrorDialog missingRar={dialog.missingRar} path={dialog.path} message={dialog.message} external={dialog.external} /> : null}
       {dialog?.kind === "properties" ? <PropertiesDialog entry={dialog.entry} path={dialog.path} /> : null}
       {dialog?.kind === "pattern" ? <PatternDialog mode={dialog.mode} w={dialog.w} /> : null}
       {dialog?.kind === "history" ? <UndoHistory /> : null}
