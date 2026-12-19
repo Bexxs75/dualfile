@@ -162,7 +162,18 @@ pub async fn connection_editor_open(
             .into_iter()
             .find(|service| service.key == key)
             .ok_or_else(|| UiError::new("notFound", "Network service no longer available"))?;
-        page = discovered_query(&page, &service)?;
+        // Resolve only the selected entry, off the UI thread, before the user reviews the target.
+        let selected = service.clone();
+        let draft = tauri::async_runtime::spawn_blocking(move || selected.connection_draft())
+            .await
+            .map_err(|_| UiError::internal())?;
+        if !state.discovery.snapshot().contains(&service) {
+            return Err(UiError::new(
+                "notFound",
+                "Network service no longer available",
+            ));
+        }
+        page = discovered_query(&page, &draft)?;
     }
     open_child(
         &app,

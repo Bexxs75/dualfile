@@ -255,7 +255,7 @@ const en: Record<keyof typeof de, string> = {
 
   "sidebar.network": "Found on the network",
   "sidebar.discovery": "Discover services on the local network",
-  "sidebar.discoveryHelp": "Off by default. Requires Avahi. Clicking only opens a prefilled connection editor; check the destination before connecting.",
+  "sidebar.discoveryHelp": "Off by default. Uses Avahi or built-in mDNS discovery. Clicking only opens a prefilled connection editor; check the destination before connecting.",
   "sidebar.discoveredHelp": "Open connection editor and check destination",
   "sidebar.openOther": "Open in other pane",
   "sidebar.openTab": "Open in new tab",

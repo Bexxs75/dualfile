@@ -46,6 +46,8 @@ gtk = "0.18"
 # zbus 5.19 is shared with tauri-plugin-single-instance, which keeps its async-io executor; the tokio feature only lets it run inside the browse runtime.
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
+# Keep network TXT data out of daemon logs.
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
