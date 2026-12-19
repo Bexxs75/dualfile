@@ -2,7 +2,7 @@
 
 <h1 align="center">Dualfile</h1>
 
-<p align="center"><strong>Two panes, side by side. Browse local folders, archives and remote servers, and move files between them.</strong></p>
+<p align="center"><strong>A keyboard-first, two-pane file manager for Linux: local folders, archives and servers side by side, and files that arrive intact.</strong></p>
 
 <p align="center">
   <a href="https://github.com/Bexxs75/dualfile/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Bexxs75/dualfile/actions/workflows/ci.yml/badge.svg?branch=main"></a>
@@ -14,48 +14,67 @@
   <a href="https://discord.gg/CutTkXaJBf"><img alt="Join the Dualfile Discord" src="https://img.shields.io/badge/chat-Discord-5865F2?logo=discord&logoColor=white"></a>
 </p>
 
-Dualfile is a two-pane file manager for Linux with tabs, keyboard controls and background file jobs. It combines a Rust core, a Tauri 2 desktop shell and a React/TypeScript interface, and the interface is available in English and German.
+## Why Dualfile
 
-> **Development snapshot.** Dualfile is not yet a stable release. See [Status and roadmap](#status-and-roadmap) before relying on a feature in production.
+- **Move files safely.** Copy and move run as background jobs with optional SHA-256 verification, and Undo checks every item before it touches anything, then lists what was restored and what was skipped and why.
+- **One view for everything you work with.** Local folders, archives (ZIP, 7Z, TAR, RAR) and servers (SFTP, FTP/FTPS, SMB, WebDAV) open in the same two panes, so copying between local folders and servers is just F5.
+- **Keyboard first, at home on modern Linux.** Function keys, rebindable shortcuts and a command palette; runs on Wayland and X11 with KDE Plasma and GNOME. MIT-licensed, with a Rust core.
 
 ## Screenshots
 
+<p align="center"><img src="docs/screenshots/dual-pane.png" alt="Dualfile main window: two file panes with tabs, a toolbar with command palette and a function-key bar"></p>
+
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/dual-pane.png" alt="Dualfile main window with two panes"><br><sub>The two-pane main window</sub></td>
+    <td align="center"><img src="docs/screenshots/thumbnails.png" alt="One pane switched to the thumbnail view showing photo previews, the other in the details view"><br><sub>Thumbnail view in one pane, details in the other</sub></td>
+    <td align="center"><img src="docs/screenshots/viewer.png" alt="The internal file viewer with Text, Hex and Image/media modes"><br><sub>Internal viewer: text, hex, image/media</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/viewer.png" alt="Dualfile internal file viewer"><br><sub>The internal file viewer</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/screenshots/settings.png" alt="Dualfile settings screen"><br><sub>The settings screen</sub></td>
+    <td align="center" colspan="2"><img src="docs/screenshots/settings.png" alt="Settings window on the Appearance page with themes, accent color and font options"><br><sub>Settings with themes, accent color and a live file-list preview</sub></td>
   </tr>
 </table>
 
-## What it is for
+## For Total Commander, Double Commander and Midnight Commander users
 
-- **Move files between a local folder and a server.** Keep a folder in one pane and an SFTP, FTP/FTPS or SMB location in the other; copy or move in background jobs with optional SHA-256 verification.
-- **Open an archive like a folder.** Browse ZIP, 7Z and TAR (including GZ/BZ2/XZ) archives, preview files and extract only what you need. RAR is read through an external helper.
-- **Compare and synchronize two folders.** Use directory comparison and synchronization in the two panes, and compare two text files.
-- **Tidy up in bulk.** Batch rename with preview, duplicate-file and similar-image search, and disk-usage inspection.
-- **Work from the keyboard.** Tabs, bookmarks, function-key shortcuts and a command palette (`Ctrl+K`); trash and permanent deletion are separate actions, with undo where supported.
+The layout and the keys will feel familiar: two panes, F3 view, F4 edit, F5 copy, F6 move, F7 new folder, F8 delete, Tab to switch panes, Insert or Space to select, `+`/`-`/`*` to select by pattern. A few things work differently. Each pane has its own tabs. F8 and Delete move to the trash (always with a confirmation), while permanent deletion is Shift+F8 with its own dialog. Archives and servers open as folders in the same pane, with saved connections in a sidebar. Shortcuts can be rebound in Settings, and `Ctrl+K` opens a command palette.
 
-## Features
+## What you can do with it
 
-- Two panes with tabs, bookmarks, filtering, hidden-file controls and keyboard navigation.
-- Drag local files and folders from Dualfile into other Linux apps on X11 and Wayland.
-- Copy, move, rename and delete with background jobs, pause/resume, progress and configurable SHA-256 transfer verification. Trash and permanent deletion are separate actions.
-- Undo and operation history where supported; not every operation is reversible.
-- ZIP, 7Z and TAR archives (including GZ/BZ2/XZ); RAR read support through an external helper. Search and file previews.
-- Native SFTP, FTP/FTPS and SMB connections, saved profiles and imports from Dolphin/GNOME system places.
-- Command palette (`Ctrl+K`), batch rename with preview, directory comparison and synchronization, text comparison.
-- Duplicate-file search, similar-image search and disk-usage inspection.
-- Light/dark themes, accent colors, density settings and English/German interface text.
-- Log file for troubleshooting with an anonymizing viewer (Settings → About → Troubleshooting).
+**Move and organize files**
+
+- Copy, move, rename and delete in background jobs with pause/resume and progress; optional SHA-256 verification of transfers (since 0.1.0).
+- Undo with a per-item check and a report of restored and skipped items (0.6.0).
+- Review before anything changes: multi-rename, folder sync and duplicate cleanup show one row per item with source and target, conflicts are marked, and rows can be deselected (0.6.0).
+- Sort files into folders by rules (extension, name pattern, file type, date, size), with a review first. Unclear files stay unassigned and are never guessed; a template sorts photos by EXIF capture date (0.6.0).
+- Multi-rename with a preview, including EXIF capture date and ID3 tag placeholders (0.2.0, 0.5.3).
+- Create files and folders, duplicate a file in place, and use a built-in Trash view with restore (0.3.6, 0.4.4, 0.4.9).
+
+**Connect and compare**
+
+- Native SFTP, FTP/FTPS, SMB, WebDAV and NFS connections with saved profiles and server-certificate and host-key confirmation (0.1.0, 0.2.0, 0.2.5).
+- Network locations known to your desktop (Dolphin places, GNOME Files bookmarks) appear in the sidebar; optional discovery of SMB, NFS, SFTP and WebDAV services on the local network via Avahi (off by default) (0.3.5, 0.3.8).
+- Compare and synchronize two folders, compare two text files (0.1.0).
+- Browse ZIP, 7Z, TAR (including GZ/BZ2/XZ) and RAR archives like folders, open a file inside an archive without unpacking, and extract with a right-click (0.4.5 to 0.4.13). The AppImage ships its own 7-Zip for RAR.
+
+**Find and look**
+
+- Thumbnail view with three sizes, remembered per folder; previews for common image formats, SVG, TIFF, RAW (embedded JPEG) and, if ffmpeg is installed, video (0.5.0, 0.5.1).
+- Internal viewer with text, hex and image/media modes, and a quick view (0.1.0).
+- Filter chips (type, size, modified, extension) with saved filters; global content search across many files; duplicate-file and similar-image search; disk usage by file type (0.2.0, 0.5.3, 0.6.0).
+- Shared exclusion rules for duplicates, disk usage, similar images and folder comparison (0.6.0).
+
+**Work your way**
+
+- Drag files out of Dualfile into other Linux apps, and drop files from other apps into a pane (0.3.6, 0.7.0); drag tabs to reorder them or onto the other pane; lock tabs to a folder (0.2.0, 0.7.2).
+- Command palette (`Ctrl+K`), rebindable shortcuts, bookmarks, and an embedded terminal below the panes (Ctrl+`) (0.2.0, 0.2.2).
+- Places sidebar with mounts, XDG folders, bookmarks, connections and removable devices (0.3.5).
+- Optional setting to open folders from other programs, such as "Show in folder" in a browser, in Dualfile (0.4.14, 0.4.15).
+- Themes (Slate, Paper, Workshop, White, Spaceship), accent colors, font and density settings, per-pane tint; English and German interface.
+- A log file for troubleshooting with an anonymizing viewer (Settings → Info & Help).
 
 ## Download
 
-[Download from GitHub Releases](https://github.com/Bexxs75/dualfile/releases/latest). The latest release is **v0.1.0**, a development snapshot.
+[Download from GitHub Releases](https://github.com/Bexxs75/dualfile/releases/latest). Each release has these files:
 
 | Format | Available |
 |---|---|
@@ -68,59 +87,72 @@ For an AppImage, make the downloaded file executable and run it. A tar.gz extrac
 
 ## Compatibility and requirements
 
-Linux with a graphical desktop. KDE Plasma and GNOME integration includes importing system places; this is not a guarantee for every desktop/distribution combination. The Tauri shell uses GTK 3 and WebKitGTK 4.1. AppImage execution may require FUSE 2, or extraction on systems without FUSE. RAR browsing uses the 7-Zip shipped in the AppImage; other builds need an installed `7z` or `unrar` helper. Persistent remote credentials use the Linux desktop keyring (Secret Service/KWallet).
+Linux with a graphical desktop (Wayland or X11). KDE Plasma and GNOME integration includes importing system places; this is not a guarantee for every desktop/distribution combination. The Tauri shell uses GTK 3 and WebKitGTK 4.1. AppImage execution may require FUSE 2, or extraction on systems without FUSE. RAR browsing uses the 7-Zip shipped in the AppImage; other builds need an installed `7z` or `unrar` helper. Persistent remote credentials use the Linux desktop keyring (Secret Service/KWallet). Video thumbnails need `ffmpeg` on the system.
 
-Enable the notification-area icon in Settings → System (off by default). Closing hides the window in the tray, and on X11 so does minimizing; use its Open/Quit menu. On Wayland (KDE Plasma, GNOME) minimizing keeps the normal task bar entry, because the compositor does not tell the app that the window was minimized. If tray creation fails, Settings shows a hint and the window minimizes normally. GNOME may require an AppIndicator extension. Settings also lets you add or remove the user-local start-menu entry; the startup prompt appears at most three times. Windows and macOS are not supported targets here.
+Enable the notification-area icon in Settings → System (off by default). Closing hides the window in the tray, and on X11 so does minimizing; use its Open/Quit menu. On Wayland (KDE Plasma, GNOME) minimizing keeps the normal task bar entry, because the compositor does not tell the app that the window was minimized. If tray creation fails, Settings shows a hint and the window minimizes normally. GNOME may require an AppIndicator extension. Settings also lets you add or remove the user-local start-menu entry; the startup prompt appears at most three times.
 
 ## Is it safe to install?
 
-The source is available for inspection. The release workflow is configured to sign the final AppImage for updater verification; this does not establish that signing has run successfully. An AppImage is executable software, not a sandbox. Download only from a source you trust. The draft-release workflow generates `SHA256SUMS`:
+The source is available for inspection, and the shipped dependencies are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). Release assets are built by the GitHub Actions release workflow. The workflow signs each AppImage with the Tauri updater key and publishes a `latest.json` and a `SHA256SUMS` file next to the downloads. The in-app updater verifies that signature before it installs an update; the AppImage download itself is not signed in a way your system checks.
+
+An AppImage is executable software, not a sandbox. Download only from the official release page. To check a download against the checksum file:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Run this in the directory containing the checksum file and downloaded assets. A matching checksum detects changes relative to that file; it does not prove publisher identity or absence of bugs. Keep backups when testing file operations. Report vulnerabilities through [SECURITY.md](SECURITY.md).
+Run this in the directory containing the checksum file and downloaded assets. A matching checksum detects a damaged or changed download; because the checksum file comes from the same page, it does not prove publisher identity or absence of bugs. Keep backups when testing file operations. Report vulnerabilities through [SECURITY.md](SECURITY.md).
 
 ## Updates
 
-Settings → Updates shows the installed version and offers a manual check with its result and time. The optional startup check runs once without blocking the app. An available update shows a banner with release notes, Update and Later; Later suppresses that version until a newer one arrives (a manual check shows it again). Installation requires an explicit click and no active file jobs. AppImage updates show progress, support cancellation before installation, and restart after installation. Other launch formats open the release page instead. The release workflow signs the final repacked AppImage and requires a signing key before generating `latest.json`. The interface and startup checks are connected; native installation and tray behavior still need live verification.
+Settings → Info & Help shows the installed version and offers a manual check. An optional startup check runs once without blocking the app. An available update shows a banner with release notes, Update and Later; Later suppresses that version until a newer one arrives. Installation requires an explicit click and no active file jobs. AppImage updates show progress, can be cancelled before installation, and restart Dualfile afterwards. Other launch formats open the release page instead.
 
 ## Keyboard shortcuts
 
-Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); file-list shortcuts depend on focus. The palette shortcut is handled by `CommandPalette.tsx`.
+Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound in Settings → Keyboard, and file-list shortcuts depend on focus.
 
 | Key | Action |
 |---|---|
 | Tab | Switch pane |
+| Enter / Backspace / Alt+Up | Open / parent folder / parent folder |
+| Alt+Left / Alt+Right | Back / forward |
+| Insert or Space | Toggle selection |
+| `+` / `-` / `*` | Select by pattern / deselect by pattern / invert selection |
+| Ctrl+A | Select all |
 | F2 / Shift+F6 | Rename |
 | F3 / Ctrl+Q | Viewer / quick view |
+| F4 | Edit |
 | F5 / F6 | Copy / move |
-| F7 | New folder |
-| Shift+F7 | New empty file |
+| F7 / Shift+F7 | New folder / new empty file |
 | F8 / Delete | Move to trash |
 | Shift+F8 / Shift+Delete | Permanent deletion dialog |
-| Ctrl+T / Ctrl+W | New / close tab |
+| F9 / Shift+F9 | Show or hide sidebar / switch icon rail |
+| Ctrl+T / Ctrl+W / Ctrl+Tab | New / close / next tab |
+| Alt+1 … Alt+9 | Open bookmark 1 to 9 |
+| Ctrl+L | Edit path |
+| Ctrl+R / Ctrl+H | Refresh / show hidden files |
+| Ctrl+U | Swap panes |
 | Ctrl+Z | Undo |
-| Ctrl+M | Batch rename |
-| Ctrl+Shift+D | Compare directories |
-| Alt+Up | Parent directory |
+| Ctrl+M | Multi-rename |
+| Ctrl+Shift+P | Pack |
+| Ctrl+Shift+D / Ctrl+Shift+F | Compare directories / compare files |
+| Ctrl+Shift+1 / Ctrl+Shift+2 | Details / thumbnail view |
+| Ctrl+` | Terminal |
+| Ctrl+D | Add folder to / remove it from Places |
 | Ctrl+K | Command palette |
 
 ## Documentation
 
 - [Changelog](CHANGELOG.md), [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md).
-- [Third-party license inventory](THIRD-PARTY-LICENSES.md) — complete (no UNKNOWN entries). Regenerate with `scripts/gen-third-party.py`; Rust licenses come from the local Cargo registry cache (populated by a build) or a `--vendor` mirror.
+- [Third-party license inventory](THIRD-PARTY-LICENSES.md). Regenerate with `scripts/gen-third-party.py`; Rust licenses come from the local Cargo registry cache (populated by a build) or a `--vendor` mirror.
 
 ## Contributing
 
 Bug reports and proposals are welcome in English through [GitHub Issues](https://github.com/Bexxs75/dualfile/issues). Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Remove private data from examples and screenshots.
 
-## Status and roadmap
+## Status
 
-The original plan covers the core, viewer, batch rename, archives, comparison, remote connections. Implementations now exist for these areas, followed by background jobs, disk tools, system-place imports, native SMB and the command palette. The `0.1.0` version is a development baseline, not a claim of a published stable release.
-
-Next release work includes validated packaging, complete license metadata and final screenshots. Native updater/tray verification remains outstanding. The new CI and draft-release workflows have not yet run.
+Dualfile is in active development; the current version is shown by the Release badge above, and the [changelog](CHANGELOG.md) lists every change. Releases are built and signed by CI, and the CI workflow on `main` currently passes. Dualfile is still young software, so keep backups of important data and report anything that surprises you.
 
 ## Tech stack
 
