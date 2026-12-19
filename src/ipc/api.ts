@@ -156,6 +156,8 @@ export interface DualfileApi extends SystemApi {
   homeDir(): Promise<string>;
   checkExclusionPattern(pattern: string, kind: "glob" | "marker"): Promise<GlobIssue | null>;
   exclusionStatus(roots: string[]): Promise<ExclusionStatus>;
+  checkFileContent(path: string, request: number): Promise<import("./types").FileKindId | null>;
+  cancelFileContent(request: number): Promise<void>;
   detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
   copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer

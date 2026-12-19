@@ -1330,7 +1330,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function openProperties(w: WinIdx = get().active): void {
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
-    dispatch({ type: "dialog", dialog: { kind: "properties", entry, path: joinPath(activeTabOf(get(), w).path, entry.name) } });
+    dispatch({ type: "dialog", dialog: { kind: "properties", entry, multiple: selectionOf(w).selected.size > 1, path: joinPath(activeTabOf(get(), w).path, entry.name) } });
   }
 
   async function editFocused(): Promise<void> {

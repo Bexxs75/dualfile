@@ -58,6 +58,8 @@ const COMMANDS: &[&str] = &[
     "home_dir",
     "copy",
     "check_names",
+    "check_file_content",
+    "cancel_file_content",
     "detect_file_kinds",
     "check_exclusion_pattern",
     "exclusion_status",

@@ -71,7 +71,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
         <PackDialog sourceNames={dialog.sourceNames} destination={dialog.destination} existing={dialog.existing} suggestion={dialog.suggestion} />
       ) : null}
       {dialog?.kind === "archiveError" ? <ArchiveErrorDialog path={dialog.path} message={dialog.message} external={dialog.external} /> : null}
-      {dialog?.kind === "properties" ? <PropertiesDialog entry={dialog.entry} path={dialog.path} /> : null}
+      {dialog?.kind === "properties" ? <PropertiesDialog key={dialog.path} {...dialog} /> : null}
       {dialog?.kind === "pattern" ? <PatternDialog mode={dialog.mode} w={dialog.w} /> : null}
       {dialog?.kind === "history" ? <UndoHistory /> : null}
       {dialog?.kind === "connections" ? <ConnectionsDialog entry={dialog.entry} api={api} onClose={() => controller.closeDialog()} /> : null}

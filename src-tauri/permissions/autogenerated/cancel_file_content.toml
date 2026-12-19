@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-file-content"
+description = "Enables the cancel_file_content command without any pre-configured scope."
+commands.allow = ["cancel_file_content"]
+
+[[permission]]
+identifier = "deny-cancel-file-content"
+description = "Denies the cancel_file_content command without any pre-configured scope."
+commands.deny = ["cancel_file_content"]

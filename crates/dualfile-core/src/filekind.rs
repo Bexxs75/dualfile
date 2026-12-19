@@ -925,6 +925,27 @@ pub fn sniff(head: &[u8]) -> Option<Signature> {
         .find_map(|(sig, check)| check(head).then_some(*sig))
 }
 
+/// Explicit single-file check. An unknown signature must never inherit the suffix.
+pub fn check_content(
+    vfs: &dyn crate::vfs::Vfs,
+    path: &crate::vfs::VPath,
+    cancelled: impl Fn() -> bool,
+) -> crate::Result<Option<FileKind>> {
+    let checkpoint = || {
+        if cancelled() {
+            Err(crate::Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    checkpoint()?;
+    vfs.stat_file(path)?;
+    checkpoint()?;
+    let head = vfs.read_range(path, 0, HEAD_BYTES)?;
+    checkpoint()?;
+    Ok(sniff(&head).map(|signature| signature.kind))
+}
+
 pub fn classify(name: &str, head: Option<&[u8]>) -> Classified {
     let ext = kind_by_extension(name);
     let fallback = Classified {
@@ -1412,6 +1433,30 @@ mod tests {
         // Simulate the fstat device IDs of a parent and a separately bound file.
         assert!(!same_device(1, 2));
         assert!(same_device(1, 1));
+    }
+
+    #[test]
+    fn explicit_check_uses_only_the_first_512_bytes() {
+        use crate::vfs::{LocalVfs, VPath};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("wrong.jpg");
+        let path = VPath::local(&file).unwrap();
+        let check = |bytes: &[u8]| {
+            std::fs::write(&file, bytes).unwrap();
+            check_content(&LocalVfs, &path, || false).unwrap()
+        };
+        assert_eq!(check(b""), None);
+        assert_eq!(check(b"%PDF-1.7"), Some(Document));
+        let mut bytes = vec![b' '; 512];
+        bytes[..5].copy_from_slice(b"solid");
+        bytes[507..].copy_from_slice(b"facet");
+        assert_eq!(check(&bytes), Some(Model3d));
+        bytes.insert(5, b' ');
+        assert_eq!(check(&bytes), None);
+        assert!(matches!(
+            check_content(&LocalVfs, &path, || true),
+            Err(crate::Error::Cancelled)
+        ));
     }
 
     #[cfg(target_os = "linux")]

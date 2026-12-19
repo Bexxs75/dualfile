@@ -2775,6 +2775,15 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const { rulesActive, rulesInvalid } = compileExclusions(settings?.exclusions ?? defaultExclusions, paths).tally;
       return { rulesActive, rulesInvalid };
     },
+    async checkFileContent(path) {
+      const { node, name } = regularFile(path);
+      if (node.entry.error) throw new CoreError("Zugriff verweigert", "permission");
+      const hex = options.heads?.[resolvePath(path)];
+      const bytes = hex === undefined ? mockFileBytes(name, node.entry.size, 0, 512) : decodeHead(hex.slice(0, 1024));
+      const match = classifyKind("", bytes);
+      return match.byContent ? match.kind : null;
+    },
+    async cancelFileContent() {},
     async detectFileKinds(dir, names) {
       if (names.length > 200 || names.some(name => !name || name === "." || name === ".." ||
         /[\/\0]/u.test(name) || new TextEncoder().encode(name).length > 255)) {

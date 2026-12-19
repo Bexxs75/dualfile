@@ -65,7 +65,7 @@ export type Dialog =
   | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
   | { kind: "archiveError"; path: string; message: string; external: boolean }
-  | { kind: "properties"; entry: Entry; path: string }
+  | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
   | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
