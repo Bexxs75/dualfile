@@ -1,4 +1,9 @@
-//! One durable intent per copy. Recovery is deliberately read-only.
+//! One durable intent per copy. Listing is read-only. Cleanup requires an inactive intent.
+use super::{run::linux::open_directory, transfer::Stamp};
+use crate::filekind::{Location, MountTable};
+use rustix::fs::{
+    flock, openat, statat, unlinkat, AtFlags, FileType, FlockOperation, Mode, OFlags,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -9,6 +14,8 @@ use std::{
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct InterruptedMove {
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     #[serde(default)]
     both: bool,
     source: PathBuf,
@@ -37,32 +44,86 @@ fn directory() -> io::Result<PathBuf> {
     Ok(base.join("dualfile/moves"))
 }
 
-pub fn interrupted_moves() -> Vec<InterruptedMove> {
-    let Ok(dir) = directory().and_then(fs::read_dir) else {
-        return vec![];
-    };
-    let mounts = crate::filekind::MountTable::current();
-    dir.flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+#[derive(Serialize, Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    entry: InterruptedMove,
+    // Legacy records can be discarded explicitly, but cannot prove a retry.
+    #[serde(default)]
+    source_stamp: Option<Stamp>,
+}
+
+fn ids() -> impl Iterator<Item = String> {
+    directory()
+        .and_then(fs::read_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
         .filter_map(|e| {
-            serde_json::from_reader(crate::scan_fs::open_file(&e.path()).ok()?.take(128 * 1024))
-                .ok()
+            let name = e.file_name();
+            Some(name.to_str()?.strip_suffix(".json")?.to_owned())
         })
-        .map(|mut entry: InterruptedMove| {
+}
+
+pub fn interrupted_moves() -> Vec<InterruptedMove> {
+    let mounts = MountTable::current();
+    ids()
+        .filter_map(|id| {
+            let (_, record) = Intent::load(&id).ok()?;
+            let mut entry = record.entry;
+            entry.id = id;
             entry.both = [&entry.source, &entry.target].iter().all(|p| {
                 mounts
                     .as_ref()
-                    .is_some_and(|table| table.location(p) == crate::filekind::Location::Local)
+                    .is_some_and(|table| table.location(p) == Location::Local)
                     && crate::scan_fs::metadata(p).is_ok()
             });
-            entry
+            Some(entry)
         })
         .collect()
 }
 
+fn private_directory(directory: &File) -> io::Result<()> {
+    let meta = directory.metadata()?;
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+pub fn discard_interrupted_move(id: &str) -> io::Result<()> {
+    let (intent, record) = Intent::load(id)?;
+    let entry = record.entry;
+    let parent = entry.target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mounts = MountTable::current().ok_or(io::ErrorKind::PermissionDenied)?;
+    if mounts.location(parent) != Location::Local {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let dir = File::from(open_directory(parent).map_err(|_| io::ErrorKind::PermissionDenied)?);
+    intent.cleanup(&entry, &dir)
+}
+
+pub(super) fn complete_retries(source: &Path, target: &Path, stamp: Stamp, dir: &File) {
+    for id in ids() {
+        let Ok((intent, record)) = Intent::load(&id) else {
+            continue;
+        };
+        if record.entry.source == source
+            && record.entry.target == target
+            && record.source_stamp == Some(stamp)
+        {
+            // A cleanup failure must leave the record available for manual recovery.
+            let _ = intent.cleanup(&record.entry, dir);
+        }
+    }
+}
+
 // Pin each component and sync new directory entries before relying on them.
 fn open_state(dir: &Path) -> io::Result<File> {
-    use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
+    use rustix::fs::{mkdirat, CWD};
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut fd = File::from(openat(CWD, "/", flags, Mode::empty())?);
     for part in dir.components() {
@@ -95,35 +156,33 @@ pub(super) struct Intent {
     pub temp: String,
 }
 impl Intent {
-    pub fn begin(source: &Path, target: &Path) -> io::Result<Self> {
+    pub fn begin(source: &Path, target: &Path, stamp: Stamp) -> io::Result<Self> {
         let dir = directory()?;
         let directory = open_state(&dir)?;
-        let meta = directory.metadata()?;
-        if !meta.is_dir()
-            || meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        private_directory(&directory)?;
         let mut bytes = [0; 16];
         File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let id = format!("{:032x}", u128::from_le_bytes(bytes));
         let name = format!("{id}.json");
         let temp = format!(".dualfile-part-{id}");
-        let record = InterruptedMove {
-            both: false,
-            source: source.into(),
-            target: target.into(),
-            temporary: target.with_file_name(&temp),
+        let record = Record {
+            source_stamp: Some(stamp),
+            entry: InterruptedMove {
+                id: String::new(),
+                both: false,
+                source: source.into(),
+                target: target.into(),
+                temporary: target.with_file_name(&temp),
+            },
         };
         let data = serde_json::to_vec(&record)?;
-        use rustix::fs::{openat, Mode, OFlags};
         let mut file = File::from(openat(
             &directory,
             name.as_str(),
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?);
+        flock(&file, FlockOperation::NonBlockingLockExclusive)?;
         file.write_all(&data)?;
         file.sync_all()?;
         directory.sync_all()?;
@@ -134,20 +193,85 @@ impl Intent {
             temp,
         })
     }
-    pub fn finish(self) {
-        use rustix::fs::{fstat, statat, unlinkat, AtFlags};
-        let Ok(current) = statat(
+    fn load(id: &str) -> io::Result<(Self, Record)> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let directory =
+            File::from(open_directory(&directory()?).map_err(|_| io::ErrorKind::PermissionDenied)?);
+        private_directory(&directory)?;
+        let name = format!("{id}.json");
+        let file = File::from(openat(
+            &directory,
+            name.as_str(),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.nlink() != 1
+            || meta.mode() & 0o077 != 0
+            || meta.len() > 128 * 1024
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+        let record = serde_json::from_reader((&file).take(128 * 1024))?;
+        Ok((
+            Self {
+                directory,
+                file,
+                name,
+                temp: format!(".dualfile-part-{id}"),
+            },
+            record,
+        ))
+    }
+
+    fn cleanup(self, entry: &InterruptedMove, dir: &File) -> io::Result<()> {
+        let name = self.temp.as_str();
+        if !entry.source.is_absolute()
+            || !entry.target.is_absolute()
+            || entry.target.file_name().is_none()
+            || entry.temporary != entry.target.with_file_name(name)
+            || [&entry.source, &entry.target]
+                .iter()
+                .any(|p| p.file_name() == Some(name.as_ref()))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(m)
+                if FileType::from_raw_mode(m.st_mode) == FileType::RegularFile
+                    && m.st_uid == rustix::process::geteuid().as_raw()
+                    && m.st_mode & 0o7777 == 0o600
+                    && m.st_nlink == 1 =>
+            {
+                unlinkat(dir, name, AtFlags::empty())?;
+                dir.sync_all()?;
+            }
+            Err(rustix::io::Errno::NOENT) => (),
+            _ => return Err(io::ErrorKind::PermissionDenied.into()),
+        }
+        self.finish()
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        let current = statat(
             &self.directory,
             self.name.as_str(),
             AtFlags::SYMLINK_NOFOLLOW,
-        ) else {
-            return;
-        };
-        if fstat(&self.file)
-            .is_ok_and(|own| own.st_dev == current.st_dev && own.st_ino == current.st_ino)
-            && unlinkat(&self.directory, self.name.as_str(), AtFlags::empty()).is_ok()
-        {
-            let _ = self.directory.sync_all();
+        )?;
+        let own = rustix::fs::fstat(&self.file)?;
+        if own.st_dev != current.st_dev || own.st_ino != current.st_ino {
+            return Err(io::ErrorKind::InvalidData.into());
         }
+        unlinkat(&self.directory, self.name.as_str(), AtFlags::empty())?;
+        self.directory.sync_all()
     }
 }

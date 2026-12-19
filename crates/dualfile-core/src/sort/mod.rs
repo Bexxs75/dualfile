@@ -1,7 +1,7 @@
 //! Local file sorting uses a read-only plan and an explicitly selected subset.
 mod date;
 mod journal;
-pub use journal::{interrupted_moves, InterruptedMove};
+pub use journal::{discard_interrupted_move, interrupted_moves, InterruptedMove};
 mod plan;
 mod rules;
 mod run;

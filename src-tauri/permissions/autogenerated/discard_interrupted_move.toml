@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discard-interrupted-move"
+description = "Enables the discard_interrupted_move command without any pre-configured scope."
+commands.allow = ["discard_interrupted_move"]
+
+[[permission]]
+identifier = "deny-discard-interrupted-move"
+description = "Denies the discard_interrupted_move command without any pre-configured scope."
+commands.deny = ["discard_interrupted_move"]

@@ -109,6 +109,7 @@ export interface MockOptions {
   /** Uhr für neu angelegte Einträge (Millisekunden seit 1970). */
   now?: () => number;
   initialSettings?: Settings;
+  interruptedMoves?: Awaited<ReturnType<DualfileApi["loadSettings"]>>["interruptedMoves"];
   /**
    * Legt im persönlichen Ordner `Ansicht/` Beispieldateien für den Lister an (echte PNG-/WAV-Dateien,
    * SVG, Text in mehreren Kodierungen, Binärdatei, sehr große Text-, Bild- und Videodatei). Standard
@@ -1040,6 +1041,7 @@ const MOCK_LOG = [
 ].join("\n");
 
 export function createMockApi(options: MockOptions = {}): MockApi {
+  const interruptedMoves = structuredClone(options.interruptedMoves ?? []);
   const unmountedSystemPlaces = new Set<string>();
   const home = normalize(options.home ?? "/home/demo");
   const places: import("./types").PlacesSnapshot = {
@@ -3417,7 +3419,14 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return [...statuses.values()].map((s) => structuredClone(s));
     },
 
+    async discardInterruptedMove(id) {
+      const index = interruptedMoves.findIndex(entry => entry.id === id);
+      if (index < 0) throw new CoreError("Unterbrochene Verschiebung nicht gefunden", "notFound");
+      interruptedMoves.splice(index, 1);
+    },
+
     async loadSettings() {
+      const recovery = interruptedMoves.length ? { interruptedMoves: structuredClone(interruptedMoves) } : {};
       if (!settings) {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
@@ -3438,9 +3447,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
         };
-        return { settings: fresh, outcome: { kind: "fresh" as const } };
+        return { ...recovery, settings: fresh, outcome: { kind: "fresh" as const } };
       }
-      return { settings: structuredClone({ ...settings, exclusions: settings.exclusions ?? defaultExclusions }), outcome: { kind: "loaded" as const } };
+      return { ...recovery, settings: structuredClone({ ...settings, exclusions: settings.exclusions ?? defaultExclusions }), outcome: { kind: "loaded" as const } };
     },
 
     async saveSettings(next): Promise<void> {

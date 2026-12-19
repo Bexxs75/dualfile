@@ -24,6 +24,7 @@ export interface PaneListing {
 }
 
 export interface Toast {
+  interruptedMoveId?: string;
   id: number;
   text: string;
   kind: "info" | "error";
@@ -362,7 +363,7 @@ export type Action =
   | { type: "conflictDone"; jobId: number }
   | { type: "dialog"; dialog: Dialog | null }
   | { type: "menu"; menu: ContextMenuState | null }
-  | { type: "toastAdd"; text: string; kind: Toast["kind"] }
+  | { type: "toastAdd"; interruptedMoveId?: string; text: string; kind: Toast["kind"] }
   | { type: "toastRemove"; id: number }
   | { type: "drag"; drag: DragState | null }
   | { type: "lister"; lister: ListerState | null }
@@ -565,7 +566,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "toastAdd":
       return {
         ...state,
-        toasts: [...state.toasts.filter((toast, index) => toast.kind === "error" || index >= state.toasts.length - 3), { id: state.nextToastId, text: action.text, kind: action.kind }],
+        toasts: [...state.toasts.filter((toast, index) => toast.kind === "error" || index >= state.toasts.length - 3), { id: state.nextToastId, interruptedMoveId: action.interruptedMoveId, text: action.text, kind: action.kind }],
         nextToastId: state.nextToastId + 1,
       };
     case "toastRemove":

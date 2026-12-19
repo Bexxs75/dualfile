@@ -2237,8 +2237,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       const [{ settings, outcome, interruptedMoves }, home] = await Promise.all([api.loadSettings(), api.homeDir()]);
       if (disposed) return;
       dispatch({ type: "init", settings, outcome, home });
-      for (const { both, ...paths } of interruptedMoves ?? []) {
-        dispatch({ type: "toastAdd", kind: "error", text: tr(both ? "sort.interruptedBoth" : "sort.interrupted", paths) });
+      for (const { id, both, ...paths } of interruptedMoves ?? []) {
+        dispatch({ type: "toastAdd", kind: "error", interruptedMoveId: id, text: tr(both ? "sort.interruptedBoth" : "sort.interrupted", paths) });
       }
       lastVisibleMode = settings.sidebarMode === "icons" ? "icons" : "full";
       syncPlacesVisibility();
@@ -2452,6 +2452,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     setJobsExpanded: (expanded: boolean) => dispatch({ type: "jobsExpanded", expanded }),
     closeJob: (id: number): void => dispatch({ type: "closeJob", id }),
     dismissNotice: (): void => dispatch({ type: "dismissNotice" }),
+    async discardInterruptedMove(id: string, toastId: number) {
+      try {
+        await api.discardInterruptedMove(id);
+        dispatch({ type: "toastRemove", id: toastId });
+      } catch {
+        toast(tr("sort.discardFailed"), "error");
+      }
+    },
     removeToast: (id: number): void => dispatch({ type: "toastRemove", id }),
     saveNow,
     jobKindOf: (id: number): JobKind | undefined => get().jobKinds[id],

@@ -234,6 +234,7 @@ export function createTauriApi(): DualfileApi {
     cancelJob: (id) => call("cancel_job", { id }),
     answerConflict: (jobId, answer) => call("answer_conflict", { jobId, answer }),
     jobs: () => call("jobs"),
+    discardInterruptedMove: (id) => call("discard_interrupted_move", { id }),
     loadSettings: () => call("load_settings"),
     saveSettings: (settings) => call("save_settings", { settings }),
     watch: (paths) => call("watch", { paths }),

@@ -1492,20 +1492,173 @@ mod cross_drive {
         assert_eq!(fs::read(tree.source.join("one.jpg")).unwrap(), b"new data");
         assert!(!tree.target.join("sorted/one.jpg").exists());
     }
-    #[test]
-    fn recovery_never_removes_an_orphan() {
-        let tree = setup();
-        let intent = super::super::journal::Intent::begin(
-            &tree.source.join("one.jpg"),
-            &tree.target.join("one.jpg"),
-        )
-        .unwrap();
-        let temp = tree.target.join(intent.temp);
-        fs::write(&temp, b"partial").unwrap();
-        assert_eq!(interrupted_moves().len(), 1);
-        assert_eq!(fs::read(temp).unwrap(), b"partial");
-        invariant(&tree);
+    fn interrupt(tree: &Tree) -> (String, PathBuf) {
+        FAULT.set(Some(|stage, _, _, _| {
+            if stage == Stage::Verify {
+                panic!("simulated interruption before publication");
+            }
+            Ok(())
+        }));
+        assert!(std::panic::catch_unwind(|| execute(tree)).is_err());
+        FAULT.set(None);
+        let entries = interrupted_moves();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries, interrupted_moves());
+        let id = entries[0].id.clone();
+        let temp = tree.target.join(format!("sorted/.dualfile-part-{id}"));
+        assert_eq!(fs::read(&temp).unwrap(), b"original");
+        (id, temp)
     }
+
+    #[test]
+    fn verified_retry_cleans_interruption() {
+        let tree = setup();
+        let (_, temp) = interrupt(&tree);
+        assert_eq!(execute(&tree).operations.done.len(), 1);
+        assert!(interrupted_moves().is_empty());
+        assert!(!temp.exists());
+        assert!(!tree.source.join("one.jpg").exists());
+        assert_eq!(
+            fs::read(tree.target.join("sorted/one.jpg")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn legacy_entry_requires_explicit_discard() {
+        let tree = setup();
+        let (id, temp) = interrupt(&tree);
+        let journal = tree._temp.path().join(format!("journal/{id}.json"));
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        record.as_object_mut().unwrap().remove("source_stamp");
+        fs::write(journal, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(execute(&tree).operations.done.len(), 1);
+        assert_eq!(interrupted_moves().len(), 1);
+        assert!(temp.is_file());
+        discard_interrupted_move(&id).unwrap();
+        assert!(!temp.exists());
+        assert_eq!(
+            fs::read(tree.target.join("sorted/one.jpg")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn active_copy_cannot_be_discarded() {
+        let tree = setup();
+        FAULT.set(Some(|stage, _, target, _| {
+            if stage == Stage::Verify {
+                let part = fs::read_dir(target.parent().unwrap())
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                let name = part.file_name();
+                let id = name
+                    .to_str()
+                    .unwrap()
+                    .strip_prefix(".dualfile-part-")
+                    .unwrap();
+                assert!(interrupted_moves().is_empty());
+                assert!(discard_interrupted_move(id).is_err());
+                assert!(part.path().is_file());
+            }
+            Ok(())
+        }));
+        assert_eq!(execute(&tree).operations.done.len(), 1);
+        assert!(interrupted_moves().is_empty());
+    }
+
+    #[test]
+    fn failed_verification_does_not_resolve_previous_entry() {
+        let tree = setup();
+        let (id, temp) = interrupt(&tree);
+        FAULT.set(Some(|stage, _, _, _| {
+            if stage == Stage::Verify {
+                return Err(Reason::VerificationFailed);
+            }
+            Ok(())
+        }));
+        assert_eq!(execute(&tree).operations.failed.len(), 1);
+        assert_eq!(interrupted_moves()[0].id, id);
+        assert!(temp.is_file());
+        assert!(tree.source.join("one.jpg").is_file());
+    }
+
+    #[test]
+    fn retry_after_source_change_preserves_interruption() {
+        let tree = setup();
+        let (_, temp) = interrupt(&tree);
+        tree.put("one.jpg", b"modified");
+        assert_eq!(execute(&tree).operations.done.len(), 1);
+        assert_eq!(interrupted_moves().len(), 1);
+        assert_eq!(fs::read(temp).unwrap(), b"original");
+    }
+
+    #[test]
+    fn discard_keeps_source_and_final_target() {
+        let tree = setup();
+        let (id, temp) = interrupt(&tree);
+        let target = tree.target.join("sorted/one.jpg");
+        fs::write(&target, b"other").unwrap();
+        assert!(discard_interrupted_move(&format!("../{id}")).is_err());
+        discard_interrupted_move(&id).unwrap();
+        assert!(interrupted_moves().is_empty());
+        assert!(!temp.exists());
+        assert_eq!(fs::read(tree.source.join("one.jpg")).unwrap(), b"original");
+        assert_eq!(fs::read(target).unwrap(), b"other");
+    }
+
+    #[test]
+    fn reject_symlink_and_foreign_temporary_path() {
+        let tree = setup();
+        let (id, temp) = interrupt(&tree);
+        let foreign = tree.source.join(temp.file_name().unwrap());
+        fs::rename(&temp, &foreign).unwrap();
+        symlink(&foreign, &temp).unwrap();
+        assert!(discard_interrupted_move(&id).is_err());
+        assert!(temp.is_symlink());
+        fs::remove_file(&temp).unwrap();
+        let journal = tree._temp.path().join(format!("journal/{id}.json"));
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        record["temporary"] = json!(foreign);
+        fs::write(journal, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(discard_interrupted_move(&id).is_err());
+        assert_eq!(fs::read(foreign).unwrap(), b"original");
+        assert_eq!(interrupted_moves().len(), 1);
+    }
+
+    #[test]
+    fn tmpfs_below_devtmpfs_is_local_but_unsafe_ancestors_still_block() {
+        let tree = setup();
+        let dev = tree._temp.path().join("dev");
+        fs::create_dir(&dev).unwrap();
+        let shm = dev.join("shm");
+        fs::rename(&tree.source, &shm).unwrap();
+        let tree = Tree {
+            source: shm,
+            ..tree
+        };
+        let rules = [pictures()];
+        for fs in ["devtmpfs", "nfs", "fuse.blob", "unknownfs"] {
+            let mounts = MountTable::parse(&format!(
+                "1 0 0:1 / / rw - ext4 root rw\n2 1 0:2 / {} rw - {fs} dev rw\n3 2 0:3 / {} rw - tmpfs shm rw\n",
+                dev.display(), tree.source.display()
+            )).unwrap();
+            let mut request = tree.request(&rules);
+            request.mounts = Some(&mounts);
+            let plan = plan(&request, &JobHandle::silent()).unwrap();
+            let expected = if fs == "devtmpfs" {
+                Outcome::Move
+            } else {
+                Outcome::Blocked(Reason::DifferentDrive)
+            };
+            assert_eq!(plan.rows[0].outcome, expected);
+        }
+    }
+
     #[test]
     fn undo_requires_checksum_and_vacancy() {
         let tree = setup();

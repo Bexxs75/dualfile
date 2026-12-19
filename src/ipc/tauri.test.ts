@@ -128,6 +128,7 @@ describe("Befehle: Name und Argumentform", () => {
     ["appConfirmClose", (a) => a.appConfirmClose(), "app_confirm_close", undefined],
     ["answerItemError", (a) => a.answerItemError(4, "retry"), "answer_item_error", { jobId: 4, decision: "retry" }],
     ["jobs", (a) => a.jobs(), "jobs", undefined],
+    ["discardInterruptedMove", (a) => a.discardInterruptedMove("abc"), "discard_interrupted_move", { id: "abc" }],
     ["loadSettings", (a) => a.loadSettings(), "load_settings", undefined],
     ["watch", (a) => a.watch(["/a", "/b"]), "watch", { paths: ["/a", "/b"] }],
     ["fileInfo", (a) => a.fileInfo("/a/x.txt"), "file_info", { path: "/a/x.txt" }],

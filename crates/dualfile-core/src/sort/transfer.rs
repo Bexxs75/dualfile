@@ -110,7 +110,8 @@ fn still_named(path: &Path, dir: &File) -> bool {
         .zip(sys::fstat(dir).ok())
         .is_some_and(|(a, b)| a.st_dev == b.st_dev && a.st_ino == b.st_ino)
 }
-fn stamp(m: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64, u64) {
+pub(super) type Stamp = (u64, u64, u64, i64, i64, i64, i64, u64);
+fn stamp(m: &Metadata) -> Stamp {
     (
         m.dev(),
         m.ino(),
@@ -203,7 +204,7 @@ pub(crate) fn move_verified(
         Ok(())
     };
     stage(Stage::BeforeCopy)?;
-    let intent = Intent::begin(src, dst).map_err(|_| Reason::JournalFailed)?;
+    let intent = Intent::begin(src, dst, stamp(&meta)).map_err(|_| Reason::JournalFailed)?;
     let temp = pinned(&b, intent.temp.as_ref());
     let mut owned = None;
     let mut published = false;
@@ -362,7 +363,10 @@ pub(crate) fn move_verified(
         return Err(Reason::CleanupFailed);
     }
     if (!published && b.sync_all().is_ok()) || (published && a.sync_all().is_ok()) {
-        intent.finish()
+        let _ = intent.finish();
+        if published && result.is_ok() {
+            super::journal::complete_retries(src, dst, stamp(&meta), &b);
+        }
     }
     result
 }

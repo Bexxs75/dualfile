@@ -349,6 +349,15 @@ pub async fn jobs(state: Shared<'_>) -> Result<Vec<JobStatusDto>, UiError> {
 }
 
 #[tauri::command]
+pub async fn discard_interrupted_move(state: Shared<'_>, id: String) -> Result<(), UiError> {
+    run(state, move |_| {
+        dualfile_core::sort::discard_interrupted_move(&id)
+            .map_err(|_| UiError::new("cleanupFailed", "Could not discard interrupted move"))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn load_settings(state: Shared<'_>) -> Result<LoadedSettingsDto, UiError> {
     run(state, |s| Ok(s.load_settings())).await
 }

@@ -93,6 +93,7 @@ const COMMANDS: &[&str] = &[
     "answer_conflict",
     "jobs",
     "load_settings",
+    "discard_interrupted_move",
     "save_settings",
     "watch",
     "file_info",

@@ -414,6 +414,7 @@ pub fn run() {
             commands::answer_conflict,
             commands::jobs,
             commands::load_settings,
+            commands::discard_interrupted_move,
             commands::save_settings,
             commands::watch,
             commands::file_info,

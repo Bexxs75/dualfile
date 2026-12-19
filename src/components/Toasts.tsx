@@ -1,6 +1,31 @@
+import { useState } from "react";
 import { useAppState, useController, useT } from "../app/context";
 
 import { UndoToast } from "./UndoToast";
+
+function DiscardMove({ id, toastId }: { id: string; toastId: number }) {
+  const controller = useController();
+  const tr = useT();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <span onClick={(event) => event.stopPropagation()}>
+      {confirm ? (
+        <>
+          {tr("sort.discardPrompt")}
+          <button className="tb" disabled={busy} onClick={() => setConfirm(false)}>{tr("action.cancel")}</button>
+          <button className="tb" disabled={busy} onClick={async () => {
+            setBusy(true);
+            await controller.discardInterruptedMove(id, toastId);
+            setBusy(false);
+          }}>{tr("sort.discardConfirm")}</button>
+        </>
+      ) : (
+        <button className="tb" onClick={() => setConfirm(true)}>{tr("sort.discard")}</button>
+      )}
+    </span>
+  );
+}
 
 export function Toasts() {
   const undoToast = useAppState((state) => state.undoToast);
@@ -17,7 +42,8 @@ export function Toasts() {
           role={toast.kind === "error" ? "alert" : "status"}
           onClick={() => controller.removeToast(toast.id)}
         >
-          {toast.text}
+          {toast.text}{" "}
+          {toast.interruptedMoveId ? <DiscardMove id={toast.interruptedMoveId} toastId={toast.id} /> : null}
           {toast.kind === "error" ? (
             <button
               className="tb"

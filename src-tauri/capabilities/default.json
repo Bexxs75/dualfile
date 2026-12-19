@@ -78,6 +78,7 @@
     "allow-answer-conflict",
     "allow-jobs",
     "allow-load-settings",
+    "allow-discard-interrupted-move",
     "allow-save-settings",
     "allow-watch",
     "allow-file-info",
