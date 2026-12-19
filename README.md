@@ -20,6 +20,8 @@
 - **One view for everything you work with.** Local folders, archives (ZIP, 7Z, TAR, RAR) and servers (SFTP, FTP/FTPS, SMB, WebDAV) open in the same two panes, so copying between local folders and servers is just F5.
 - **Keyboard first, at home on modern Linux.** Function keys, rebindable shortcuts and a command palette; runs on Wayland and X11 with KDE Plasma and GNOME. MIT-licensed, with a Rust core.
 
+<p align="center"><img src="docs/screenshots/demo.gif" alt="Dualfile demo: photos are selected in the left pane with Space, F5 copies them to an SFTP server in the right pane, and the copy runs as a background job with progress while the user keeps working."></p>
+
 ## Screenshots
 
 <p align="center"><img src="docs/screenshots/dual-pane.png" alt="Dualfile main window: two file panes with tabs, a toolbar with command palette and a function-key bar"></p>
