@@ -11,6 +11,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 ### Changed
 
 - Local network discovery uses built-in mDNS when Avahi is unavailable. The connection editor prefers the advertised hostname and falls back to the IP address if the name cannot be resolved (#31).
+- Sort files by rule across local drives with verified copies, interruption notices and checksum-checked undo (#127).
 
 ## [0.7.2] - 2026-12-18
 

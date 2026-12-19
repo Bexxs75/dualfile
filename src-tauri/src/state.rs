@@ -1971,6 +1971,7 @@ impl AppState {
     pub fn load_settings(&self) -> LoadedSettingsDto {
         let (loaded, outcome) = self.load_core_settings();
         LoadedSettingsDto {
+            interrupted_moves: dualfile_core::sort::interrupted_moves(),
             settings: SettingsDto::from(&loaded),
             outcome: outcome.into(),
         }

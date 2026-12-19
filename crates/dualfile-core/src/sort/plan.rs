@@ -70,7 +70,15 @@ pub enum Outcome {
     Blocked(Reason),
 }
 
+impl SortRow {
+    pub(super) fn leaf(&self) -> &str {
+        self.name.rsplit('/').next().unwrap()
+    }
+}
 pub struct SortRow {
+    pub cross_drive: bool,
+    pub symlink: bool,
+    pub(super) snapshot: Meta,
     pub name: String,
     pub size: u64,
     pub modified: Option<SystemTime>,
@@ -84,6 +92,11 @@ pub struct SortRow {
 }
 
 pub struct SortPlan {
+    pub free_bytes: Option<u64>,
+    pub(super) target_mount: Option<u64>,
+    pub(super) exclusions: Option<ExclusionSet>,
+    pub(super) settings: Option<ExclusionSettings>,
+    pub(super) folders: BTreeMap<PathBuf, (u64, u64)>,
     pub resolved_source: VPath,
     pub resolved_target: VPath,
     pub(super) source_identity: Option<(u64, u64)>,
@@ -184,7 +197,19 @@ pub(super) fn plan_with_limits(
         ..*request
     };
 
+    let target_mount = super::run::mount_id(target);
+    let source_mount = super::run::mount_id(source);
+    let cross = target_mount.is_some() && target_mount != source_mount;
+    #[cfg(test)]
+    let cross = cross || FORCE_COPY.get();
+    let local = filekind::local_for_content(&resolved_source, request.mounts)
+        && filekind::local_for_content(&resolved_target, request.mounts);
     let mut plan = SortPlan {
+        free_bytes: super::transfer::available(target),
+        exclusions: exclusions.cloned(),
+        settings: request.exclusion_settings.cloned(),
+        folders: BTreeMap::new(),
+        target_mount,
         source_identity: scan_fs::metadata(source)
             .ok()
             .filter(|meta| meta.dir)
@@ -298,9 +323,15 @@ pub(super) fn plan_with_limits(
     let mut seen = 0;
     let mut destinations: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let source_device = plan.source_identity.map(|id| id.0);
-    let source_mount = super::run::mount_id(source);
+
     let children = scan_fs::children(source).map_err(|error| from_io("sortPlan", source, error))?;
-    for child in children {
+    let mut checked = HashSet::new();
+    let mut pending = vec![children];
+    while let Some(children) = pending.last_mut() {
+        let Some(child) = children.next() else {
+            pending.pop();
+            continue;
+        };
         if job.checkpoint() || expired() {
             plan.truncated = Some(Truncated::Time);
             break;
@@ -312,10 +343,12 @@ pub(super) fn plan_with_limits(
             }
             continue;
         };
-        if selected.as_ref().is_some_and(|names| !names.contains(name)) {
+        let relative = child.strip_prefix(source).unwrap();
+        let top = child.parent() == Some(source);
+        if top && selected.as_ref().is_some_and(|names| !names.contains(name)) {
             continue;
         }
-        seen += 1;
+        seen += usize::from(top);
         if name.starts_with('.') {
             plan.skipped.hidden += 1;
             continue;
@@ -324,21 +357,58 @@ pub(super) fn plan_with_limits(
             plan.skipped.special += 1;
             continue;
         };
-        if !meta.file {
-            if meta.dir {
-                plan.skipped.folders += 1;
-            } else if std::fs::symlink_metadata(&child).is_ok_and(|meta| meta.is_symlink()) {
-                plan.skipped.links += 1;
-            } else {
-                plan.skipped.special += 1;
-            }
-            continue;
-        }
+        let link = !meta.file && std::fs::symlink_metadata(&child).is_ok_and(|m| m.is_symlink());
         if exclusions.is_some_and(|set| {
             source_roots
                 .iter()
-                .any(|root| set.entry(root, Path::new(name), false).is_some())
-        }) || IgnoreFile::hit(&ignores, &child, false).is_some()
+                .any(|root| set.entry(root, relative, meta.dir).is_some())
+        }) || IgnoreFile::hit(&ignores, &child, meta.dir).is_some()
+        {
+            plan.skipped.excluded += 1;
+            continue;
+        }
+        if meta.dir {
+            if cross
+                && local
+                && selected.is_some()
+                && super::run::mount_id(&child) == source_mount
+                && pending.len() < 64
+                && plan.folders.len() < PLAN_ROW_LIMIT
+                && allowed(
+                    exclusions,
+                    request.source_dir.path(),
+                    source,
+                    relative,
+                    true,
+                    &mut checked,
+                )
+            {
+                if let (Some(id), Ok(entries)) = (meta.identity, scan_fs::children(&child)) {
+                    plan.folders.insert(child.clone(), id);
+                    pending.push(entries);
+                    continue;
+                }
+            }
+            plan.skipped.folders += 1;
+            continue;
+        }
+        if link && !cross {
+            plan.skipped.links += 1;
+            continue;
+        }
+        if !meta.file && !cross {
+            plan.skipped.special += 1;
+            continue;
+        }
+        if !top
+            && !allowed(
+                exclusions,
+                request.source_dir.path(),
+                source,
+                relative,
+                false,
+                &mut checked,
+            )
         {
             plan.skipped.excluded += 1;
             continue;
@@ -354,6 +424,29 @@ pub(super) fn plan_with_limits(
             #[cfg(test)]
             &mut plan.capture_reads,
         );
+        row.cross_drive = cross;
+        row.symlink = link;
+        row.preview_allowed &= meta.file;
+        if !top {
+            row.name = relative.to_str().unwrap().into();
+            if let Some(dir) = &mut row.target_dir {
+                dir.push('/');
+                dir.push_str(relative.parent().unwrap().to_str().unwrap());
+            }
+        }
+        if (!meta.file && !link)
+            || meta.links != 1
+            || (cross
+                && std::fs::symlink_metadata(&child).is_ok_and(|m| {
+                    use std::os::unix::fs::MetadataExt;
+                    m.mode() & 0o6000 != 0 || m.uid() != rustix::process::geteuid().as_raw()
+                }))
+        {
+            row.outcome = Outcome::Blocked(Reason::ProtectedObject)
+        }
+        if row.outcome == Outcome::Move && cross && !local {
+            row.outcome = Outcome::Blocked(Reason::DifferentDrive)
+        }
         if row.outcome == Outcome::Move && validate_name_for(name, access.profile).is_err() {
             row.outcome = Outcome::Blocked(Reason::TargetNameInvalid);
         }
@@ -382,15 +475,15 @@ pub(super) fn plan_with_limits(
             .map_or(0, |names| names.len().saturating_sub(seen));
     }
     for (relative, indices) in destinations {
-        let directory = target.join(relative);
+        let directory = target.join(&relative);
         let keys = indices
             .iter()
-            .map(|&index| name_key(&plan.rows[index].name, plan.profile))
+            .map(|&index| name_key(plan.rows[index].leaf(), plan.profile))
             .collect();
         let facts = target_facts(
             &directory,
-            source_device,
-            source_mount,
+            plan.target_identity.map(|id| id.0).or(source_device),
+            target_mount.or(source_mount),
             access.profile,
             &keys,
             &expired,
@@ -412,12 +505,25 @@ pub(super) fn plan_with_limits(
                 row.target_dir = None;
                 continue;
             }
+            if cross
+                && !allowed(
+                    exclusions,
+                    request.target_root.path(),
+                    target,
+                    &Path::new(&relative).join(row.leaf()),
+                    false,
+                    &mut checked,
+                )
+            {
+                row.outcome = Outcome::Blocked(Reason::Excluded);
+                continue;
+            }
             let reason = match &facts {
                 Err(reason) => Some(*reason),
-                Ok(Some(names)) if names.contains(&name_key(&row.name, access.profile)) => {
+                Ok(Some(names)) if names.contains(&name_key(row.leaf(), access.profile)) => {
                     Some(Reason::TargetExists)
                 }
-                Ok(Some(_)) => match scan_fs::metadata(&directory.join(&row.name)) {
+                Ok(Some(_)) => match scan_fs::metadata(&directory.join(row.leaf())) {
                     Ok(_) => Some(Reason::TargetExists),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(_) => Some(Reason::TargetUnverified),
@@ -434,7 +540,7 @@ pub(super) fn plan_with_limits(
     for row in &mut plan.rows {
         if row.outcome == Outcome::Move {
             let directory = name_key(row.target_dir.as_deref().unwrap(), plan.profile);
-            if !reserved.insert((directory, name_key(&row.name, plan.profile))) {
+            if !reserved.insert((directory, name_key(row.leaf(), plan.profile))) {
                 row.outcome = Outcome::Blocked(Reason::DuplicateTarget);
             }
         }
@@ -533,6 +639,9 @@ fn evaluate(
     #[cfg(test)] reads: &mut usize,
 ) -> SortRow {
     let mut row = SortRow {
+        cross_drive: false,
+        symlink: false,
+        snapshot: meta.clone(),
         name: name.into(),
         size: meta.len,
         modified: meta.modified,
@@ -642,7 +751,10 @@ fn resolve_target(
             DateSource::Modified => date::modified(meta.modified).ok_or(Reason::ModifiedMissing)?,
             DateSource::Exif => {
                 let location = VPath::local(path).map_err(|_| Reason::DateUnreadable)?;
-                if meta.len > 64 << 20 || !filekind::local_for_content(&location, request.mounts) {
+                if !meta.file
+                    || meta.len > 64 << 20
+                    || !filekind::local_for_content(&location, request.mounts)
+                {
                     return Err(Reason::DateUnreadable);
                 }
                 let file = scan_fs::open_file(path).map_err(|_| Reason::DateUnreadable)?;
@@ -676,4 +788,142 @@ fn resolve_target(
         return Err(Reason::TemplateInvalid);
     }
     Ok(target)
+}
+
+// Re-evaluate ancestor rules and project markers, including existing rule-created
+// destination folders. Any unreadable ignore file makes the path ineligible.
+fn allowed(
+    set: Option<&ExclusionSet>,
+    logical: &Path,
+    root: &Path,
+    relative: &Path,
+    is_folder: bool,
+    checked: &mut HashSet<PathBuf>,
+) -> bool {
+    let Some(set) = set else { return true };
+    let mut tally = set.tally();
+    let mut ignores = Vec::new();
+    let mut prefix = PathBuf::new();
+    for component in relative
+        .components()
+        .map(Some)
+        .chain(is_folder.then_some(None))
+    {
+        let dir = root.join(&prefix);
+        let aliases = [
+            ScanRoot::local(&logical.join(&prefix)),
+            ScanRoot::local(&dir),
+        ];
+        if !checked.contains(&dir) {
+            match scan_fs::children(&dir) {
+                Ok(children) => {
+                    for child in children {
+                        let Ok(child) = child else { return false };
+                        if aliases.iter().any(|base| {
+                            set.marker(base, child.file_name().and_then(|n| n.to_str()).into_iter())
+                                .is_some()
+                        }) {
+                            return false;
+                        }
+                    }
+                    checked.insert(dir.clone());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return false,
+            }
+        }
+        if tally.gitignore {
+            match scan_fs::metadata(&dir.join(".gitignore")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Ok(m) if m.file => {
+                    let Some(ignore) = IgnoreFile::read(&dir, &mut tally) else {
+                        return false;
+                    };
+                    if tally.gitignore_truncated {
+                        return false;
+                    }
+                    ignores.push(ignore);
+                }
+                _ => return false,
+            }
+        }
+        let Some(component) = component else { break };
+        prefix.push(component);
+        let folder = is_folder || prefix != relative;
+        if [logical, root]
+            .iter()
+            .any(|base| set.entry(&ScanRoot::local(base), &prefix, folder).is_some())
+            || IgnoreFile::hit(&ignores, &root.join(&prefix), folder).is_some()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+thread_local! {pub(super) static FORCE_COPY:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+
+impl SortPlan {
+    pub fn exclusions_unchanged(&self, current: &ExclusionSettings) -> bool {
+        self.settings.as_ref().is_none_or(|saved| saved == current)
+    }
+}
+
+type ReviewedRoot = (VPath, VPath, Option<(u64, u64)>);
+
+/// Shared by a batch and its undo items. Both directions must stay on the
+/// reviewed roots, even if a removable drive disappears between operations.
+pub(crate) struct Review {
+    roots: [ReviewedRoot; 2],
+    set: Option<ExclusionSet>,
+    pub(crate) settings: Option<ExclusionSettings>,
+}
+impl Review {
+    pub(crate) fn space_for_undo(&self, required: u64) -> bool {
+        let root = &self.roots[0].1;
+        super::transfer::available(root.path()).is_some_and(|free| free >= required)
+    }
+    pub(super) fn capture(plan: &SortPlan) -> Self {
+        Self {
+            roots: [
+                (
+                    plan.source_dir.clone(),
+                    plan.resolved_source.clone(),
+                    plan.source_identity,
+                ),
+                (
+                    plan.target_root.clone(),
+                    plan.resolved_target.clone(),
+                    plan.target_identity,
+                ),
+            ],
+            set: plan.exclusions.clone(),
+            settings: plan.settings.clone(),
+        }
+    }
+    pub(crate) fn permits(&self, original: &VPath, target: &VPath) -> bool {
+        let Some(mounts) = MountTable::current() else {
+            return false;
+        };
+        self.roots
+            .iter()
+            .zip([original, target])
+            .all(|((logical, root, id), entry)| {
+                let Ok(relative) = entry.path().strip_prefix(root.path()) else {
+                    return false;
+                };
+                filekind::local_for_content(entry, Some(&mounts))
+                    && id.is_some()
+                    && scan_fs::metadata(root.path()).is_ok_and(|m| m.dir && m.identity == *id)
+                    && allowed(
+                        self.set.as_ref(),
+                        logical.path(),
+                        root.path(),
+                        relative,
+                        false,
+                        &mut HashSet::new(),
+                    )
+            })
+    }
 }

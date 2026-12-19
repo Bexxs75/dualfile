@@ -224,7 +224,7 @@ export interface DualfileApi extends SystemApi {
   cancelJob(id: number): Promise<void>;
   answerConflict(jobId: number, answer: ConflictAnswer): Promise<void>;
   jobs(): Promise<JobStatus[]>;
-  loadSettings(): Promise<{ settings: Settings; outcome: LoadOutcome }>;
+  loadSettings(): Promise<{ settings: Settings; outcome: LoadOutcome; interruptedMoves?: { source: string; target: string; temporary: string; both: boolean }[] }>;
   saveSettings(settings: Settings): Promise<void>;
   /**
    * Meldet dem Kern die Ordner, deren Änderungen die Oberfläche sehen will (ersetzt die bisherige
