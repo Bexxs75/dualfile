@@ -213,7 +213,17 @@ function SettingControl({ entry, query }: { entry: SettingEntry; query: string }
       </div>
     </>;
   }
-  if (entry.kind === "segment") return id === "verifyPolicy" ? <div className="settings-radios" role="radiogroup" aria-labelledby={`label-${id}`} aria-describedby="verify-help">{entry.options!.map(option => <label key={option}><input type="radio" name={id} checked={value === option} onChange={() => change(option)} /><Highlight text={optionText(option)} query={query} /></label>)}</div> : <Segmented query={query} labelledBy={`label-${id}`} value={String(value)} options={entry.options!.map(option => ({ value: option, text: optionText(option) }))} onChange={change} />;
+  if (entry.kind === "segment") {
+    if (id === "verifyPolicy" || id === "titleBar") {
+      return <div className="settings-radios" role="radiogroup" aria-labelledby={`label-${id}`} aria-describedby={id === "verifyPolicy" ? "verify-help" : `help-${id}`}>
+        {entry.options!.map(option => <label key={option}>
+          <input type="radio" name={id} checked={value === option} onChange={() => change(option)} />
+          <Highlight text={optionText(option)} query={query} />
+        </label>)}
+      </div>;
+    }
+    return <Segmented query={query} labelledBy={`label-${id}`} value={String(value)} options={entry.options!.map(option => ({ value: option, text: optionText(option) }))} onChange={change} />;
+  }
   if (entry.kind === "select") return <select id={`setting-${id}`} aria-describedby={entry.help ? `help-${id}` : undefined} value={String(value)} onChange={e => change(e.target.value)}>{entry.options!.map(option => <option key={option} value={option}>{optionText(option)}</option>)}</select>;
   switch (id) {
     case "theme": return <div className="settings-themes" role="radiogroup" aria-labelledby={`label-${id}`}>{themeNames.map(theme => <button key={theme} type="button" role="radio" aria-checked={settings.theme === theme} onClick={() => set({ theme })}><i aria-hidden="true" style={{ background: themes[theme].panel, borderColor: themes[theme].line, color: themes[theme].fg }}><span style={{ background: themes[theme].accent }} /></i><Highlight text={tr(`settings.theme.${theme}`)} query={query} /></button>)}</div>;

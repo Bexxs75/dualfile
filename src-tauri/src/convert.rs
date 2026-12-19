@@ -757,6 +757,8 @@ pub struct SettingsDto {
     pub check_updates_on_start: bool,
     #[serde(default)]
     pub tray_enabled: bool,
+    #[serde(default = "default_title_bar")]
+    pub title_bar: String,
     #[serde(default)]
     pub start_menu_prompted: bool,
     #[serde(default)]
@@ -838,6 +840,10 @@ fn default_font_weight() -> String {
     "normal".into()
 }
 
+fn default_title_bar() -> String {
+    "auto".into()
+}
+
 fn default_settings_window_size_mode() -> String {
     "ask".into()
 }
@@ -909,6 +915,7 @@ impl From<&settings::Settings> for SettingsDto {
             terminal_fg: s.terminal_fg.clone(),
             check_updates_on_start: s.check_updates_on_start,
             tray_enabled: s.tray_enabled,
+            title_bar: s.title_bar.clone(),
             start_menu_prompted: s.start_menu_prompted,
             start_menu_prompt_count: s.start_menu_prompt_count,
             autostart_prompted: s.autostart_prompted,
@@ -999,6 +1006,7 @@ impl From<&SettingsDto> for settings::Settings {
             terminal_fg: s.terminal_fg.clone(),
             check_updates_on_start: s.check_updates_on_start,
             tray_enabled: s.tray_enabled,
+            title_bar: s.title_bar.clone(),
             start_menu_prompted: s.start_menu_prompted,
             start_menu_prompt_count: s.start_menu_prompt_count,
             autostart_prompted: s.autostart_prompted,

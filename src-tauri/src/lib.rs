@@ -128,6 +128,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .set_enabled(settings.sidebar_discovery, &TauriSink(app.handle().clone()));
     if let Some(window) = app.get_webview_window("main") {
         // Before the window is shown: GTK applies the position when it maps the window.
+        if window_state::custom_title_bar(&settings.title_bar, window_state::is_wayland()) {
+            use gtk::prelude::GtkWindowExt;
+            window.gtk_window()?.set_decorated(false);
+        }
         window_state::restore(&window);
         system::show_at_start(
             &window,
@@ -349,6 +353,7 @@ pub fn run() {
             system::start_menu_set,
             system::autostart_set,
             system::tray_set,
+            system::tray_hide,
             system::update_check,
             system::update_install,
             system::update_cancel,

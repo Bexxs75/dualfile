@@ -290,6 +290,8 @@ struct SettingsProjection {
     #[serde(skip_serializing_if = "Option::is_none")]
     tray_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    title_bar: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     check_updates_on_start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keybindings: Option<std::collections::BTreeMap<String, String>>,
@@ -371,6 +373,8 @@ pub struct SettingsPatch {
     terminal_shell: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tray_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_bar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     check_updates_on_start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -476,6 +480,9 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.terminal_shell {
             settings.terminal_shell = value.clone();
+        }
+        if let Some(value) = &self.title_bar {
+            settings.title_bar = value.clone();
         }
         if let Some(value) = &self.tray_enabled {
             settings.tray_enabled = *value;
@@ -1298,6 +1305,7 @@ mod tests {
             "verifyPolicy",
             "terminalShell",
             "trayEnabled",
+            "titleBar",
             "checkUpdatesOnStart",
             "lastUpdateCheck",
             "sidebarMode",
@@ -1408,12 +1416,14 @@ mod tests {
         }
     }
     #[test]
-    fn size_fields_are_part_of_the_patch_validation() {
+    fn window_fields_are_part_of_the_patch_validation() {
         let patch = |value: Value| -> Result<(), UiError> {
             serde_json::from_value::<SettingsPatch>(value)
                 .map_err(|_| invalid())?
                 .validate()
         };
+        assert!(patch(json!({"titleBar": "custom"})).is_ok());
+        assert!(patch(json!({"titleBar": "unknown"})).is_err());
         assert!(patch(json!({"settingsWindowSizeMode": "always"})).is_ok());
         assert!(patch(json!({"settingsWindowSizeMode": "sometimes"})).is_err());
         assert!(patch(json!({"settingsWindowSize": {"width": 900, "height": 700}})).is_ok());

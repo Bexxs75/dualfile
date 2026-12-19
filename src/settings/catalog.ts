@@ -20,6 +20,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "language", section: "allgemein", group: "language", label: "settings.language", kind: "segment", options: ["auto", "de", "en"] },
   { id: "trayEnabled", section: "allgemein", group: "start", label: "system.tray", help: "system.trayHelp", kind: "switch" },
   { id: "checkUpdatesOnStart", section: "allgemein", group: "updates", label: "updates.onStart", help: "updates.onStartHelp", kind: "switch" },
+  { id: "titleBar", section: "allgemein", group: "mainWindow", label: "settings.titleBar", help: "settings.titleBar.help", kind: "segment", options: ["auto", "system", "custom"] },
   { id: "settingsWindowSizeMode", section: "allgemein", group: "window", label: "settings.windowSize", kind: "segment", options: ["ask", "always", "never"],
     keywords: ["settings.windowSize.hint.ask", "settings.windowSize.hint.always", "settings.windowSize.hint.never", "settings.windowSize.rememberedNone"] },
   { id: "theme", section: "darstellung", group: "design", label: "settings.theme", kind: "custom", options: ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] },

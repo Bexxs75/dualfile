@@ -38,6 +38,7 @@ pub const THUMB_CACHE_LIMIT_STEP: u32 = 128;
 pub fn valid_thumb_cache_limit(mb: u32) -> bool {
     THUMB_CACHE_LIMIT_MB.contains(&mb) && mb.is_multiple_of(THUMB_CACHE_LIMIT_STEP)
 }
+pub const TITLE_BARS: [&str; 3] = ["auto", "system", "custom"];
 /// Choices for `settings_window_size_mode`.
 pub const SETTINGS_WINDOW_SIZE_MODES: [&str; 3] = ["ask", "always", "never"];
 /// Smallest and largest remembered settings-window size (logical px); the minimum equals the
@@ -156,6 +157,7 @@ pub struct Settings {
     pub terminal_fg: String,
     pub check_updates_on_start: bool,
     pub tray_enabled: bool,
+    pub title_bar: String,
     pub start_menu_prompted: bool,
     pub start_menu_prompt_count: u8,
     /// The one-time "start with the system?" question was answered (or the choice was made
@@ -243,6 +245,7 @@ impl Default for Settings {
             terminal_fg: "#f0e6d2".into(),
             check_updates_on_start: true,
             tray_enabled: false,
+            title_bar: "auto".into(),
             start_menu_prompted: false,
             start_menu_prompt_count: 0,
             autostart_prompted: false,
@@ -652,6 +655,7 @@ pub fn load_with_diagnostics(
         terminal_bg: field(&mut obj, "terminal_bg", d.terminal_bg.clone(), &mut fixes),
         terminal_fg: field(&mut obj, "terminal_fg", d.terminal_fg.clone(), &mut fixes),
         check_updates_on_start: field(&mut obj, "check_updates_on_start", true, &mut fixes),
+        title_bar: field(&mut obj, "title_bar", d.title_bar.clone(), &mut fixes),
         tray_enabled: field(&mut obj, "tray_enabled", false, &mut fixes),
         start_menu_prompted: field(&mut obj, "start_menu_prompted", false, &mut fixes),
         start_menu_prompt_count: field(&mut obj, "start_menu_prompt_count", 0, &mut fixes),
@@ -758,6 +762,10 @@ pub fn load_with_diagnostics(
     if !(160..=400).contains(&s.sidebar_width) {
         s.sidebar_width = s.sidebar_width.clamp(160, 400);
         fixes.push("sidebar_width".into());
+    }
+    if !TITLE_BARS.contains(&s.title_bar.as_str()) {
+        s.title_bar = d.title_bar.clone();
+        fixes.push("title_bar".into());
     }
     if !SETTINGS_WINDOW_SIZE_MODES.contains(&s.settings_window_size_mode.as_str()) {
         s.settings_window_size_mode = d.settings_window_size_mode.clone();
@@ -2439,6 +2447,35 @@ mod sidebar_tests {
         .unwrap();
         assert_eq!(load(dir.path()).0.sidebar_hidden.len(), 500);
     }
+    #[test]
+    fn title_bar_migrates_repairs_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"version":8,"tray_enabled":true}"#).unwrap();
+        let (s, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 8, to: 9 });
+        assert_eq!(s.title_bar, "auto");
+        assert!(s.tray_enabled);
+        fs::write(&path, r#"{"version":9,"tray_enabled":true}"#).unwrap();
+        let (mut s, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(s.title_bar, "auto");
+        assert!(s.tray_enabled);
+        for mode in TITLE_BARS {
+            s.title_bar = mode.into();
+            save(dir.path(), &s, false).unwrap();
+            assert_eq!(load(dir.path()).0.title_bar, mode);
+        }
+        for value in [r#""invalid""#, "3"] {
+            fs::write(&path, format!(r#"{{"version":9,"title_bar":{value}}}"#)).unwrap();
+            let (s, outcome) = load(dir.path());
+            assert_eq!(s.title_bar, "auto");
+            assert!(
+                matches!(outcome, LoadOutcome::Repaired(keys) if keys.contains(&"title_bar".to_owned()))
+            );
+        }
+    }
+
     #[test]
     fn settings_window_size_defaults_and_repairs() {
         let dir = tempfile::tempdir().unwrap();

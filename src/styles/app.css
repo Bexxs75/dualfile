@@ -875,3 +875,20 @@ html.editor-window-root body { padding: 0; }
 @container (width < 720px) { .plan-layout { grid-template-columns: minmax(0, 1fr); } }
 .plan-row.danger { box-shadow: inset 4px 0 0 var(--warn); }
 .plan-row.danger [role="gridcell"]:nth-child(2) { color: var(--warn); font-weight: 700; }
+
+.title-bar { display: flex; flex: 0 0 34px; margin: -10px -10px 0; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12.5px; user-select: none; }
+.title-drag { flex: 1; display: flex; align-items: center; gap: 8px; padding-left: 10px; cursor: grab; }
+.title-bar button { width: 42px; font-size: 14px; }
+.title-bar button:focus-visible { outline-offset: -4px; }
+.title-bar button:hover { background: var(--raised); }
+.title-bar button:last-child:hover { background: #ba2938; color: white; }
+.window-edge { position: fixed; z-index: 100; width: 12px; height: 12px; }
+[data-zoomed] .window-edge { display: none; }
+.window-edge[data-edge="North"] { inset: 0 12px auto; width: auto; height: 5px; cursor: n-resize; }
+.window-edge[data-edge="South"] { inset: auto 12px 0; width: auto; height: 5px; cursor: s-resize; }
+.window-edge[data-edge="East"] { inset: 12px 0 12px auto; width: 5px; height: auto; cursor: e-resize; }
+.window-edge[data-edge="West"] { inset: 12px auto 12px 0; width: 5px; height: auto; cursor: w-resize; }
+.window-edge[data-edge="NorthEast"] { top: 0; right: 0; cursor: ne-resize; }
+.window-edge[data-edge="NorthWest"] { top: 0; left: 0; cursor: nw-resize; }
+.window-edge[data-edge="SouthEast"] { bottom: 0; right: 0; cursor: se-resize; }
+.window-edge[data-edge="SouthWest"] { bottom: 0; left: 0; cursor: sw-resize; }

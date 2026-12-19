@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "start_menu_set",
     "autostart_set",
     "tray_set",
+    "tray_hide",
     "update_check",
     "update_install",
     "update_cancel",

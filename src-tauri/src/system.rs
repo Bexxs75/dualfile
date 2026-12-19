@@ -668,41 +668,46 @@ pub async fn release_open() -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-/// GTK reports iconification directly; window resizing is not a minimize event.
-///
-/// X11 only in effect. On Wayland a window is minimized by the compositor (KWin draws the title
-/// bar buttons) and xdg-shell has no minimized state, so GDK never sets ICONIFIED there
-/// (`gdk_wayland_window_iconify` only sends the request) and this handler does not run: the
-/// window stays a minimized task bar entry. The only hint a compositor gives is the xdg-shell
-/// "suspended" state, which KWin also sets on a desktop switch or when the screens turn off,
-/// and which the GTK bundled in the AppImage (3.24.38) does not pass on at all.
+/// The custom button can ask directly. A missing icon or host means normal minimization.
+#[tauri::command]
+pub fn tray_hide(app: tauri::AppHandle) -> bool {
+    hide_on_minimize(&app)
+}
+
+fn hide_on_minimize(app: &tauri::AppHandle) -> bool {
+    if !tray_usable(app) {
+        return false;
+    }
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    if app
+        .get_webview_window(crate::settings_window::SETTINGS_LABEL)
+        .is_some()
+    {
+        if crate::settings_window::request_close(app, crate::settings_window::AfterClose::Hide) {
+            bring_to_front(&main);
+        }
+        true
+    } else {
+        main.hide().is_ok()
+    }
+}
+
+/// X11 reports iconification directly. Wayland has no minimized state in xdg-shell,
+/// so only the custom title bar can request tray hiding there.
 #[cfg(target_os = "linux")]
 pub fn watch_minimize(app: &tauri::AppHandle) -> tauri::Result<()> {
     use gtk::prelude::*;
     if let Some(window) = app.get_webview_window("main") {
         let native = window.gtk_window()?;
         let handle = app.clone();
-        native.connect_window_state_event(move |native, event| {
+        native.connect_window_state_event(move |_, event| {
             if event
                 .new_window_state()
                 .contains(gtk::gdk::WindowState::ICONIFIED)
-                && tray_usable(&handle)
             {
-                if handle
-                    .get_webview_window(crate::settings_window::SETTINGS_LABEL)
-                    .is_some()
-                {
-                    if crate::settings_window::request_close(
-                        &handle,
-                        crate::settings_window::AfterClose::Hide,
-                    ) {
-                        if let Some(main) = handle.get_webview_window("main") {
-                            bring_to_front(&main);
-                        }
-                    }
-                } else {
-                    native.hide();
-                }
+                hide_on_minimize(&handle);
             }
             gtk::glib::Propagation::Proceed
         });

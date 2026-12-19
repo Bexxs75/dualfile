@@ -3,6 +3,12 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [Unreleased]
+
+### Fixed
+
+- On Wayland, Dualfile’s new title bar lets you minimize to the tray without leaving a task bar entry. Automatic mode keeps the system title bar on X11. Choose either title bar in Settings → General → Window and restart to apply the change. System minimization on Wayland still keeps the task bar entry (#19).
+
 ## [0.7.2] - 2026-12-18
 
 ### Added
