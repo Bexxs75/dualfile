@@ -690,7 +690,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     // take a moment, so say what is happening.
     if (parseRemotePath(path)) toast(tr("info.openingRemote", { name: entry.name }), "info");
     try {
-      await api.openExternal(path);
+      await launchExternal(path);
     } catch (error) {
       toast(`${tr("error.openFailed", { name: entry.name })} ${describeError(error, { path })}`, "error");
     }
@@ -702,7 +702,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (error instanceof CoreError && error.kind === "archive") {
         dispatch({
           type: "dialog",
-          dialog: { kind: "archiveError", path: filePath, message: describeError(error, { path: filePath, name }), external: !isArchivePath(filePath) },
+          dialog: { kind: "archiveError", path: filePath, missingRar: error.message === "RAR benötigt unrar oder 7z", message: describeError(error, { path: filePath, name }), external: !isArchivePath(filePath) },
         });
       } else fail(error, { path: filePath, name });
     });
@@ -1384,7 +1384,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!entry || entry.name === "..") return;
     const path = joinPath(activeTabOf(get(), w).path, entry.name);
     try {
-      await api.openExternal(path);
+      await launchExternal(path);
     } catch (error) {
       fail(error, { path, name: entry.name });
     }
@@ -1503,9 +1503,18 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const toggleTerminal = (): void => dispatch({ type: "terminal", on: !get().terminal });
   const toggleQuickView = (): void => dispatch({ type: "quickView", on: !get().quickView });
 
-  async function openExternalPath(path: string): Promise<void> {
+  async function launchExternal(path: string): Promise<void> {
     try {
       await api.openExternal(path);
+    } catch (error) {
+      if (!(error instanceof CoreError && error.kind === "xdgMissing")) throw error;
+      dispatch({ type: "dialog", dialog: { kind: "xdgMissing", path } });
+    }
+  }
+
+  async function openExternalPath(path: string): Promise<void> {
+    try {
+      await launchExternal(path);
     } catch (error) {
       toast(`${tr("error.openFailed", { name: baseName(path) })} ${describeError(error, { path })}`, "error");
     }

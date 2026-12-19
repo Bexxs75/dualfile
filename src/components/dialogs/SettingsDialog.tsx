@@ -1,3 +1,4 @@
+import { MissingHelper, SystemCheckSettings } from "../SystemCheck";
 import { ExclusionSettings, exclusionSearchKeys } from "./ExclusionSettings";
 import { defaultExclusions } from "../../settings/exclusions";
 import { activeExclusionPlace } from "../../app/settingsWindow";
@@ -136,7 +137,7 @@ function TerminalColorSettings({ set, query }: { query: string; set: (patch: Par
 
 
 /** Cache der Miniaturen (#43): Belegung und „Leeren …“ mit Rückfrage an Ort und Stelle (das Einstellungsfenster hat keinen App-Dialog). */
-function ThumbCacheSettings({ query }: { query: string }) {
+function ThumbCacheSettings({ query, openCheck }: { query: string; openCheck: () => void }) {
   const tr = useT(), language = useLanguage();
   const { api } = useRuntime();
   const [info, setInfo] = useState<{ bytes: number; files: number } | null>(null);
@@ -168,9 +169,8 @@ function ThumbCacheSettings({ query }: { query: string }) {
           </div>
         </div>
         : <button type="button" className="tb" onClick={() => setConfirming(true)}><Highlight text={tr("view.clearCache")} query={query} /></button>}
-      <p className={videoAvailable === false ? "field-error" : "field-help"} role="status">
-        <strong>{tr("thumb.video")}: </strong>{tr(videoAvailable === false ? "thumb.ffmpegMissing" : "thumb.ffmpeg")}
-      </p>
+      {videoAvailable === false ? <MissingHelper program="ffmpeg" open={openCheck} /> :
+        <p className="field-help" role="status"><strong>{tr("thumb.video")}: </strong>{tr("thumb.ffmpeg")}</p>}
       {info && <p className="field-help" role="status">{tr("settings.thumbCache.use", { size: formatBytes(info.bytes, language) })}</p>}
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>
@@ -286,7 +286,7 @@ export function SettingsPanel({ startTab, onClose, activePlace }: { activePlace?
       <div className="setting-reset">{settingChanged(settings, base, entry.id) && <>{dot}<button className="link" type="button" aria-label={`${tr("settings.reset")}: ${tr(entry.label)}`} onClick={() => reset(entry)}>{tr("settings.reset")}</button></>}</div>
     </div>;
   };
-  const renderAction = (id: string) => <div key={id} className="settings-action">{id === "autostart" || id === "startMenu" || id === "folderIntegration" ? <SystemSettings field={id} query={query} onReset={id === "autostart" && autostartChanged ? () => void resetAutostart() : undefined} /> : id === "thumbCache" ? <ThumbCacheSettings query={query} /> : id === "about" ? <AboutSettings query={query} /> : id === "updates" ? <UpdateSettings query={query} /> : <TroubleshootSettings query={query} />}</div>;
+  const renderAction = (id: string) => <div key={id} className="settings-action">{id === "autostart" || id === "startMenu" || id === "folderIntegration" ? <SystemSettings field={id} query={query} onReset={id === "autostart" && autostartChanged ? () => void resetAutostart() : undefined} /> : id === "thumbCache" ? <ThumbCacheSettings query={query} openCheck={() => open("info")} /> : id === "systemCheck" ? <SystemCheckSettings /> : id === "about" ? <AboutSettings query={query} /> : id === "updates" ? <UpdateSettings query={query} /> : <TroubleshootSettings query={query} />}</div>;
   const renderSection = (section: Section) => {
     const selected = entries.filter(e => e.section === section);
     return <section key={section} className="settings-page">

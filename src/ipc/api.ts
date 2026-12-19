@@ -95,6 +95,7 @@ export interface DualfileApi extends SystemApi {
   thumbnailGet(batch: number, path: string, allowRemote: boolean): Promise<import("./types").ThumbResult>;
   /** Cancels waiting and running requests of the batch (their result is `cancelled`). */
   thumbnailCancelBatch(batch: number): Promise<void>;
+  systemCheck(): Promise<import("./system").SystemCheck>;
   thumbnailVideoAvailable(): Promise<boolean>;
   thumbnailCacheInfo(): Promise<import("./types").ThumbCacheInfo>;
   thumbnailCacheClear(): Promise<void>;

@@ -1,3 +1,4 @@
+import { MissingHelper } from "../SystemCheck";
 import { useRef } from "react";
 import { useController, useT } from "../../app/context";
 import { baseName } from "../../state/paths";
@@ -5,7 +6,7 @@ import { Modal } from "../Modal";
 import { selectText } from "./selectText";
 
 /** Ein Archiv ließ sich nicht öffnen: Das Fenster ist unverändert im Ordner geblieben; wahlweise extern öffnen. */
-export function ArchiveErrorDialog({ path, message, external }: { path: string; message: string; external: boolean }) {
+export function ArchiveErrorDialog({ path, message, external, missingRar }: { missingRar?: boolean; path: string; message: string; external: boolean }) {
   const textRegion = useRef<HTMLDivElement>(null);
   const controller = useController();
   const tr = useT();
@@ -34,7 +35,9 @@ export function ArchiveErrorDialog({ path, message, external }: { path: string; 
         </>
       }
     ><div ref={textRegion} className="dlg-text">
-      <p role="alert">{message}</p>
+      {missingRar
+        ? <MissingHelper program="rar" open={() => { controller.closeDialog(); void controller.openSettings("info"); }} />
+        : <p role="alert">{message}</p>}
     </div></Modal>
   );
 }

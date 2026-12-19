@@ -14,6 +14,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 - Sort files by rule across local drives with verified copies, interruption notices and checksum-checked undo (#127).
 - Undo supported file operations on SFTP, WebDAV, SMB and FTP connections. History shows the connection name and explains when undo is unsafe or unavailable (#123).
 - Review copy and move plans, edit target names and select individual rows before starting. Shift+F5 and Shift+F6 always open the review. Rename remains on F2 (#126).
+- Check helper programs under Settings → Info & Help and copy distribution-specific install commands there or when RAR support or video thumbnails are missing (#31).
 
 ## [0.7.2] - 2026-12-18
 

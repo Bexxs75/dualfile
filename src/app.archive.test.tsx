@@ -382,7 +382,9 @@ describe("Archiv-Fehler beim Öffnen", () => {
     await app.user.click(app.row(0, "alt.rar"));
     await app.user.keyboard("{Enter}");
     const dlg = await screen.findByRole("alertdialog");
-    expect(within(dlg).getByText(/RAR benötigt unrar oder 7z/)).toBeInTheDocument();
+    expect(within(dlg).getByText(/Ohne 7-Zip oder unrar/)).toBeInTheDocument();
+    expect(await within(dlg).findByText("sudo pacman -S 7zip")).toBeInTheDocument();
+    expect(within(dlg).getByRole("button", { name: "Systemprüfung öffnen" })).toBeInTheDocument();
     await app.user.click(within(dlg).getAllByRole("button", { name: "Schließen" }).at(-1)!);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(tabPath(app, 0)).toBe(DOWNLOADS);
@@ -605,4 +607,14 @@ describe("Packen", () => {
     expect(within(app.dialog()).getByRole("textbox", { name: "Archive name" })).toHaveValue("notizen.zip");
     expect(within(app.dialog()).getByText(`Target: ${DOWNLOADS}`)).toBeInTheDocument();
   });
+});
+
+test("missing desktop opener offers the xdg-utils command", async () => {
+  const app = await setupApp({ language: "en", wrap: api => ({
+    ...api, openExternal: async () => { throw new CoreError("xdg-open", "xdgMissing"); },
+  }) });
+  await act(() => app.runtime.controller.openExternalPath("/tmp/example.pdf"));
+  const dialog = within(await screen.findByRole("alertdialog"));
+  expect(await dialog.findByText("sudo pacman -S xdg-utils")).toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "Copy command" })).toBeInTheDocument();
 });

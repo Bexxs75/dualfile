@@ -1,3 +1,4 @@
+import { MissingHelper } from "./SystemCheck";
 import { dropFolderName, springFolderName } from "./dragInteraction";
 // Miniaturansicht eines Fensters (#43): Kachelraster mit Vorschau, Name und Endung. Virtualisiert
 // wie die Liste: nur die sichtbaren Reihen (plus ein Puffer) stehen im DOM, auch bei 50 000 Dateien.
@@ -226,6 +227,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
     entries.forEach((entry, index) => { if (isThumbEntry(entry) && (tileKind(entry) !== "video" || (!remote && !archive))) found.push(index); });
     return found;
   }, [entries, remote, archive]);
+  const hasVideo = useMemo(() => images.some(index => tileKind(entries[index]!) === "video"), [images, entries]);
   const { first, last } = gridRows(rows, topRow, viewRows);
   useEffect(() => {
     if (!loader) return;
@@ -277,6 +279,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
 
   return (
     <div className="thumbs-pane">
+      {hasVideo && <MissingHelper key={JSON.stringify([path, view.reload])} program="ffmpeg" verify />}
       {showNote ? <RemoteNote onLoad={() => setLoadedRemote(path)} onAlways={() => void controller.openSettings("dateiliste")} /> : null}
       <div
         ref={ref}

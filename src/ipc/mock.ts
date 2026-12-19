@@ -2682,6 +2682,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       cancel: id => {void api.cancelJob(id);},
       trash: paths => trashItems(paths, true),
     }),
+    async systemCheck() { return { packaging: "plain", distro: "arch", rar: null, bundled: false, ffmpeg: true, gio: true, avahi: false, xdg: true }; },
     ...createThumbMock({
       resolve: resolvePath, entry: path => need(path).entry,
       // Browser design only: a little latency so loading states are visible.

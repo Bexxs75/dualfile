@@ -875,3 +875,15 @@ html.editor-window-root body { padding: 0; }
 @container (width < 720px) { .plan-layout { grid-template-columns: minmax(0, 1fr); } }
 .plan-row.danger { box-shadow: inset 4px 0 0 var(--warn); }
 .plan-row.danger [role="gridcell"]:nth-child(2) { color: var(--warn); font-weight: 700; }
+
+.check-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.check-scroll { overflow-x: auto; }
+.system-check table { width: 100%; border-collapse: collapse; text-align: left; }
+.system-check :is(th, td) { padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.system-check thead, .system-check .optional, .system-check .unknown { color: var(--muted); }
+.system-check .found { color: var(--ok); }
+.system-check .missing { color: var(--warn); }
+.system-check small { display: block; font-weight: var(--fw); }
+.check-hint { border-left: 3px solid var(--warn); background: var(--panel2); padding: 8px 10px; }
+.check-hint p { margin: 0 0 6px; }
+.check-command code { user-select: text; overflow-wrap: anywhere; }

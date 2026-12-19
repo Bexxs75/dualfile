@@ -58,6 +58,7 @@ export const actionCatalog = [
   { id: "folderIntegration", section: "allgemein", group: "start", text: ["system.folderIntegration", "system.folderIntegrationHelp", "system.folderIntegrationOwner"] },
   { id: "startMenu", section: "allgemein", group: "start", text: ["system.startMenu", "system.add", "system.remove"] },
   { id: "thumbCache", section: "dateiliste", group: "thumbnails", text: ["thumb.video", "thumb.ffmpeg", "thumb.ffmpegMissing", "settings.thumbCache", "view.clearCache", "settings.thumbCache.confirm"] },
+  { id: "systemCheck", section: "info", text: ["check.title", "check.table", "check.rar", "check.gio", "check.avahi", "check.ffmpeg", "thumb.ffmpeg", "check.xdg"] },
   { id: "about", section: "info", text: ["settings.about.heading", "settings.about.license", "settings.about.github", "settings.wiki", "whatsNew.title"] },
   { id: "updates", section: "info", text: ["updates.title", "updates.checkNow"] },
   { id: "troubleshoot", section: "info", text: ["log.heading", "log.intro", "log.view", "log.openFolder", "log.report", "log.reportHelp"] },
