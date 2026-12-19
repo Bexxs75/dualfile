@@ -190,6 +190,9 @@ export function createTauriApi(): DualfileApi {
     homeDir: () => call("home_dir"),
     checkExclusionPattern: (pattern, kind) => call("check_exclusion_pattern", { pattern, kind }),
     exclusionStatus: roots => call("exclusion_status", { roots }),
+    checkFileContent: (path, request) => invoke<import("./types").FileKindId | null>("check_file_content", { path, request })
+      .catch(error => { throw toCoreError(error); }),
+    cancelFileContent: request => call("cancel_file_content", { request }),
     detectFileKinds: (dir, names) => call("detect_file_kinds", { dir, names }),
     checkNames: (parent, names) => call("check_names", { parent, names }),
     copy: (sources, destination, newFolder) => call("copy", { sources, destination, ...(newFolder === undefined ? {} : { newFolder }) }),

@@ -371,6 +371,8 @@ pub fn run() {
             commands::home_dir,
             commands::copy,
             commands::check_names,
+            commands::check_file_content,
+            commands::cancel_file_content,
             commands::detect_file_kinds,
             commands::check_exclusion_pattern,
             commands::exclusion_status,

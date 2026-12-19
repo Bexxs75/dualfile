@@ -105,6 +105,52 @@ pub async fn check_names(
     run(state, move |s| s.check_names(&parent, &names)).await
 }
 
+// Only the main window has a Properties dialog. A newer check supersedes the old one.
+use std::sync::atomic::{AtomicU64, Ordering};
+static CONTENT_CHECK: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+pub fn cancel_file_content(window: tauri::Window, request: u64) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    let _ = CONTENT_CHECK.compare_exchange(request, 0, Ordering::Relaxed, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn check_file_content(
+    window: tauri::Window,
+    state: Shared<'_>,
+    path: String,
+    request: u64,
+) -> Result<Option<&'static str>, UiError> {
+    use dualfile_core::places_pool::Pool;
+    use std::time::{Duration, Instant};
+    static POOL: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
+    const LIMIT: Duration = Duration::from_secs(5);
+    job_main_window(window.label())?;
+    if request == 0 {
+        return Err(UiError::new("invalidInput", "Ungültige Anfrage"));
+    }
+    CONTENT_CHECK.store(request, Ordering::Relaxed);
+    let deadline = Instant::now() + LIMIT;
+    let cancelled =
+        move || CONTENT_CHECK.load(Ordering::Relaxed) != request || Instant::now() >= deadline;
+    let app = Arc::clone(state.inner());
+    run(state, move |_| {
+        POOL.get_or_init(|| Pool::new(2))
+            .run_keyed_watchdog(path.clone(), LIMIT, cancelled, move |_| {
+                app.check_file_content(&path, cancelled)
+            })
+            .unwrap_or_else(|| {
+                Err(UiError::new(
+                    "timeout",
+                    "Zeitlimit für die Prüfung erreicht",
+                ))
+            })
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn detect_file_kinds(
     window: tauri::Window,

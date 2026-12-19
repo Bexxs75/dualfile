@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-file-content"
+description = "Enables the check_file_content command without any pre-configured scope."
+commands.allow = ["check_file_content"]
+
+[[permission]]
+identifier = "deny-check-file-content"
+description = "Denies the check_file_content command without any pre-configured scope."
+commands.deny = ["check_file_content"]
