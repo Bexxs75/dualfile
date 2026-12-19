@@ -1097,6 +1097,7 @@ impl From<LoadOutcome> for LoadOutcomeDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadedSettingsDto {
+    pub interrupted_moves: Vec<dualfile_core::sort::InterruptedMove>,
     pub settings: SettingsDto,
     pub outcome: LoadOutcomeDto,
 }

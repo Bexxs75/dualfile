@@ -1,18 +1,29 @@
+use super::transfer::{self, Hash};
 use super::{Outcome, Reason, SortPlan, SortRow};
 use crate::{
     error::{Error, Result},
     ops::{JobHandle, OpReport, ProgressEvent},
     scan_fs::{self, Meta},
     undo::{UndoError, UndoId, UndoJournal},
-    vfs::{FileStat, VPath},
+    vfs::VPath,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
+
+#[derive(Clone)]
+pub(crate) struct ReviewedMove {
+    pub source: VPath,
+    pub target: VPath,
+    pub observed: Meta,
+    pub hash: Option<Hash>,
+    pub review: Arc<super::Review>,
+}
 
 #[derive(Default)]
 pub struct SortReport {
     pub operations: OpReport,
     pub reasons: Vec<(VPath, Reason)>,
-    undo_evidence: Vec<(VPath, VPath, Meta)>,
+    undo_evidence: Vec<ReviewedMove>,
+    removed_dirs: Vec<VPath>,
 }
 
 impl SortReport {
@@ -23,27 +34,15 @@ impl SortReport {
         let moves: Vec<_> = self
             .undo_evidence
             .iter()
-            .filter_map(|(source, target, observed)| {
-                let current = scan_fs::metadata(target.path()).ok()?;
-                if !current.file
-                    || current.identity != observed.identity
-                    || current.len != observed.len
-                    || current.modified != observed.modified
-                {
-                    return None;
-                }
-                Some((
-                    source.clone(),
-                    target.clone(),
-                    FileStat {
-                        size: observed.len,
-                        modified: observed.modified,
-                    },
-                ))
-            })
+            .filter(|item| scan_fs::metadata(item.target.path()).is_ok_and(|m| m == item.observed))
+            .cloned()
             .collect();
         let incomplete = moves.len() != self.undo_evidence.len();
-        let recorded = journal.record_reviewed_moves(moves, self.operations.created_dirs.clone());
+        let recorded = journal.record_reviewed_moves(
+            moves,
+            self.operations.created_dirs.clone(),
+            self.removed_dirs.clone(),
+        );
         (recorded, incomplete)
     }
 }
@@ -76,6 +75,13 @@ pub(super) fn run_with_hook(
 ) -> Result<SortReport> {
     let rows = select(plan, names)?;
     let mut report = SortReport::default();
+    let review = Arc::new(super::Review::capture(plan));
+    let required = rows
+        .iter()
+        .filter(|r| r.cross_drive)
+        .fold(transfer::RESERVE, |sum, row| sum.saturating_add(row.size));
+    let enough = !rows.iter().any(|r| r.cross_drive)
+        || transfer::available(plan.resolved_target.path()).is_some_and(|free| free >= required);
     for row in rows {
         if job.checkpoint() {
             report.operations.cancelled = true;
@@ -86,7 +92,10 @@ pub(super) fn run_with_hook(
             .join_entry(&row.name)
             .unwrap_or_else(|_| plan.source_dir.clone());
         let paths = (|| {
-            let actual_source = plan.resolved_source.join(&row.name)?;
+            let actual_source = row
+                .name
+                .split('/')
+                .try_fold(plan.resolved_source.clone(), |p, n| p.join(n))?;
             let relative = row
                 .target_dir
                 .as_deref()
@@ -96,7 +105,7 @@ pub(super) fn run_with_hook(
                 crate::names::validate_name_for(component, plan.profile)?;
                 directory = directory.join(component)?;
             }
-            let target = directory.join(&row.name)?;
+            let target = directory.join(row.leaf())?;
             Ok::<_, Error>((actual_source, directory, target))
         })();
         let Ok((actual_source, directory, target)) = paths else {
@@ -109,22 +118,45 @@ pub(super) fn run_with_hook(
             continue;
         };
         #[cfg(target_os = "linux")]
-        let result = linux::move_row(plan, row, &directory, &mut report.operations, &mut hook);
+        let result = if row.cross_drive && !enough {
+            Err(Reason::NoSpace)
+        } else if row.cross_drive && !review.permits(&actual_source, &target) {
+            Err(Reason::Excluded)
+        } else {
+            linux::move_row(
+                plan,
+                row,
+                &directory,
+                &mut report.operations,
+                &mut hook,
+                job,
+            )
+        };
         #[cfg(not(target_os = "linux"))]
         let result: std::result::Result<Meta, Reason> = Err(Reason::UnsupportedPlace);
         match result {
-            Ok(evidence) => {
-                report
-                    .undo_evidence
-                    .push((actual_source, target.clone(), evidence));
+            Ok((observed, hash)) => {
+                report.undo_evidence.push(ReviewedMove {
+                    source: actual_source,
+                    target: target.clone(),
+                    observed,
+                    hash,
+                    review: review.clone(),
+                });
                 report.operations.done.push(source.clone());
                 report.operations.created.push((source.clone(), target));
-                report.operations.renamed_in_place = true;
+
                 job.emit(ProgressEvent::ItemDone(source));
             }
             Err(reason) => {
+                if reason == Reason::Cancelled {
+                    report.operations.cancelled = true;
+                    break;
+                }
                 report.reasons.push((source.clone(), reason));
-                if matches!(reason, Reason::MoveFailed | Reason::RollbackFailed) {
+                if (row.cross_drive && reason != Reason::SourceRetained)
+                    || matches!(reason, Reason::MoveFailed | Reason::RollbackFailed)
+                {
                     report
                         .operations
                         .failed
@@ -134,6 +166,46 @@ pub(super) fn run_with_hook(
                     report.operations.skipped.push(source.clone());
                     job.emit(ProgressEvent::ItemSkipped(source));
                 }
+            }
+        }
+    }
+    report.operations.renamed_in_place =
+        !report.undo_evidence.is_empty() && report.undo_evidence.iter().all(|m| m.hash.is_none());
+    report.operations.cancelled |= job.is_cancelled();
+    if !report.operations.cancelled && !plan.folders.is_empty() {
+        let mut completed = HashSet::new();
+        for item in &report.undo_evidence {
+            for ancestor in item
+                .source
+                .path()
+                .ancestors()
+                .skip(1)
+                .take_while(|p| *p != plan.resolved_source.path())
+            {
+                completed.insert(ancestor);
+            }
+        }
+        // Never remove a folder with unselected, blocked or failed planned rows,
+        // even if another writer has since moved those entries elsewhere.
+        let moved: HashSet<_> = report.operations.done.iter().collect();
+        for row in &plan.rows {
+            if let Ok(path) = plan.source_dir.join_entry(&row.name) {
+                if !moved.contains(&path) {
+                    for ancestor in plan
+                        .resolved_source
+                        .path()
+                        .join(&row.name)
+                        .ancestors()
+                        .skip(1)
+                    {
+                        completed.remove(ancestor);
+                    }
+                }
+            }
+        }
+        for (dir, id) in plan.folders.iter().rev() {
+            if completed.contains(dir.as_path()) && linux::remove_empty_source(dir, *id) {
+                report.removed_dirs.push(VPath::local(dir)?);
             }
         }
     }
@@ -164,7 +236,7 @@ pub fn writable_directory(#[allow(unused_variables)] path: &std::path::Path) -> 
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(super) mod linux {
     use super::*;
     use crate::{names::NameProfile, ops::NAME_SCAN_LIMITS, vfs::CreatedDir};
     use rustix::{
@@ -223,6 +295,20 @@ mod linux {
         Some((stat.st_dev as u64, stat.st_ino as u64))
     }
 
+    pub(super) fn remove_empty_source(path: &Path, expected: (u64, u64)) -> bool {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        let Ok(parent) = open_directory(parent) else {
+            return false;
+        };
+        let Ok(child) = openat(&parent, name, directory_flags(), Mode::empty()) else {
+            return false;
+        };
+        // REMOVEDIR checks emptiness in the kernel, including late arrivals.
+        identity(&child) == Some(expected) && unlinkat(&parent, name, AtFlags::REMOVEDIR).is_ok()
+    }
+
     fn same_mount(source: &OwnedFd, target: &OwnedFd) -> bool {
         mount(source)
             .zip(mount(target))
@@ -233,7 +319,7 @@ mod linux {
         DIRECTORY | OFlags::RDONLY
     }
 
-    pub(super) fn open_directory(path: &Path) -> Result<OwnedFd> {
+    pub(in crate::sort) fn open_directory(path: &Path) -> Result<OwnedFd> {
         let mut fd = openat(CWD, "/", directory_flags(), Mode::empty())
             .map_err(|error| crate::error::from_io("sortOpen", path, error.into()))?;
         for component in path.components() {
@@ -282,11 +368,16 @@ mod linux {
             fd = match openat(&fd, name, directory_flags(), Mode::empty()) {
                 Ok(child) => child,
                 Err(Errno::NOENT) => {
-                    if !same_mount(source, &fd) {
+                    if mount(&fd) != plan.target_mount
+                        || (!row.cross_drive && !same_mount(source, &fd))
+                    {
                         return Err(Reason::DifferentDrive);
                     }
                     match mkdirat(&fd, name, Mode::from_bits_truncate(0o777)) {
                         Ok(()) => {
+                            if row.cross_drive {
+                                rustix::fs::fsync(&fd).map_err(|_| Reason::MoveFailed)?;
+                            }
                             let child = open_target_child(&fd, name)?;
                             let path = VPath::local(&path).map_err(|_| Reason::TargetNotFolder)?;
                             let metadata = File::from(
@@ -315,7 +406,7 @@ mod linux {
                 Err(_) => return Err(target_child_error(&fd, name)),
             };
         }
-        if !same_mount(source, &fd) {
+        if mount(&fd) != plan.target_mount || (!row.cross_drive && !same_mount(source, &fd)) {
             return Err(Reason::DifferentDrive);
         }
         Ok(fd)
@@ -330,6 +421,7 @@ mod linux {
 
     fn matches(row: &SortRow, current: &Meta) -> bool {
         current.file
+            && current.links == 1
             && current.len == row.size
             && current.modified == row.modified
             && current.identity == row.identity
@@ -342,7 +434,7 @@ mod linux {
         ignore_exact: bool,
     ) -> std::result::Result<(), Reason> {
         if profile == NameProfile::Compatible {
-            let key = super::super::plan::name_key(&row.name, profile);
+            let key = super::super::plan::name_key(row.leaf(), profile);
             for (index, item) in Dir::read_from(destination)
                 .map_err(|_| Reason::TargetUnverified)?
                 .enumerate()
@@ -355,7 +447,7 @@ mod linux {
                     .file_name()
                     .to_str()
                     .map_err(|_| Reason::TargetUnverified)?;
-                if !(ignore_exact && name == row.name)
+                if !(ignore_exact && name == row.leaf())
                     && super::super::plan::name_key(name, profile) == key
                 {
                     return Err(Reason::TargetExists);
@@ -371,7 +463,7 @@ mod linux {
         profile: NameProfile,
     ) -> std::result::Result<(), Reason> {
         compatible_name(destination, row, profile, false)?;
-        match statat(destination, row.name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+        match statat(destination, row.leaf(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => Err(Reason::TargetExists),
             Err(Errno::NOENT) => Ok(()),
             Err(_) => Err(Reason::TargetUnverified),
@@ -406,7 +498,8 @@ mod linux {
         directory: &VPath,
         report: &mut OpReport,
         hook: &mut impl FnMut(&SortRow, bool),
-    ) -> std::result::Result<Meta, Reason> {
+        job: &JobHandle,
+    ) -> std::result::Result<(Meta, Option<Hash>), Reason> {
         let source =
             open_directory(plan.resolved_source.path()).map_err(|_| Reason::SourceMissing)?;
         if plan.source_identity.is_none() || identity(&source) != plan.source_identity {
@@ -429,7 +522,22 @@ mod linux {
                 Err(Reason::SourceChanged)
             }
         };
-        validate_source()?;
+        let original = plan
+            .resolved_source
+            .join_entry(name)
+            .map_err(|_| Reason::SourceChanged)?;
+        let target = directory
+            .join(row.leaf())
+            .map_err(|_| Reason::TargetUnverified)?;
+        if row.cross_drive {
+            if entry_mount(original.path()) != mount(&source)
+                || scan_fs::metadata(original.path()).ok().as_ref() != Some(&row.snapshot)
+            {
+                return Err(Reason::SourceChanged);
+            }
+        } else {
+            validate_source()?;
+        }
         let mut created = Vec::new();
         let result = (|| {
             let destination = target_directory(plan, row, &source, &mut created)?;
@@ -444,6 +552,10 @@ mod linux {
                 return Err(Reason::SourceChanged);
             }
             vacant(&destination, row, plan.profile)?;
+            if row.cross_drive {
+                return transfer::move_verified(&original, &target, &row.snapshot, None, job)
+                    .map(|(m, h)| (m, Some(h)));
+            }
             // Keep the reviewed inode open across the rename and post-check.
             let _reviewed = validate_source()?;
             hook(row, false);
@@ -467,7 +579,7 @@ mod linux {
                 && paths_still_match(directory.path(), &destination)
                 && paths_still_match(plan.resolved_source.path(), &source)
             {
-                return Ok(observed.expect("validated destination"));
+                return Ok((observed.expect("validated destination"), None));
             }
             hook(row, true);
             if observed.is_some()
@@ -480,7 +592,9 @@ mod linux {
             Err(Reason::RollbackFailed)
         })();
         for directory in created.into_iter().rev() {
-            if result.is_ok() || result == Err(Reason::RollbackFailed) {
+            if result.is_ok()
+                || matches!(result, Err(Reason::RollbackFailed | Reason::SourceRetained))
+            {
                 report.created_dirs.push(directory.evidence);
             } else if !remove_created(&directory) {
                 report

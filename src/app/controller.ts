@@ -2155,9 +2155,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     await refreshHistory();
     await refreshConnections();
     try {
-      const [{ settings, outcome }, home] = await Promise.all([api.loadSettings(), api.homeDir()]);
+      const [{ settings, outcome, interruptedMoves }, home] = await Promise.all([api.loadSettings(), api.homeDir()]);
       if (disposed) return;
       dispatch({ type: "init", settings, outcome, home });
+      for (const { both, ...paths } of interruptedMoves ?? []) {
+        dispatch({ type: "toastAdd", kind: "error", text: tr(both ? "sort.interruptedBoth" : "sort.interrupted", paths) });
+      }
       lastVisibleMode = settings.sidebarMode === "icons" ? "icons" : "full";
       syncPlacesVisibility();
       window.addEventListener("focus", focusPlaces);

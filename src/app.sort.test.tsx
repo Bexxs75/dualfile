@@ -261,3 +261,32 @@ test("sort_rechecks_the_other_pane_after_the_plan_response", async () => {
   expect(run).not.toHaveBeenCalled();
   expect(screen.queryByRole("alertdialog", { name: "Einsortierplan prüfen" })).toBeNull();
 });
+
+test("cross-drive review shows free space and distinguishes retained copies", async () => {
+  const rows = ["a.txt", "b.txt"].map(name => ({ ...testRow(name), crossDrive: true }));
+  const status: Partial<JobStatus> = {
+    id: 701, title: { kind: "sort", first: "Documents", more: 0 }, state: "done",
+    donePaths: [`${DOCS}/a.txt`], skipped: [`${DOCS}/b.txt`], failed: [],
+    warnings: [{ path: `${DOCS}/b.txt`, message: "sourceRetained" }],
+  };
+  const app = await setupApp({ left: DOCS, settings: { sort: { rules: [rule] } }, wrap: api => ({
+    ...api, sortPlan: async () => ({ ...dto(rows), freeBytes: 2 ** 30 }),
+    sortRun: async () => 701, jobs: async () => [status as JobStatus],
+  }) });
+  await open(app);
+  const plan = await review(app);
+  expect(plan).toHaveTextContent(/Am Ziel frei/);
+  expect(plan).toHaveTextContent(/Kopieren \+ Löschen/);
+  await app.user.click(runButton());
+  expect(await within(plan).findByText(/Quelle konnte nicht entfernt werden/)).toBeInTheDocument();
+  expect(plan).toHaveTextContent(/Verschoben/);
+});
+
+test("startup reports a journalled partial file without removing it", async () => {
+  await setupApp({ wrap: api => ({
+    ...api, loadSettings: async () => ({ ...await api.loadSettings(), interruptedMoves: [
+      { source: "/a/one", target: "/b/one", temporary: "/b/.dualfile-part-123", both: false },
+    ] }),
+  }) });
+  expect(await screen.findByText(/Unterbrochene Verschiebung/)).toHaveTextContent("/b/.dualfile-part-123");
+});

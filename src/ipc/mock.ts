@@ -3576,29 +3576,33 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         }
         return left.length - right.length;
       };
+      const mountPath = (path: string) => [
+          ...places.drives.filter(drive => drive.mounted !== false).map(drive => drive.path),
+          ...places.networkMounts.flatMap(mount => mount.mountedAt ? [mount.mountedAt] : []),
+        ].filter(root => path === root || path.startsWith(root.replace(/\/$/, "") + "/")).sort((a, b) => b.length - a.length)[0] ?? "/";
+      const crossDrive = mountPath(source) !== mountPath(targetRoot);
+      const network = (path: string) => places.networkMounts.some(mount => mount.mountedAt === mountPath(path))
+        || places.drives.some(d => d.path === mountPath(path) && d.kind === "network");
       if (!ignoreUnverified) for (const name of namesToCheck.sort(compareBytes)) {
         const node = from.get(name);
         if (!node) { skipped.special++; continue; }
         if (name.startsWith(".")) { skipped.hidden++; continue; }
         if (node.entry.kind === "dir") { skipped.folders++; continue; }
-        if (node.entry.kind === "symlink") { skipped.links++; continue; }
-        if (node.entry.kind !== "file") { skipped.special++; continue; }
+        if (node.entry.kind === "symlink" && !crossDrive) { skipped.links++; continue; }
+        if (node.entry.kind !== "file" && node.entry.kind !== "symlink") { skipped.special++; continue; }
         if (exclusions.entry(join(source, name), name, false) || (ignore && ignoreHit([ignore], join(source, name), false))) { skipped.excluded++; continue; }
-        const readable = !extensionOnlyReason(source) && !places.networkMounts.some(mount =>
-          mount.mountedAt && (source === mount.mountedAt || source.startsWith(mount.mountedAt + "/")));
+        const readable = node.entry.kind === "file" && !network(source);
         const row = match({ ...node.entry, exif: node.exifOriginal, readable });
         row.previewAllowed = readable;
-        const mountPath = (path: string) => [
-          ...places.drives.filter(drive => drive.mounted !== false).map(drive => drive.path),
-          ...places.networkMounts.flatMap(mount => mount.mountedAt ? [mount.mountedAt] : []),
-        ].filter(root => path === root || path.startsWith(root.replace(/\/$/, "") + "/")).sort((a, b) => b.length - a.length)[0] ?? "/";
+        row.symlink = node.entry.kind === "symlink";
         if (row.targetDir) {
           const destination = join(targetRoot, row.targetDir);
+          row.crossDrive = crossDrive;
           if (destination === source) {
             Object.assign(row, { outcome: "unassigned", targetDir: null, reason: "alreadyInPlace" });
           } else if (mockNameIssue(name, profile)) {
             Object.assign(row, { outcome: "blocked", reason: "targetNameInvalid" });
-          } else if (mountPath(source) !== mountPath(destination)) {
+          } else if (mountPath(destination) !== mountPath(targetRoot) || (crossDrive && (network(source) || network(destination)))) {
             Object.assign(row, { outcome: "blocked", reason: "differentDrive" });
           } else if (row.targetDir.split("/").some(part => mockNameIssue(part, profile))) {
             Object.assign(row, { outcome: "unassigned", targetDir: null, reason: "templateInvalid" });
@@ -3631,7 +3635,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         if (rows.length >= 20_000) { truncated = "rows"; break; }
       }
       const token = `sort-${nextSortToken++}`;
-      const plan: SortPlan = { token, source, targetRoot, rows, counts, skipped, truncated, total: rows.length, ignoreUnverified, notes: [] };
+      const freeBytes = places.drives.filter(d => targetRoot === d.path || targetRoot.startsWith(d.path.replace(/\/$/, "") + "/"))
+        .sort((a, b) => b.path.length - a.path.length)[0]?.space?.available ?? null;
+      const plan: SortPlan = { token, source, targetRoot, freeBytes, rows, counts, skipped, truncated, total: rows.length, ignoreUnverified, notes: [] };
       sortPlans.set(token, { plan, identities });
       if (sortPlans.size > 8) sortPlans.delete(sortPlans.keys().next().value!);
       return structuredClone({ ...plan, rows: rows.slice(0, 200) });
@@ -3652,6 +3658,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const rows = plan.rows.filter(row => row.outcome === "move" && selected.has(row.name));
       if (!rows.length || rows.length !== names.length || selected.size !== names.length) throw new CoreError("sortSelection", "invalidInput");
       sortPlans.delete(token);
+      const required = rows.reduce((sum, row) => sum + (row.crossDrive ? row.size : 0), 16 * 1024 * 1024);
       const job = newJob(`Einsortieren: ${basename(plan.source)}`, 0, null, { kind: "sort", first: basename(plan.source), more: 0 });
       void (async () => {
         const skipped: string[] = [];
@@ -3667,9 +3674,14 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             await pause(job);
             await checkpoint(job);
             const source = join(plan.source, row.name);
+            if (row.crossDrive && (plan.freeBytes == null || required > plan.freeBytes)) {
+              failed.push({ path: source, message: "noSpace" });
+              warnings.push({ path: source, message: "noSpace" });
+              continue;
+            }
             const node = find(source);
             if (!node) { skip(source, "sourceMissing"); continue; }
-            if (node !== identities.get(row.name) || node.entry.kind !== "file" || node.entry.size !== row.size || node.entry.modified !== row.modified) {
+            if (node !== identities.get(row.name) || node.entry.kind !== (row.symlink ? "symlink" : "file") || node.entry.size !== row.size || node.entry.modified !== row.modified) {
               skip(source, "sourceChanged");
               continue;
             }
@@ -3693,8 +3705,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
               skip(source, "targetExists");
               continue;
             }
+            destination.set(row.name, row.crossDrive ? structuredClone(node) : node);
             needDir(plan.source).children!.delete(row.name);
-            destination.set(row.name, node);
+            if (row.crossDrive) publish(job.id, { bytesDone: row.size, bytesTotal: row.size });
             pairs.push([source, join(directory, row.name)]);
             changed(plan.source);
             changed(directory);

@@ -74,16 +74,22 @@ impl AppState {
         let sink = self.shared.sink.clone();
         let dirs = lock(&self.undo_dirs).get(&id).cloned().unwrap_or_default();
         let table = self.mount_table();
+        let exclusions = self.load_core_settings().0.exclusions;
         let result = Arc::new(Mutex::new(None));
         let output = result.clone();
         let submission = self.submit_job("Rückgängig".into(), dirs, move |_| {
             Box::new(move |job| {
-                let result =
-                    UndoResultDto::from_report(journal.undo_with(id, &LocalVfs, job, &|p| {
+                let result = UndoResultDto::from_report(journal.undo_reviewed(
+                    id,
+                    &LocalVfs,
+                    job,
+                    &|p| {
                         table.as_deref().is_some_and(|table| {
                             !dualfile_core::drives::path_on_network(p.path(), table)
                         })
-                    }));
+                    },
+                    Some(&exclusions),
+                ));
                 if result.done > 0 || result.ok {
                     sink.emit(CoreEventDto::UndoChanged);
                 }

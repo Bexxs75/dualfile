@@ -922,11 +922,14 @@ export interface SortRule {
   target: string;
 }
 export interface SortSettings { rules: SortRule[] }
-export type SortReason = "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
+export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "excluded" | "journalFailed" | "cancelled" |
+  "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
   "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
   "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |
   "sourceChanged" | "sourceMissing" | "rolledBack" | "rollbackFailed" | "moveFailed" | "cleanupFailed" | "unsupportedPlace";
 export interface SortRow {
+  crossDrive?: boolean;
+  symlink?: boolean;
   name: string;
   size: number;
   modified: number | null;
@@ -940,6 +943,7 @@ export interface SortRow {
   previewAllowed?: boolean;
 }
 export interface SortPlan {
+  freeBytes?: number | null;
   token: string;
   source: string;
   targetRoot: string;

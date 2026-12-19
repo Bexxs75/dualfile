@@ -1,8 +1,13 @@
 //! Local file sorting uses a read-only plan and an explicitly selected subset.
 mod date;
+mod journal;
+pub use journal::{interrupted_moves, InterruptedMove};
 mod plan;
 mod rules;
 mod run;
+pub(crate) mod transfer;
+pub(crate) use plan::Review;
+pub(crate) use run::ReviewedMove;
 
 pub use plan::{
     plan, Outcome, PlanError, SortPlan, SortRequest, SortRow, SortSkipped, Truncated,
@@ -31,6 +36,13 @@ pub enum Reason {
     TargetNameInvalid,
     TargetUnverified,
     DifferentDrive,
+    ProtectedObject,
+    NoSpace,
+    VerificationFailed,
+    SourceRetained,
+    JournalFailed,
+    Cancelled,
+    Excluded,
     IgnoreUnverified,
     SourceChanged,
     SourceMissing,
