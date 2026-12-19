@@ -3,6 +3,12 @@
 Notable changes follow the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) structure.
 This reconstruction groups local history and package reports; `0.1.0` is a pre-release development baseline, not a published-release claim.
 
+## [Unreleased]
+
+### Added
+
+- Convert a GVfs or KIO-FUSE network location into a separate SFTP, FTP, SMB or WebDAV connection and continue in the same folder. The system location stays intact and no password is copied (#31).
+
 ## [0.7.2] - 2026-12-18
 
 ### Added

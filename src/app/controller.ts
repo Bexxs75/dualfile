@@ -744,6 +744,28 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return navigateTo(w, target, undefined, undefined, history);
   }
 
+  async function convertMount(w: WinIdx, path: string, draft: import("../ipc/types").ConnectionProfile) {
+    const source = activeTabOf(get(), w);
+    const { profile } = await api.connectionSave({ ...draft, id: "", saveSecret: false });
+    await refreshConnections();
+    const stillHere = () => {
+      const current = activeTabOf(get(), w);
+      return current.identity === source.identity && current.path === path;
+    };
+    if (disposed || !stillHere() || get().dialog) return;
+    const dialog: Dialog = { kind: "connections", entry: {
+      action: "connect", profile,
+      onConnected: async root => {
+        // The backend already includes startFolder in the live connection root.
+        if (get().dialog !== dialog || !stillHere()) return false;
+        const opened = await navigateTo(w, root);
+        if (opened) toast(tr("mount.created", { name: profile.name }));
+        return opened;
+      },
+    } };
+    dispatch({ type: "dialog", dialog });
+  }
+
   async function chooseConnection(w: WinIdx, profile: import("../ipc/types").ConnectionProfile): Promise<boolean> {
     rememberPlace(w, activeTabOf(get(), w).path);
     const saved = placePaths[w].get(profile.id);
@@ -2251,6 +2273,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     goForward,
     navigatePlace,
     chooseConnection,
+    convertMount,
     setPageSize: (w: WinIdx, size: number): void => {
       pageSize[w] = Math.max(1, size);
     },
