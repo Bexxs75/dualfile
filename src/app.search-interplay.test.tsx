@@ -191,3 +191,19 @@ test("gehaltenes Enter im Suchformular öffnet nicht den ersten Treffer; ein neu
   await app.user.keyboard("{/Enter}{Enter}");
   await waitFor(() => expect(app.launched).toHaveBeenCalledTimes(1));
 });
+
+test("Kopieren und Verschieben erreichen aus dem Such-Tab weder Dialog noch Übertragungsplan", async () => {
+  const planned = vi.fn();
+  const app = await setup();
+  vi.spyOn(app.api, "planTransfer").mockImplementation(planned);
+  await app.search("notizen*");
+  await app.user.click(await waitFor(() => app.row(0, "notizen.txt")));
+  for (const key of ["{F5}", "{F6}"]) {
+    const before = app.state().toasts.length;
+    await app.user.keyboard(key);
+    expect(app.state().dialog).toBeNull();
+    expect(app.state().toasts).toHaveLength(before + 1);
+    expect(app.lastToast()).toBe(REASON);
+  }
+  expect(planned).not.toHaveBeenCalled();
+});
