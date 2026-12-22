@@ -639,6 +639,9 @@ fn vacant(vfs: &dyn Vfs, path: &VPath) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
+#[cfg(test)]
+thread_local! {static MODE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
+
 // A merged move records exactly the source directories that it removed.
 fn restore_parent(
     vfs: &dyn Vfs,
@@ -671,13 +674,28 @@ fn restore_parent(
         path = path.parent().ok_or(UndoError::Io)?;
     }
     for (path, mode) in missing.into_iter().rev() {
-        vfs.mkdir(&path)?;
-        let created = Some(CreatedDir::capture(path.clone()));
-        dirs.insert(path.clone(), RestoreDir { mode, created });
-        // A private folder must not come back readable for everyone.
         if mode.is_some() {
-            vfs.set_metadata(&path, mode, None)?;
+            // A private folder must not come back readable for everyone, not even for a moment.
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(path.path())
+                .map_err(|e| crate::error::from_io("Ordner anlegen", path.path(), e))?;
+            let set = vfs.set_metadata(&path, mode, None);
+            #[cfg(test)]
+            let set = if MODE_FAILS.get() {
+                Err(Error::Disconnected)
+            } else {
+                set
+            };
+            if let Err(error) = set {
+                // Empty again, so the next attempt starts over.
+                let _ = std::fs::remove_dir(path.path());
+                return Err(error.into());
+            }
+        } else {
+            vfs.mkdir(&path)?;
         }
+        let created = Some(CreatedDir::capture(path.clone()));
+        dirs.insert(path, RestoreDir { mode, created });
     }
     Ok(())
 }
@@ -1408,5 +1426,36 @@ mod tests {
         fs::write(file.path(), b"second").unwrap();
         LocalVfs.trash(&file).unwrap();
         assert_eq!(j.record_trash(&[file]).unwrap_err(), UndoError::Conflict);
+    }
+
+    #[test]
+    fn a_folder_whose_mode_cannot_be_restored_receives_no_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let parent = p(root.path().join("private"));
+        let pairs =
+            ["one", "two"].map(|name| (p(parent.path().join(name)), p(root.path().join(name))));
+        for (_, target) in &pairs {
+            fs::write(target.path(), b"secret").unwrap();
+        }
+        let journal = UndoJournal::new();
+        let removed = RemovedDir {
+            path: parent.clone(),
+            mode: Some(0o700),
+        };
+        let id = journal
+            .record_move_with_dirs(&pairs, false, Vec::new(), vec![removed])
+            .unwrap()
+            .unwrap();
+        MODE_FAILS.set(true);
+        let failed = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        MODE_FAILS.set(false);
+        assert_eq!(failed.failed.len(), 2);
+        assert!(pairs.iter().all(|(_, target)| target.path().exists()));
+        let retried = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert!(retried.failed.is_empty(), "{:?}", retried.failed);
+        let mode = fs::metadata(parent.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(fs::read(parent.path().join("two")).unwrap(), b"secret");
     }
 }
