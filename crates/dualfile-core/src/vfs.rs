@@ -602,6 +602,11 @@ pub trait Vfs: Send + Sync {
     fn revision(&self, _p: &VPath) -> Result<Option<String>> {
         Ok(None)
     }
+    /// Differs once the file was replaced. Unlike `revision` it says nothing about the content.
+    /// `None`: size and time from `stat` have to do. An error: a change would go unnoticed.
+    fn change_tag(&self, _p: &VPath) -> Result<Option<String>> {
+        Ok(None)
+    }
     /// Deletes the file only if it still has this revision; otherwise `SourceRetained`.
     fn remove_unchanged(&self, _p: &VPath, _revision: &str) -> Result<()> {
         Err(Error::Unsupported("Bedingtes Löschen auf diesem Server"))
