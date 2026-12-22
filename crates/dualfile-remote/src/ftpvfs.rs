@@ -737,7 +737,8 @@ enum PartKind {
 struct FtpWrite<T: FtpTransport> {
     shared: Arc<Shared<T>>,
     transport: Option<T>,
-    _slot: TransferSlot<T>,
+    /// Given back once the file has its final name.
+    slot: Option<TransferSlot<T>>,
     part_path: String,
     target: VPath,
     target_wire: String,
@@ -788,6 +789,7 @@ impl<T: FtpTransport> FtpWrite<T> {
                 self.shared.invalidate();
                 self.done = true;
                 self.shared.give_back(transport);
+                self.slot = None;
                 Ok(())
             }
             Err(error) => {
@@ -1059,7 +1061,7 @@ impl<T: FtpTransport> Vfs for FtpVfs<T> {
         Ok(Box::new(FtpWrite {
             shared: self.shared.clone(),
             transport: Some(transport),
-            _slot: slot,
+            slot: Some(slot),
             part_path,
             target: p.clone(),
             target_wire,
@@ -1155,7 +1157,7 @@ impl<T: FtpTransport> Vfs for FtpVfs<T> {
                 writer: Box::new(FtpWrite {
                     shared: self.shared.clone(),
                     transport: Some(transport),
-                    _slot: slot,
+                    slot: Some(slot),
                     part_path,
                     target: p.clone(),
                     target_wire,

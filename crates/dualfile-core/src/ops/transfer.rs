@@ -513,6 +513,7 @@ impl Plan {
             } else if part.done.contains(src) {
                 report.done.push(src.clone());
                 report.created.extend(part.created);
+                report.written.extend(part.written);
                 report.remote_created.extend(part.remote_created);
                 report.created_dirs.extend(part.created_dirs);
                 report.removed_source_dirs.extend(part.removed_source_dirs)

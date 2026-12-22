@@ -24,6 +24,9 @@ pub(crate) struct Hooks {
     pub published: Option<Hook>,
     pub unreliable: bool,
     pub sync_fails: bool,
+    /// Carried over instead of the mode of the source, which a test cannot make unreadable
+    /// for its own user and still read.
+    pub mode: Option<u32>,
 }
 #[cfg(test)]
 thread_local! {pub(crate) static HOOKS: std::cell::RefCell<Hooks> = Default::default();}
@@ -76,19 +79,49 @@ impl Id {
         (SystemTime::UNIX_EPOCH + changed + std::time::Duration::from_millis(20))
             < SystemTime::now()
     }
-    /// Whether the file finished as `self` still holds the same content under `file`. Where
-    /// timestamps are not reliable, the content is compared before the source goes anyway.
-    /// shortcut: a writer that restores size and mtime right here goes unnoticed; only reading
-    /// every target again would reveal it.
-    pub(crate) fn still(&self, now: &Self, file: &File) -> bool {
-        self.same_content(now)
-            || (self.same_inode(now) && self.size == now.size && !reliable(file.as_fd()))
+    /// Whether the clock that stamps files has moved past the last change of this one, so that
+    /// every later change shows in the ctime. `wait`: give it the few milliseconds it may take.
+    pub(crate) fn past_its_tick(&self, wait: bool) -> bool {
+        use rustix::time::{clock_gettime, ClockId};
+        let start = std::time::Instant::now();
+        loop {
+            let now = clock_gettime(ClockId::RealtimeCoarse);
+            if (now.tv_sec, now.tv_nsec) > self.changed {
+                return true;
+            }
+            if !wait || start.elapsed() > std::time::Duration::from_millis(50) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(250));
+        }
+    }
+    /// Whether the owner may open the file for reading.
+    pub(crate) fn owner_reads(&self) -> bool {
+        self.mode & 0o400 != 0
+    }
+    pub(crate) fn inode(&self) -> (u64, u64) {
+        (self.dev, self.ino)
     }
     pub(crate) fn size(&self) -> u64 {
         self.size
     }
     fn same_inode(&self, other: &Self) -> bool {
         (self.dev, self.ino) == (other.dev, other.ino)
+    }
+}
+
+/// Reads an open file from its start without moving its position.
+pub(crate) struct FromStart<'a>(&'a File, u64);
+impl<'a> FromStart<'a> {
+    pub(crate) fn new(file: &'a File) -> Self {
+        Self(file, 0)
+    }
+}
+impl Read for FromStart<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = std::os::unix::fs::FileExt::read_at(self.0, buf, self.1)?;
+        self.1 += n as u64;
+        Ok(n)
     }
 }
 
@@ -142,7 +175,7 @@ pub struct Proof {
     pub(crate) target: Seen,
     /// Whether the ctime of the source would reveal any later change.
     pub(crate) settled: bool,
-    /// Nothing but its size ties the target to this copy, so its content has to be compared.
+    /// Size and time do not tie the target to this copy, so its content has to be compared.
     pub(crate) unproven: bool,
     pub(crate) target_path: VPath,
 }
@@ -316,7 +349,7 @@ impl Sides<'_> {
                 )
                 .is_ok_and(|dir| reliable(dir.as_fd()))
             });
-        // A write within the tick of our own last change would still reset the mtime.
+        // The copy read the target only after the tick of its own last change had passed.
         Ok(match compare(&proof.target, &now, trusted, true) {
             Match::Yes if proof.unproven => Match::Compare,
             matched => matched,
@@ -680,9 +713,75 @@ mod tests {
                     ..Default::default()
                 },
             );
-            assert_retained(&report, reviewed);
+            assert!(report.done.is_empty(), "{:?}", report.done);
+            assert!(matches!(report.failed[0].1, Error::VerifyFailed));
             assert_eq!(fs::read(m.tree.join("a")).unwrap(), b"alpha");
         }
+    }
+
+    #[test]
+    fn a_target_overwritten_with_its_old_size_and_time_keeps_the_source() {
+        for reviewed in [false, true] {
+            let m = Moving::new();
+            // Old enough that its content is not compared anyway.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let report = m.run(
+                reviewed,
+                Hooks {
+                    published: Some(std::rc::Rc::new(|target| {
+                        let time = fs::metadata(target.path()).unwrap().modified().unwrap();
+                        fs::write(target.path(), "omega").unwrap();
+                        let file = File::options().write(true).open(target.path()).unwrap();
+                        file.set_modified(time).unwrap();
+                    })),
+                    ..Default::default()
+                },
+            );
+            assert!(report.done.is_empty(), "{:?}", report.done);
+            assert!(matches!(report.failed[0].1, Error::VerifyFailed));
+            assert_eq!(fs::read(m.tree.join("a")).unwrap(), b"alpha");
+        }
+    }
+
+    #[test]
+    fn a_small_file_its_new_owner_may_not_read_is_still_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        for reviewed in [false, true] {
+            let m = Moving::new();
+            // Old enough that its content is not compared anyway.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let report = m.run(
+                reviewed,
+                Hooks {
+                    mode: Some(0o040),
+                    ..Default::default()
+                },
+            );
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            assert!(!m.tree.join("a").exists());
+            let moved = fs::metadata(m.out.join("tree/a")).unwrap();
+            assert_eq!(moved.permissions().mode() & 0o777, 0o040);
+        }
+    }
+
+    #[test]
+    fn a_copy_whose_name_leads_elsewhere_is_not_reported_as_made() {
+        let m = Moving::new();
+        let (source, out) = (m.tree.join("a"), VPath::local(&m.out).unwrap());
+        HOOKS.set(Hooks {
+            published: Some(std::rc::Rc::new(|target| {
+                fs::remove_file(target.path()).unwrap();
+                fs::write(target.path(), "else!").unwrap();
+            })),
+            ..Default::default()
+        });
+        let sources = [VPath::local(&source).unwrap()];
+        let job = JobHandle::silent().with_verify(VerifyMode::Sha256);
+        let report = ops::copy(&LocalVfs, &sources, &LocalVfs, &out, None, &job);
+        HOOKS.set(Hooks::default());
+        assert!(report.done.is_empty() && report.created.is_empty());
+        assert!(matches!(report.failed[0].1, Error::ChangedSincePlan(_)));
+        assert_eq!(fs::read(m.out.join("a")).unwrap(), b"else!");
     }
 
     #[test]
@@ -691,8 +790,11 @@ mod tests {
         struct Slow(std::sync::Mutex<Option<std::time::Instant>>);
         impl ProgressSink for Slow {
             fn event(&self, event: ProgressEvent) {
-                if matches!(event, ProgressEvent::BytesCopied { .. }) {
-                    *self.0.lock().unwrap() = Some(std::time::Instant::now());
+                let mut first = self.0.lock().unwrap();
+                // The second one reports the copy being read again.
+                if matches!(event, ProgressEvent::BytesCopied { .. }) && first.is_none() {
+                    *first = Some(std::time::Instant::now());
+                    drop(first);
                     std::thread::sleep(std::time::Duration::from_millis(40));
                 }
             }

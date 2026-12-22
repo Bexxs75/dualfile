@@ -75,8 +75,26 @@ while [ "${1#--env=}" != "$1" ]; do shift; done
 [ "$1" = head ] || exit 91
 shift
 echo call >> "$DUALFILE_FLATPAK_TRASH_TEST/host-calls"
-exec /usr/bin/head "$@"
+# The host of this test has one mount: the test folder. No trash of the real machine is seen.
+for last; do :; done
+case "$last" in
+/proc/mounts) table=mounts ;;
+/proc/self/mountinfo) table=mountinfo ;;
+*) exit 93 ;;
+esac
+exec /usr/bin/head "$1" "$2" "$DUALFILE_FLATPAK_TRASH_TEST/$table"
 "#,
+    )
+    .unwrap();
+    let here = root.path().display();
+    fs::write(
+        root.path().join("mounts"),
+        format!("tmpfs {here} tmpfs rw 0 0\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("mountinfo"),
+        format!("1 0 0:1 / {here} rw - tmpfs tmpfs rw\n"),
     )
     .unwrap();
     fs::set_permissions(&spawn, fs::Permissions::from_mode(0o755)).unwrap();

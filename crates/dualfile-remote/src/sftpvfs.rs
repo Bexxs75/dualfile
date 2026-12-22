@@ -735,7 +735,8 @@ struct SftpWrite<T: SftpTransport> {
     shared: Arc<Shared<T>>,
     generation: u64,
     handle: Option<SftpHandle>,
-    _slot: TransferSlot<T>,
+    /// Given back once the file has its final name.
+    slot: Option<TransferSlot<T>>,
     part_path: String,
     target: VPath,
     target_wire: String,
@@ -817,6 +818,7 @@ impl<T: SftpTransport> SftpWrite<T> {
         match outcome {
             Ok(Ok(())) => {
                 self.done = true;
+                self.slot = None;
                 Ok(())
             }
             Ok(Err(error)) => Err(error),
@@ -950,8 +952,8 @@ impl<T: SftpTransport> WriteFinish for SftpWrite<T> {
     }
     fn set_modified(&mut self, modified: SystemTime) -> Result<()> {
         let attrs = self.seal()?;
-        // shortcut: set by path, so a file deliberately swapped in under the partial name would
-        // get our time; setting it through the handle needs support in every transport.
+        // Set by path: a file swapped in under the partial name would get our time. The copy
+        // therefore reads the content back before this time counts as proof.
         let part = self.part_path.clone();
         let atime = Some(attrs.atime.unwrap_or(modified));
         self.shared
@@ -1172,7 +1174,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
             shared: self.shared.clone(),
             generation,
             handle: Some(handle),
-            _slot: slot,
+            slot: Some(slot),
             part_path,
             target: p.clone(),
             target_wire,
@@ -1288,7 +1290,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
                 shared: self.shared.clone(),
                 generation,
                 handle: Some(handle),
-                _slot: slot,
+                slot: Some(slot),
                 part_path,
                 target: p.clone(),
                 target_wire,

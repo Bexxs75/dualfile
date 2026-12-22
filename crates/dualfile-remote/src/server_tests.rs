@@ -131,7 +131,9 @@ fn exercise(vfs: &dyn Vfs, info: &ConnectionInfo, undo: bool, wait: Duration) {
     let record = || {
         let sources = [local(&up)];
         let job = JobHandle::silent();
-        let report = ops::copy(&LocalVfs, &sources, vfs, work, None, &job);
+        // Read back, as the default setting does on servers; otherwise there is no proof.
+        let mode = ops::VerifyMode::Sha256;
+        let report = ops::copy_verified(&LocalVfs, &sources, vfs, work, None, &job, mode);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         let place = RemoteLocation {
             profile_id: "p".into(),

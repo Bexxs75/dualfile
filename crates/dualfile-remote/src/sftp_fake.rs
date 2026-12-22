@@ -80,6 +80,11 @@ pub struct SftpServerState {
     pub host_key: HostKey,
     /// Entries created by "another client" right before the next rename.
     pub inject_before_rename: Option<(String, Vec<u8>)>,
+    /// "Another client" puts this content under this name once its write handle is closed.
+    pub replace_after_close: Option<(String, Vec<u8>)>,
+    /// Files this login created: reading them needs the owner's read bit, like on a real
+    /// server. Everything else counts as readable through group or others.
+    pub own: std::collections::BTreeSet<String>,
     /// The same right after the next rename.
     pub inject_after_rename: Option<(String, Vec<u8>)>,
     /// The next request fails with this status.
@@ -116,6 +121,8 @@ impl FakeSftpServer {
             echo_in_errors: None,
             host_key: HostKey::ed25519(1),
             inject_before_rename: None,
+            replace_after_close: None,
+            own: Default::default(),
             inject_after_rename: None,
             fail_next: None,
             written: 0,
@@ -515,6 +522,9 @@ impl SftpTransport for FakeSftpTransport {
             format!("OPEN-R {path}"),
         )?;
         match state.nodes.get(&path) {
+            Some(SNode::File { mode, .. }) if mode & 0o400 == 0 && state.own.contains(&path) => {
+                return Err(Self::failure(&state))
+            }
             Some(SNode::File { .. }) => {}
             Some(_) => return Err(Self::failure(&state)),
             None => return Err(Self::missing(&state)),
@@ -540,6 +550,7 @@ impl SftpTransport for FakeSftpTransport {
         match (how, exists) {
             (OpenWrite::CreateNew, Some(_)) => return Err(Self::failure(&state)),
             (OpenWrite::CreateNew, None) | (OpenWrite::CreateTruncate, None) => {
+                state.own.insert(path.clone());
                 state.nodes.insert(
                     path.clone(),
                     SNode::File {
@@ -662,8 +673,15 @@ impl SftpTransport for FakeSftpTransport {
             self.quit,
             format!("CLOSE {}", handle.0),
         )?;
-        if self.handles.remove(&handle.0).is_some() {
+        if let Some(closed) = self.handles.remove(&handle.0) {
             state.open_handles = state.open_handles.saturating_sub(1);
+            if let Handle::Write { path } = closed {
+                let swap = state.replace_after_close.take_if(|(name, _)| *name == path);
+                if let Some((_, data)) = swap {
+                    let (mtime, mode) = (1_600_000_000, 0o644);
+                    state.nodes.insert(path, SNode::File { data, mtime, mode });
+                }
+            }
             Ok(())
         } else {
             Err(Self::failure(&state))
@@ -877,6 +895,9 @@ fn rename_nodes(state: &mut SftpServerState, from: &str, to: &str, replace: bool
     }
     for (key, node) in taken {
         state.nodes.insert(key, node);
+    }
+    if state.own.remove(from) {
+        state.own.insert(to.to_owned());
     }
     if let Some((path, data)) = state.inject_after_rename.take() {
         let (mtime, mode) = (1_600_000_000, 0o644);
