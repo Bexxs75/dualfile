@@ -54,6 +54,8 @@ export function Toolbar() {
       disabled: !command.enabled(state), reason: tr(isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select") };
   };
   const tools: HeaderMenuItem[] = [
+    { kind: "heading", label: tr("palette.tools") }, ...commands.filter(c => c.group === "tools").map(c => tool(c.id)),
+    { label: tr("tools.manage"), icon: "settings", action: () => void controller.openSettings("werkzeuge") }, { kind: "separator" },
     { kind: "heading", label: tr("menu.analyze") }, ...["usage", "dupes", "similar"].map(tool),
     { kind: "separator" }, { kind: "heading", label: tr("menu.edit") }, ...["multiRename", "sortRules", "compareDirs"].map(tool),
     { kind: "separator" }, tool("history"),

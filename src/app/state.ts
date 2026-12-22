@@ -69,7 +69,7 @@ export type Dialog =
   | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
-  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
+  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" | "werkzeuge" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
   | { kind: "thumbCacheClear"; busy?: boolean }
   | { kind: "log"; fromSettings?: boolean }
@@ -182,7 +182,7 @@ export interface AppState {
 export const defaultSettings: Settings = {
   sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
-  version: 9,
+  version: 10,
   exclusions: { rules: [], builtin: [], useGitignore: false },
   transferReview: "conflicts",
   verifyPolicy: "auto",
@@ -222,6 +222,7 @@ export const defaultSettings: Settings = {
   fontWeight: "normal",
   language: "auto",
   savedFilters: [],
+  externalTools: [],
   sort: { rules: [] },
   bookmarks: [],
   paneColorLeft: "",

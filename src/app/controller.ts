@@ -1,3 +1,4 @@
+import { isToolError, trimContext } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
 import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
@@ -457,10 +458,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  function toast(text: string, kind: "info" | "error" = "info"): void {
+  function toast(text: string, kind: "info" | "error" = "info", log = kind === "error"): void {
     const id = get().nextToastId;
     dispatch({ type: "toastAdd", text, kind });
-    if (kind === "error") logToFile(text);
+    if (log) logToFile(text);
     later(() => dispatch({ type: "toastRemove", id }), kind === "error" ? Math.max(6000, toastMs * 2) : toastMs);
   }
   const fail = (error: unknown, context?: { path?: string; name?: string }): void =>
@@ -566,6 +567,34 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const dir = activeTabOf(get(), w).path;
     return targetNames(w).map((name) => joinPath(dir, name));
   };
+
+  /** Einziger Einstieg für eigene Werkzeuge (Menü, Palette, Taste). Rust kennt das Programm, hier entstehen nur die Pfade. */
+  async function runExternalTool(id: string): Promise<void> {
+    const find = () => get().settings.externalTools?.find(t => t.id === id);
+    const tool = find();
+    // Nicht ins Log: Programm- und Dateinamen gehen dort niemanden etwas an, Rust vermerkt Kennung und Fehlerart.
+    const refuse = (kind: string, side = "c", reason = "") => toast(tr(isToolError(kind) ? `tools.run.${kind}` : "tools.run.toolStart", {
+      name: tool?.name ?? "", side: tr(`tools.in.${side === "l" || side === "r" ? side : "c"}`), program: tool?.program ?? "", reason,
+    }), "error", false);
+    if (!tool) return refuse("toolUnknown");
+    if (get().outcome.kind === "newerVersion") return refuse("toolUnsaved");
+    // Vor jedem `await` festhalten: Gestartet wird, was beim Auslösen markiert war.
+    const pane = (w: WinIdx) => {
+      const dir = activeTabOf(get(), w).path, names = new Set(targetNames(w));
+      const chosen = entriesOf(w).filter(e => names.has(e.name));
+      const paths = (dirs: boolean) => chosen.filter(e => (e.kind === "dir" || e.kind === "symlink" && e.targetKind === "dir") === dirs).map(e => joinPath(dir, e.name));
+      return { dir, files: paths(false), dirs: paths(true) };
+    };
+    const context = trimContext(tool.args, { active: get().active === 0 ? "l" : "r", left: pane(0), right: pane(1) });
+    // Rust startet nur gespeicherte Werkzeuge. Einen Speicherfehler meldet `saveNow` selbst.
+    try { await saveNow(true); } catch { return; }
+    if (JSON.stringify(find()) !== JSON.stringify(tool)) return refuse("toolChanged");
+    try { await api.externalToolRun(id, context); }
+    catch (error) {
+      if (error instanceof CoreError) refuse(error.kind, error.label, error.message);
+      else fail(error);
+    }
+  }
 
   /** Liegt der aktuelle Ordner des Fensters in einem Archiv? Dann ist es schreibgeschützt. */
   const inArchive = (w: WinIdx): boolean => isArchivePath(activeTabOf(get(), w).path) || isTrashPath(activeTabOf(get(), w).path);
@@ -2040,7 +2069,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const size = settingsWindowSizeMode !== "never" && settingsWindowSize && settingsWindowSize.width > 0 && settingsWindowSize.height > 0 ? settingsWindowSize : null;
     try {
       const result = await api.settingsWindowOpen(tab ?? null, tr("settings.title"), { theme, accent, accentAutomatic: accentAutomatic ?? false, density, fontSize, fontWeight, lang: language() }, size);
-      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" || tab === "ausschluss" ? { tab } : {}) } });
+      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" || tab === "ausschluss" || tab === "werkzeuge" ? { tab } : {}) } });
     } catch (error) { fail(error); }
   }
 
@@ -2421,6 +2450,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     openTool(kind: "usage" | "dupes" | "similar", root = activeTabOf(get(), get().active).path) {
       document.dispatchEvent(new CustomEvent("dualfile:tool", { detail: { kind, root } }));
     },
+    runExternalTool,
     applyPattern,
     undo,
     dismissUndoToast: (): void => dispatch({ type: "undoState", patch: { undoToast: null } }),

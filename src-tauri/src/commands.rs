@@ -1253,6 +1253,17 @@ pub async fn places_save_connection(
 }
 
 #[tauri::command]
+pub async fn external_tool_run(
+    state: Shared<'_>,
+    window: tauri::WebviewWindow,
+    id: String,
+    context: dualfile_core::external_tool::ToolContext,
+) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| s.external_tool_run(&id, &context)).await
+}
+
+#[tauri::command]
 pub async fn sort_plan(
     state: Shared<'_>,
     source: String,

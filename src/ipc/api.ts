@@ -1,5 +1,5 @@
 import type { ExclusionStatus, GlobIssue } from "./types";
-import type { SettingsTab, SettingsWindowMessage, SettingsWindowSnapshot, SettingsWindowDelivery, WindowSize } from "./types";
+import type { SettingsTab, ToolContext, SettingsWindowMessage, SettingsWindowSnapshot, SettingsWindowDelivery, WindowSize } from "./types";
 import type { SystemApi } from "./system";
 import type { SimilarRule, SimilarPage, SimilarChoice, Thumbnail } from "./types";
 import type {
@@ -289,6 +289,11 @@ export interface DualfileApi extends SystemApi {
    * wird das Ziel neu geprüft: Abweichung = übersprungen (`skipped`, Hinweis in `warnings`). Ein
    * geplantes Überschreiben fragt über die Konfliktbrücke (`conflict`-Ereignis, `answerConflict`).
    */
+  /**
+   * Startet ein eigenes Werkzeug aus den zuletzt geladenen oder gespeicherten Einstellungen. Fehler tragen eine
+   * Art `tool…` und in `label` die Seite (`l`, `r`, `c`). Das Ende des Programms wird nicht gemeldet.
+   */
+  externalToolRun(id: string, context: ToolContext): Promise<void>;
   sortPlan(source: string, targetRoot: string, names: readonly string[] | null): Promise<SortPlan>;
   sortPlanPage(token: string, offset: number, limit: number): Promise<{ rows: SortRow[] }>;
   sortRun(token: string, names: string[]): Promise<number>;

@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { useAppState, useController, useT } from "../../app/context";
 import type { TranslationKey } from "../../i18n";
 import { effectiveBindings, eventToSpec, REBINDABLE, REBINDABLE_COMMANDS, RESERVED_SPECS, type RebindableCommand } from "../../state/keymap";
+import { releaseKeys } from "../../state/tools";
 import { Highlight } from "../../settings/Highlight";
 import { normalizeSearch } from "../../settings/catalog";
 import { Shortcut } from "../Shortcut";
 
-type Notice = { kind: "reserved" } | { kind: "conflict"; command: RebindableCommand; spec: string; owner: RebindableCommand };
+type Notice = { kind: "reserved" } | { kind: "conflict"; command: RebindableCommand; spec: string; owner: { name: string; command?: RebindableCommand } };
 
 const cmdKey = (command: RebindableCommand) => `keys.cmd.${command}` as TranslationKey;
 
@@ -20,12 +21,13 @@ export function KeybindingsSettings({ commands = REBINDABLE_COMMANDS, query = ""
   const controller = useController();
   const tr = useT();
   const bindings = useAppState((state) => state.settings.keybindings);
+  const tools = useAppState((state) => state.settings.externalTools);
   // "Modified" and the row's reset refer to the keys at program start, like the rest of Settings.
   const base = useAppState((state) => state.settingsBase);
   const [capturing, setCapturing] = useState<RebindableCommand | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  const save = (next: Record<string, string>) => controller.updateSettings((s) => ({ ...s, keybindings: next }));
+  const save = (next: Record<string, string>) => controller.updateSettings((s) => ({ ...s, keybindings: next, externalTools: releaseKeys(s.externalTools, next) }));
   /** Speichert nur Abweichungen vom Standard. */
   function assign(command: RebindableCommand, spec: string, base: Record<string, string> = bindings ?? {}): Record<string, string> {
     const next = { ...base };
@@ -33,7 +35,12 @@ export function KeybindingsSettings({ commands = REBINDABLE_COMMANDS, query = ""
     else next[command] = spec;
     return next;
   }
-  const owner = (spec: string, except: RebindableCommand) => REBINDABLE_COMMANDS.find((c) => c !== except && effectiveSpec(c, bindings) === spec);
+  function owner(spec: string, except: RebindableCommand): { name: string; command?: RebindableCommand } | undefined {
+    if (!spec) return undefined;
+    const command = REBINDABLE_COMMANDS.find((c) => c !== except && effectiveSpec(c, bindings) === spec);
+    if (command) return { name: tr(cmdKey(command)), command };
+    return tools?.find((t) => t.shortcut === spec);
+  }
 
   useEffect(() => {
     if (capturing === null) return;
@@ -75,10 +82,10 @@ export function KeybindingsSettings({ commands = REBINDABLE_COMMANDS, query = ""
   }
 
   function replace(n: Extract<Notice, { kind: "conflict" }>): void {
-    // Grenze: Der alte Inhaber fällt auf seine Standardtaste zurück; kollidiert diese wiederum
-    // mit einem anderen Override, wird das nicht weiter aufgelöst (Doppelbelegung: letzter gewinnt).
+    // Wer die Taste abgibt, hat danach ausdrücklich keine; seine Standardtaste kann gerade diese sein.
+    // Ein Werkzeug verliert sie in `save`.
     const base = { ...(bindings ?? {}) };
-    delete base[n.owner];
+    if (n.owner.command) base[n.owner.command] = "";
     save(assign(n.command, n.spec, base));
     setNotice(null);
   }
@@ -109,7 +116,7 @@ export function KeybindingsSettings({ commands = REBINDABLE_COMMANDS, query = ""
                     <span>{tr("settings.keys.reserved")}</span>
                   ) : (
                     <>
-                      <span>{tr("settings.keys.conflict", { key: notice.spec, command: tr(cmdKey(notice.owner)) })} {tr("settings.keys.replaceHint", { command: tr(cmdKey(notice.owner)) })}</span>
+                      <span>{tr("settings.keys.conflict", { key: notice.spec, command: notice.owner.name })} {tr("settings.keys.replaceHint", { command: notice.owner.name })}</span>
                       <button type="button" className="tb" onClick={() => replace(notice)}>{tr("settings.keys.replace")}</button>
                       <button type="button" className="tb" onClick={() => setNotice(null)}>{tr("action.cancel")}</button>
                     </>

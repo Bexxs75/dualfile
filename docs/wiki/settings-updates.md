@@ -22,6 +22,29 @@ Dualfile writes a per-user XDG autostart entry, `~/.config/autostart/de.thebexxs
 
 **Start minimized** starts Dualfile with `--minimized`, without showing the window first: with the tray icon enabled it waits in the tray, otherwise it starts minimized in the task bar. Dualfile checks that a panel really shows tray icons (a StatusNotifier host); if none appears within about ten seconds after login, the window goes to the task bar instead and minimizing or closing does not hide it for that session. The setting is read from disk again whenever the settings are opened or focused. Starting Dualfile again while it runs brings the existing window to the front. The optional `autostart_prompted` in `settings.json` only records that the question was answered.
 
+### Your own tools
+
+**Settings → Tools** lists your own programs, for example BeyondCompare or a terminal. Each one has a name, a program, arguments and an optional key. They appear at the top of the **Tools** menu and in the command palette (Ctrl+K).
+
+Placeholders in the arguments stand for files and folders:
+
+| | Left | Active | Right |
+|---|---|---|---|
+| Selected files | `%fl` | `%fc` | `%fr` |
+| Selected folders | `%sdl` | `%sdc` | `%sdr` |
+| Open folder | `%dl` | `%dc` | `%dr` |
+
+`%%` is a plain percent sign. Examples: `bcompare` with `%fl %fr`, `konsole` with `--workdir %dc`.
+
+- Without a selection the line under the cursor counts, as with copying. Several selected files become several arguments; `--file=%fl` is repeated for each file.
+- The program is a name found in `PATH`, or a path starting with `/` or `~/`. No shell is involved: `~`, `*` and `$VAR` in the arguments are passed on as they are. Use quotation marks for arguments with spaces.
+- If you start a shell or an interpreter yourself, do not put a placeholder into its program text (`sh -c 'mogrify %fc'`): a file name could then be run as a command. Write `sh` with `-c 'mogrify "$@"' sh %fc` instead.
+- Tools need local files. Servers, archives and the trash are refused with a message, as are names with unreadable characters.
+- A key belongs to one command or tool only. Dualfile asks before it takes a key away.
+- The Flatpak version cannot start your own tools yet.
+
+The tools are stored in `settings.json` (settings version 10). An older Dualfile does not overwrite such a file. If you edit the file by hand, close Dualfile first.
+
 ## Deutsch
 
 ### Speicherort der AppImage
@@ -43,3 +66,26 @@ Das optionale Feld `last_seen_version` in `settings.json` speichert die zuletzt 
 Dualfile legt einen XDG-Autostart-Eintrag für deinen Benutzer an: `~/.config/autostart/de.thebexxs.dualfile.desktop` (oder unterhalb von `$XDG_CONFIG_HOME`, wenn das gesetzt ist). Administratorrechte sind nicht nötig. Der Eintrag startet die AppImage-Datei selbst; verschiebst du die AppImage, berichtigt Dualfile den Pfad, sobald es das nächste Mal vom neuen Ort aus läuft. **Aus** entfernt den Eintrag. Eine gleichnamige Datei, die nicht von Dualfile stammt, bleibt unangetastet und wird neben der Einstellung als Fehler gemeldet, ebenso ein nicht beschreibbarer Ordner. Die Einstellung zeigt immer, was der Eintrag auf der Platte sagt: Löschst du ihn oder schaltest ihn in den Autostart-Einstellungen deines Desktops ab, steht dort **Aus**.
 
 **Minimiert starten** startet Dualfile mit `--minimized`, ohne das Fenster vorher zu zeigen: Mit eingeschaltetem Tray-Symbol wartet es im Tray, sonst startet es minimiert in der Taskleiste. Dualfile prüft, ob eine Leiste Tray-Symbole wirklich anzeigt (StatusNotifier-Host); erscheint innerhalb von etwa zehn Sekunden nach der Anmeldung keiner, kommt das Fenster stattdessen in die Taskleiste, und Minimieren oder Schließen versteckt es in dieser Sitzung nicht. Die Einstellung wird bei jedem Öffnen oder Fokussieren der Einstellungen neu von der Platte gelesen. Ein weiterer Start, während Dualfile läuft, holt das vorhandene Fenster nach vorn. Das optionale Feld `autostart_prompted` in `settings.json` hält nur fest, dass die Frage beantwortet wurde.
+
+### Eigene Werkzeuge
+
+**Einstellungen → Werkzeuge** enthält deine eigenen Programme, zum Beispiel BeyondCompare oder ein Terminal. Jedes hat einen Namen, ein Programm, Argumente und auf Wunsch eine Taste. Sie stehen oben im Menü **Werkzeuge** und in der Befehlspalette (Strg+K).
+
+Platzhalter in den Argumenten stehen für Dateien und Ordner:
+
+| | Links | Aktiv | Rechts |
+|---|---|---|---|
+| Markierte Dateien | `%fl` | `%fc` | `%fr` |
+| Markierte Ordner | `%sdl` | `%sdc` | `%sdr` |
+| Geöffneter Ordner | `%dl` | `%dc` | `%dr` |
+
+`%%` ist ein einfaches Prozentzeichen. Beispiele: `bcompare` mit `%fl %fr`, `konsole` mit `--workdir %dc`.
+
+- Ohne Markierung zählt die Zeile unter dem Cursor, wie beim Kopieren. Mehrere markierte Dateien werden zu mehreren Argumenten; `--file=%fl` wird für jede Datei wiederholt.
+- Das Programm ist ein Name aus dem `PATH` oder ein Pfad, der mit `/` oder `~/` beginnt. Eine Shell ist nicht beteiligt: `~`, `*` und `$VAR` in den Argumenten werden unverändert übergeben. Argumente mit Leerzeichen gehören in Anführungszeichen.
+- Startest du selbst eine Shell oder einen Interpreter, setze keinen Platzhalter in dessen Programmtext (`sh -c 'mogrify %fc'`): Ein Dateiname könnte dann als Befehl laufen. Schreibe stattdessen `sh` mit `-c 'mogrify "$@"' sh %fc`.
+- Werkzeuge brauchen lokale Dateien. Server, Archive und der Papierkorb werden mit einer Meldung abgelehnt, ebenso Namen mit nicht lesbaren Zeichen.
+- Eine Taste gehört nur einem Befehl oder Werkzeug. Dualfile fragt, bevor es eine Taste wegnimmt.
+- In der Flatpak-Fassung lassen sich eigene Werkzeuge noch nicht starten.
+
+Die Werkzeuge stehen in `settings.json` (Einstellungsversion 10). Ein älteres Dualfile überschreibt eine solche Datei nicht. Bearbeitest du die Datei von Hand, schließe Dualfile vorher.

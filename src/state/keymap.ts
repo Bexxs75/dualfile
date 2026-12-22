@@ -132,7 +132,7 @@ const DEFAULT_SPECS = new Set<string>(Object.values(REBINDABLE));
  * Tasten, die der globale Handler vor `mapKey` selbst abfängt (Palette, Verbindungen, Anheften,
  * Filter, Rückgängig). Sie lassen sich nicht auf andere Befehle legen.
  */
-export const RESERVED_SPECS: ReadonlySet<string> = new Set(["Shift+F5", "Shift+F6", "Ctrl+K", "Ctrl+P", "Ctrl+N", "Ctrl+D", "Ctrl+F", "Ctrl+Z", "Ctrl+Shift+1", "Ctrl+Shift+2"]);
+export const RESERVED_SPECS: ReadonlySet<string> = new Set(["Shift+F5", "Shift+F6", "Ctrl+K", "Ctrl+P", "Ctrl+N", "Ctrl+D", "Ctrl+F", "Ctrl+Z", "Ctrl+Shift+1", "Ctrl+Shift+2", "Ctrl+Shift+Z", "Shift+F10"]);
 
 /** Festes Kürzel der Ansicht (#43): Strg+Umschalt+1 Details, +2 Miniaturen, +- kleiner, += größer. Nach der Taste, nicht nach dem Zeichen: Umschalt ändert Ziffern und Satzzeichen je Layout. */
 export type ViewKey = "details" | "thumbs" | "smaller" | "larger";
@@ -267,5 +267,6 @@ export function effectiveBindings(bindings?: Record<string, string>): Record<Reb
 export function menuShortcut(command: Command | "pin", bindings?: Record<string, string>, language = "en"): string {
   const fixed: Partial<Record<Command | "pin", string>> = { goBack: "Alt+←", goForward: "Alt+→", open: "Enter", pin: "Ctrl+D", deletePermanent: "Shift+Delete" };
   const spec = fixed[command] ?? effectiveBindings(bindings)[command as RebindableCommand] ?? "";
-  return language === "de" ? spec.replace("Ctrl", "Strg").replace("Shift", "Umsch").replace("Delete", "Entf") : spec;
+  return localizeSpec(spec, language);
 }
+export const localizeSpec = (spec: string, language = "en"): string => language === "de" ? spec.replace("Ctrl", "Strg").replace("Shift", "Umsch").replace("Delete", "Entf") : spec;

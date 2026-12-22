@@ -6,7 +6,7 @@
   "sidebarDiscovery": false,
   "settingsWindowSizeMode": "ask",
   "settingsWindowSize": { "width": 0, "height": 0 },
-  "version": 9,
+  "version": 10,
   "sort": { "rules": [] },
   "exclusions": { "rules": [], "builtin": [], "useGitignore": false },
   "transferReview": "conflicts",
@@ -47,6 +47,7 @@
   "fontWeight": "normal",
   "language": "auto",
   "savedFilters": [],
+  "externalTools": [],
   "bookmarks": [],
   "session": {
     "windows": [

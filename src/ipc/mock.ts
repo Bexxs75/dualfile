@@ -1,3 +1,4 @@
+import { expand as expandTool } from "../state/tools";
 import { PLAN_ROW_LIMIT } from "../state/planReview";
 import { sortMatcher, validSortSettings } from "./sortMock";
 import type { SortPlan, SortRow } from "./types";
@@ -3431,7 +3432,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
-          version: 9,
+          version: 10,
           exclusions: defaultExclusions,
           transferReview: "conflicts",
           verifyPolicy: "auto",
@@ -3443,6 +3444,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           fontWeight: "normal",
           language: "auto",
           savedFilters: [],
+          externalTools: [],
           sort: { rules: [] },
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
@@ -3721,6 +3723,14 @@ export function createMockApi(options: MockOptions = {}): MockApi {
 
     async searchClose(id): Promise<void> {
       if (!searches.delete(id)) throw searchGone();
+    },
+
+    async externalToolRun(id, context) {
+      const tool = settings?.externalTools?.find(t => t.id === id);
+      if (!tool) throw new CoreError("", "toolUnknown");
+      const result = expandTool(tool, context);
+      if ("kind" in result) throw new CoreError(tool.program, result.kind, result.side);
+      console.info("[Mock] start", result.argv);
     },
 
     async sortPlan(rawSource, rawTarget, names) {

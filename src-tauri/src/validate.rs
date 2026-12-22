@@ -220,6 +220,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     if !dualfile_core::settings::valid_saved_filters(&s.saved_filters) {
         return Err(bad_settings("saved_filters"));
     }
+    if !dualfile_core::external_tool::valid_tools(&s.external_tools) {
+        return Err(bad_settings("external_tools"));
+    }
     if !["hidden", "icons", "full"].contains(&s.sidebar_mode.as_str())
         || !(160..=400).contains(&s.sidebar_width)
         || s.sidebar_collapsed.len() > 8
@@ -688,6 +691,7 @@ mod tests {
         SettingsDto {
             exclusions: Default::default(),
             saved_filters: vec![],
+            external_tools: vec![],
             sort: Default::default(),
             sidebar_mode: "full".into(),
             sidebar_width: 210,

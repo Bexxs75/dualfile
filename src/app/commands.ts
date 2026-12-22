@@ -2,7 +2,7 @@ import type { Controller } from "./controller";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
-import { menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
+import { localizeSpec, menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
 import { isArchivePath, isTrashPath } from "../state/paths";
 
 export type ToolKind = "usage" | "dupes" | "similar";
@@ -11,7 +11,7 @@ export interface PaletteCommand {
   title: string;
   icon: IconName;
   shortcut: string;
-  group: "actions" | "bookmarks" | "connections" | "tabs" | "filters";
+  group: "actions" | "bookmarks" | "connections" | "tabs" | "filters" | "tools";
   enabled: (state: AppState) => boolean;
   execute: () => void;
 }
@@ -74,6 +74,11 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
     add(`theme:${theme}`, `settings.theme.${theme}`, "settings", "", () => controller.updateSettings(s => ({ ...s, theme })));
     result[result.length - 1]!.title = `${tr("palette.theme")}: ${tr(`settings.theme.${theme}`)}`;
   }
+  // Immer wählbar: Die Palette übergeht gesperrte Befehle stumm, der Start nennt dagegen den Grund.
+  for (const tool of state.settings.externalTools ?? []) result.push({
+    id: `tool:${tool.id}`, title: tool.name, icon: "app", shortcut: localizeSpec(tool.shortcut, state.settings.language), group: "tools", enabled: () => true,
+    execute: () => { void controller.runExternalTool(tool.id); },
+  });
   for (const filter of state.settings.savedFilters ?? []) result.push({
     id: `filter:${filter.id}`, title: `${tr("palette.filter")}: ${filter.name}`, icon: "search", shortcut: "", group: "filters", enabled: () => true,
     execute: () => controller.applySavedFilter(filter.id),

@@ -137,7 +137,7 @@ test("reverting a key to its start key asks when another command uses it now", a
   expect(app.dlg.getByRole("alert")).toHaveTextContent("Verschieben");
   expect(app.state().keybindings).toEqual({ copy: "Alt+X", move: "Alt+C" });
   await app.user.click(app.dlg.getByRole("button", { name: "Ersetzen" }));
-  expect(app.state().keybindings).toEqual({ copy: "Alt+C" });
+  expect(app.state().keybindings).toEqual({ copy: "Alt+C", move: "" });
 });
 
 test("reset everything needs two clicks and expires, preserving unrelated preferences", async () => {

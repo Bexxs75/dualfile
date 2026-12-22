@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { mapKey, viewKeyCommand, type KeyContext, type Command } from "../state/keymap";
+import { eventToSpec, mapKey, viewKeyCommand, type KeyContext, type Command } from "../state/keymap";
 import type { Controller } from "./controller";
 import type { AppStore } from "./controller";
 import { activeTabOf } from "./state";
@@ -25,6 +25,16 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       if (isModalOpen()) return;
       if (state.closeRequested !== null || state.itemErrors.length > 0 || state.dialog !== null || state.conflicts.length > 0 || state.menu !== null || state.lister !== null || state.compare !== null || state.diff !== null) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
+      const typing = target !== null && (INPUT_TAGS.has(target.tagName) || target.isContentEditable);
+      /** Eigene Werkzeuge kommen nach den festen Tasten; Gedrückthalten startet nicht mehrfach. */
+      const runTool = (): boolean => {
+        const spec = typing ? null : eventToSpec(event);
+        const tool = spec && state.settings.externalTools?.find(t => t.shortcut === spec);
+        if (!tool) return false;
+        event.preventDefault();
+        if (!event.repeat) void controller.runExternalTool(tool.id);
+        return true;
+      };
       if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       if (target?.closest(".terminal-panel")) return;
       if (target?.closest(".sidebar")) {
@@ -34,10 +44,10 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
           ? CTRL_ACTIONS[event.key.toLowerCase()]
           : !event.altKey && event.ctrlKey !== event.metaKey && event.key.toLowerCase() === "z" ? (event.shiftKey ? "undoHistory" : "undo") : undefined;
         const action = global ?? command;
+        if (!action && runTool()) return;
         if (!action || !SIDEBAR_COMMANDS.has(action)) return;
         if (!global && command) { event.preventDefault(); controller.command(command); if (command === "switchPane") controller.focusFileList(); return; }
       }
-      const typing = target !== null && (INPUT_TAGS.has(target.tagName) || target.isContentEditable);
       const context: KeyContext = typing ? "input" : "list";
       // Ein fokussierter Knopf löst sich mit Enter/Leertaste selbst aus.
       if (!typing && (event.key === "Enter" || event.key === " ") && target?.closest("button")) return;
@@ -108,6 +118,7 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
         controller.command(command);
         return;
       }
+      if (runTool()) return;
       if (context === "list" && controller.isTypeaheadKey(event)) {
         event.preventDefault();
         controller.typeahead(event.key);
