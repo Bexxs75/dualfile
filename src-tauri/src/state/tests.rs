@@ -2374,6 +2374,8 @@ fn external_tools_start_from_the_accepted_list_not_from_the_file() {
     let mut foreign = settings::load(&config).0;
     foreign.external_tools = vec![tool("foreign")];
     settings::save(&config, &foreign, false).unwrap();
+    // Opening the terminal reads the file, too.
+    assert_eq!(state.terminal_shell(), foreign.terminal_shell);
 
     state.external_tool_run("t1", &context).unwrap();
     let out = dir.path().join("accepted");

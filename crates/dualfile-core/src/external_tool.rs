@@ -4,6 +4,7 @@ use crate::appenv::{clean_env, EnvPlan};
 use crate::helpers::{find_in_dirs, is_executable_file};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -69,7 +70,7 @@ pub fn repair_tools(value: serde_json::Value) -> (Vec<ExternalTool>, bool) {
     };
     let mut result = Vec::new();
     let mut repaired = false;
-    // Two bytes for the brackets, one more per entry for the comma.
+    // Two bytes for the brackets, one more for the comma before every further entry.
     let mut size = 2;
     for item in items {
         let tool = serde_json::from_value::<ExternalTool>(item)
@@ -79,7 +80,9 @@ pub fn repair_tools(value: serde_json::Value) -> (Vec<ExternalTool>, bool) {
             repaired = true;
             continue;
         };
-        let bytes = serde_json::to_vec(&tool).map_or(usize::MAX, |json| json.len() + 1);
+        let bytes = serde_json::to_vec(&tool).map_or(usize::MAX, |json| {
+            json.len() + usize::from(!result.is_empty())
+        });
         if result.len() >= MAX_TOOLS || bytes > MAX_TOOLS_JSON - size {
             repaired = true;
             continue;
@@ -134,7 +137,7 @@ impl ToolContext {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolError {
     NoFiles(Side),
     NoDirs(Side),
@@ -329,7 +332,8 @@ pub fn expand(args: &[String], context: &ToolContext) -> Result<Vec<String>, Too
     Ok(result)
 }
 
-/// Every inserted path must still exist (a dangling link counts as existing).
+/// Every inserted path must still exist and be what it was selected as. Links count as their
+/// target, a dangling one as a file, like in the listing.
 fn check_paths(args: &[String], context: &ToolContext) -> Result<(), ToolError> {
     for part in args.iter().flat_map(|arg| parts(arg)) {
         let (side, paths) = match part {
@@ -338,9 +342,11 @@ fn check_paths(args: &[String], context: &ToolContext) -> Result<(), ToolError> 
             Part::Folder(side) => (side, std::slice::from_ref(&context.pane(side).dir)),
             Part::Text(_) => continue,
         };
+        let folder = !matches!(part, Part::Files(_));
         if paths
             .iter()
-            .any(|p| Path::new(p).symlink_metadata().is_err())
+            .map(Path::new)
+            .any(|p| p.symlink_metadata().is_err() || p.is_dir() != folder)
         {
             return Err(ToolError::Missing(side));
         }
@@ -366,8 +372,14 @@ fn tool_env(
                 .or_else(|| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v))
         };
         let kept = current.map(|value| {
-            std::env::join_paths(std::env::split_paths(value).filter(|p| p.is_absolute()))
-                .unwrap_or_default()
+            // Unlike PATH, the loader's list may also be separated by semicolons.
+            let separator = |b: &u8| *b == b':' || *b == b';' && key == "LD_LIBRARY_PATH";
+            let dirs: Vec<_> = value
+                .as_bytes()
+                .split(separator)
+                .filter(|dir| dir.starts_with(b"/"))
+                .collect();
+            OsString::from_vec(dirs.join(&b':'))
         });
         match kept {
             Some(value) if !value.is_empty() => {
@@ -405,8 +417,9 @@ fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf
     }
 }
 
-/// Starts the tool and returns at once. A thread waits for the end so no zombie is left; the
-/// exit status is ignored (comparison programs regularly end with 1).
+/// Starts the tool and returns at once. Its own thread starts it and waits for the end, so there
+/// is never a process without someone to reap it. The exit status is ignored (comparison programs
+/// regularly end with 1).
 pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<(), ToolError> {
     let args = expand(&tool.args, context)?;
     check_paths(&tool.args, context)?;
@@ -432,21 +445,33 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command.spawn().map_err(|error| match error.kind() {
+    let failed = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
         std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
         _ => ToolError::Start(error.to_string()),
-    })?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    };
+    let (started, result) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("external-tool".into())
+        .spawn(move || match command.spawn() {
+            Ok(mut child) => {
+                let _ = started.send(Ok(()));
+                let _ = child.wait();
+            }
+            Err(error) => {
+                let _ = started.send(Err(error));
+            }
+        })
+        .map_err(failed)?;
+    result
+        .recv()
+        .map_err(|error| ToolError::Start(error.to_string()))?
+        .map_err(failed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
@@ -642,6 +667,117 @@ mod tests {
         assert_eq!(path(&result), "/usr/bin");
         assert_eq!(result.replace[OsStr::new("LD_LIBRARY_PATH")], "/opt/lib");
         assert!(result.remove.contains(OsStr::new("APPDIR")));
+        // The loader also splits at semicolons.
+        let result = plan(&[("LD_LIBRARY_PATH", "/opt/lib;.:/b;;rel;/c")], None);
+        assert_eq!(
+            result.replace[OsStr::new("LD_LIBRARY_PATH")],
+            "/opt/lib:/b:/c"
+        );
+    }
+
+    #[test]
+    fn a_list_at_the_exact_size_limit_survives_loading() {
+        let mut tools = vec![tool("x", &[""]), tool("x", &[])];
+        tools[1].id = "t2".into();
+        let size = |t: &[ExternalTool]| serde_json::to_vec(t).unwrap().len();
+        tools[0].args[0] = "x".repeat(MAX_TOOLS_JSON - size(&tools));
+        assert_eq!(size(&tools), MAX_TOOLS_JSON);
+        assert!(valid_tools(&tools));
+        let json = serde_json::to_value(&tools).unwrap();
+        assert!(repair_tools(json) == (tools.clone(), false));
+        tools[0].args[0].push('x');
+        assert!(!valid_tools(&tools));
+        let (kept, repaired) = repair_tools(serde_json::to_value(&tools).unwrap());
+        assert!(repaired && kept.len() == 1);
+    }
+
+    #[test]
+    fn a_hit_this_user_may_not_run_does_not_hide_a_later_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("1"), dir.path().join("2"));
+        for folder in [&first, &second] {
+            std::fs::create_dir(folder).unwrap();
+            script(&folder.join("run"), "exit 0");
+        }
+        // Executable for others only, like a foreign file with mode 0700.
+        let others = std::fs::Permissions::from_mode(0o611);
+        std::fs::set_permissions(first.join("run"), others).unwrap();
+        let search = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(
+            resolve_program("run", dir.path(), &search).unwrap(),
+            second.join("run")
+        );
+    }
+
+    #[test]
+    fn a_path_that_changed_its_type_is_not_passed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_str().unwrap();
+        let link = |target: &str, name: &str| {
+            std::os::unix::fs::symlink(dir.path().join(target), dir.path().join(name)).unwrap();
+        };
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        link("file", "to file");
+        link("folder", "to folder");
+        link("gone", "dangling");
+        let check = |arg: &str, name: &str| {
+            let c = ToolContext {
+                left: pane(d, &[name], &[name]),
+                ..ToolContext::default()
+            };
+            check_paths(&[arg.into()], &c)
+        };
+        let missing = Err(ToolError::Missing(Side::Left));
+        for (name, is_dir) in [
+            ("file", false),
+            ("to file", false),
+            ("dangling", false),
+            ("folder", true),
+            ("to folder", true),
+        ] {
+            let (files, dirs) = (check("%fl", name), check("%sdl", name));
+            assert_eq!(
+                files,
+                if is_dir { missing.clone() } else { Ok(()) },
+                "{name}"
+            );
+            assert_eq!(
+                dirs,
+                if is_dir { Ok(()) } else { missing.clone() },
+                "{name}"
+            );
+        }
+        let c = ToolContext {
+            left: pane(&format!("{d}/file"), &[], &[]),
+            ..ToolContext::default()
+        };
+        assert_eq!(check_paths(&["%dl".into()], &c), missing);
+    }
+
+    /// Runs in a process of its own: `RUST_MIN_STACK` makes every thread start fail there.
+    #[test]
+    fn without_a_thread_nothing_is_started_and_nothing_panics() {
+        const CHILD: &str = "DUALFILE_TEST_NO_THREADS";
+        if let Some(out) = std::env::var_os(CHILD) {
+            let t = tool("/bin/touch", &[out.to_str().unwrap()]);
+            let result = start(&t, &ToolContext::default(), Path::new("/"));
+            assert!(matches!(result, Err(ToolError::Start(_))), "{result:?}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--test-threads=1", "--nocapture"])
+            .arg("external_tool::tests::without_a_thread_nothing_is_started_and_nothing_panics")
+            .env(CHILD, &out)
+            .env("RUST_MIN_STACK", (1u64 << 60).to_string())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && text.contains("1 passed"), "{run:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!out.exists());
     }
 
     #[test]

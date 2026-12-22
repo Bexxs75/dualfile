@@ -2118,6 +2118,11 @@ impl AppState {
         }
     }
 
+    /// Leaves the accepted tools alone: only what the UI shows may be started.
+    pub fn terminal_shell(&self) -> String {
+        self.load_core_settings().0.terminal_shell
+    }
+
     /// The profile list is not part of what the UI saves: the stored profiles (with their
     /// pins) are kept as they are, and the file is written as the current version.
     pub fn save_settings(&self, new: &SettingsDto) -> Result<(), UiError> {

@@ -67,7 +67,7 @@ export function validate(name: string, program: string, argText: string, others:
   if (!prog) e.program = "tools.err.program";
   else if (control.test(prog)) e.program = "tools.err.control";
   else if (prog.startsWith("-")) e.program = "tools.err.programDash";
-  else if (prog.match(PLACEHOLDER) || /\s--?\w/.test(prog)) e.program = "tools.err.programArgs";
+  else if (prog.match(PLACEHOLDER) || /\s--?\w/.test(prog)) e.program = splitArgs(prog).error ? "tools.err.quote" : "tools.err.programArgs";
   else if (prog.includes("/") && !/^(\/|~\/)/.test(prog)) e.program = "tools.err.programPath";
   else if (bytes(prog) > 4096) e.program = "tools.err.tooLong";
   if (error) e.args = "tools.err.quote";

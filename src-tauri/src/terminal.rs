@@ -421,11 +421,7 @@ pub async fn terminal_open(
     rows: u16,
     cols: u16,
 ) -> Result<u64, UiError> {
-    let shell = app
-        .state::<Arc<crate::state::AppState>>()
-        .load_settings()
-        .settings
-        .terminal_shell;
+    let shell = app.state::<Arc<crate::state::AppState>>().terminal_shell();
     run(manager, move |manager| {
         manager.open(
             shell_command(cwd, &shell),

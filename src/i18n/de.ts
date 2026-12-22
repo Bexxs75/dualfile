@@ -491,7 +491,7 @@ const de = {
   "tools.run.toolNothingSelected": "{name} nicht gestartet: Markiere {side} etwas.",
   "tools.run.toolNotLocal": "{name} nicht gestartet: Der Ort {side} liegt auf einem Server, in einem Archiv oder im Papierkorb. Werkzeuge brauchen lokale Dateien.",
   "tools.run.toolNameUnreadable": "{name} nicht gestartet: Ein Name {side} enthält nicht lesbare Zeichen (�). Dualfile kann ihn nicht eindeutig übergeben.",
-  "tools.run.toolMissing": "{name} nicht gestartet: Eine Datei oder ein Ordner {side} ist nicht mehr da.",
+  "tools.run.toolMissing": "{name} nicht gestartet: Eine Datei oder ein Ordner {side} ist nicht mehr da oder wurde ausgetauscht.",
   "tools.run.toolTooMany": "{name} nicht gestartet: Zu viele Dateien für einen Aufruf. Markiere weniger.",
   "tools.run.toolNotFound": "{name} nicht gestartet: Programm „{program}“ nicht gefunden.",
   "tools.run.toolNotExecutable": "{name} nicht gestartet: „{program}“ ist keine ausführbare Datei.",
