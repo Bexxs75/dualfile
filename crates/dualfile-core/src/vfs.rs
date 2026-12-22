@@ -481,6 +481,11 @@ pub trait WriteFinish: Write + Send {
     fn handle(&self) -> Option<&File> {
         None
     }
+    /// Sets the modification time before the file gets its final name, so that the time can tell
+    /// it from a file put there later. Nothing may be written afterwards.
+    fn set_modified(&mut self, _modified: SystemTime) -> Result<()> {
+        Err(Error::Unsupported("Änderungszeit vor dem Anlegen setzen"))
+    }
 }
 
 /// What the lister needs to know about a file before reading it.
@@ -576,6 +581,10 @@ pub trait Vfs: Send + Sync {
         Ok(entries)
     }
     fn stat(&self, p: &VPath) -> Result<Entry>;
+    /// `stat` that never answers from a cache.
+    fn stat_fresh(&self, p: &VPath) -> Result<Entry> {
+        self.stat(p)
+    }
     /// Uncached metadata with a definite kind and file size. Remote implementations
     /// must opt in, as display listings may substitute zero for unknown sizes.
     fn undo_stat(&self, _p: &VPath) -> Result<Entry> {
@@ -909,6 +918,12 @@ impl WriteFinish for LocalWrite {
     }
     fn handle(&self) -> Option<&File> {
         self.file.as_ref()
+    }
+    fn set_modified(&mut self, modified: SystemTime) -> Result<()> {
+        self.sealed = true;
+        let file = self.file.as_ref().ok_or(Error::Disconnected)?;
+        file.set_modified(modified)
+            .map_err(|e| from_io("Rechte und Änderungszeit setzen", &self.target, e))
     }
 }
 

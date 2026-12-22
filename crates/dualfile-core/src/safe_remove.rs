@@ -3,7 +3,7 @@
 //! the only current version under a hidden name.
 use crate::error::{from_io, Error, Result};
 use crate::ops::JobHandle;
-use crate::vfs::{EntryKind, VPath, Vfs};
+use crate::vfs::{EntryKind, Scheme, VPath, Vfs};
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{self as sys, AtFlags, FileType, Mode, OFlags, CWD};
 use std::ffi::OsString;
@@ -20,6 +20,8 @@ type Hook = std::rc::Rc<dyn Fn(&VPath)>;
 pub(crate) struct Hooks {
     /// Runs immediately before the last check of an entry.
     pub before_check: Option<Hook>,
+    /// Runs with the target when its content is published, before its attributes are set.
+    pub published: Option<Hook>,
     pub unreliable: bool,
     pub sync_fails: bool,
 }
@@ -73,6 +75,12 @@ impl Id {
         );
         (SystemTime::UNIX_EPOCH + changed + std::time::Duration::from_millis(20))
             < SystemTime::now()
+    }
+    /// Whether the file finished as `self` still holds the same content under `file`. Where
+    /// timestamps are not reliable, the content is compared before the source goes anyway.
+    pub(crate) fn still(&self, now: &Self, file: &File) -> bool {
+        self.same_content(now)
+            || (self.same_inode(now) && self.size == now.size && !reliable(file.as_fd()))
     }
     pub(crate) fn size(&self) -> u64 {
         self.size
@@ -132,6 +140,8 @@ pub struct Proof {
     pub(crate) target: Seen,
     /// Whether the ctime of the source would reveal any later change.
     pub(crate) settled: bool,
+    /// Nothing but its size ties the target to this copy, so its content has to be compared.
+    pub(crate) unproven: bool,
     pub(crate) target_path: VPath,
 }
 
@@ -177,7 +187,7 @@ pub(crate) fn look(vfs: &dyn Vfs, path: &VPath) -> Result<Seen> {
     if vfs.is_local() {
         return look_at(CWD, path.path(), path);
     }
-    let entry = vfs.stat(path)?;
+    let entry = vfs.stat_fresh(path)?;
     Ok(Seen::Remote {
         kind: entry.kind,
         // Removing children changes these on a folder.
@@ -192,6 +202,12 @@ pub(crate) fn look(vfs: &dyn Vfs, path: &VPath) -> Result<Seen> {
             _ => None,
         },
     })
+}
+
+/// SFTP and many SMB servers keep whole seconds only.
+pub(crate) fn whole_seconds(time: SystemTime) -> Option<SystemTime> {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(since.as_secs()))
 }
 
 /// Like `look`, for a file whose removal the server itself can make conditional.
@@ -299,7 +315,10 @@ impl Sides<'_> {
                 .is_ok_and(|dir| reliable(dir.as_fd()))
             });
         // A write within the tick of our own last change would still reset the mtime.
-        Ok(compare(&proof.target, &now, trusted, true))
+        Ok(match compare(&proof.target, &now, trusted, true) {
+            Match::Yes if proof.unproven => Match::Compare,
+            matched => matched,
+        })
     }
 
     /// Checks one entry (`remove`: reads the files if metadata cannot tell, then deletes).
@@ -330,6 +349,8 @@ impl Sides<'_> {
             return match &proof.source {
                 _ if !remove => Ok(()),
                 Seen::Revision(revision) => self.sv.remove_unchanged(path, revision),
+                // Without a condition WebDAV would delete whatever is there now.
+                _ if path.scheme() == Scheme::Webdav => Err(retained()),
                 _ => self.sv.remove_permanent(path),
             };
         };
@@ -638,5 +659,94 @@ mod tests {
             assert_retained(&report, reviewed);
             assert!(m.tree.join("a").exists());
         }
+    }
+
+    #[test]
+    fn a_target_overwritten_while_its_attributes_are_set_keeps_the_source() {
+        for reviewed in [false, true] {
+            let m = Moving::new();
+            // Old enough that its content is not compared anyway.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let report = m.run(
+                reviewed,
+                Hooks {
+                    published: Some(std::rc::Rc::new(|target| {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        fs::write(target.path(), "omega").unwrap();
+                    })),
+                    ..Default::default()
+                },
+            );
+            assert_retained(&report, reviewed);
+            assert_eq!(fs::read(m.tree.join("a")).unwrap(), b"alpha");
+        }
+    }
+
+    #[test]
+    fn a_source_changed_just_before_the_copy_is_compared_later() {
+        use crate::ops::{ProgressEvent, ProgressSink};
+        struct Slow(std::sync::Mutex<Option<std::time::Instant>>);
+        impl ProgressSink for Slow {
+            fn event(&self, event: ProgressEvent) {
+                if matches!(event, ProgressEvent::BytesCopied { .. }) {
+                    *self.0.lock().unwrap() = Some(std::time::Instant::now());
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+            }
+        }
+        for _ in 0..50 {
+            let m = Moving::new();
+            let sink = std::sync::Arc::new(Slow(Default::default()));
+            let source = VPath::local(m.tree.join("a")).unwrap();
+            let out = VPath::local(&m.out).unwrap();
+            let start = std::time::Instant::now();
+            fs::write(source.path(), "alpha").unwrap();
+            let job = JobHandle::new(sink.clone()).for_moving();
+            let sources = std::slice::from_ref(&source);
+            let report = ops::copy(&LocalVfs, sources, &LocalVfs, &out, None, &job);
+            // On a busy machine the file may already be old enough.
+            if sink.0.lock().unwrap().unwrap() - start < std::time::Duration::from_millis(10) {
+                assert!(!report.proofs[&source].settled);
+                return;
+            }
+        }
+        panic!("machine too slow for this test");
+    }
+
+    #[test]
+    fn a_review_reports_what_was_moved_before_it_stopped() {
+        let m = Moving::new();
+        fs::write(m.tree.join("b"), "beta").unwrap();
+        let target = m.out.join("tree/b");
+        let report = m.run(
+            true,
+            Hooks {
+                before_check: Some(std::rc::Rc::new(move |path| {
+                    if path.path().ends_with("b") {
+                        fs::write(&target, "").unwrap();
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        let (tree, a) = (&m.tree, m.tree.join("a"));
+        assert!(!a.exists() && tree.join("b").exists());
+        assert_eq!(report.done, [VPath::local(&a).unwrap()]);
+        assert_eq!(report.created.len(), 1);
+        assert_eq!(report.skipped, [VPath::local(tree).unwrap()]);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|(_, code)| code == "partlyMoved"));
+        // The files that did move can be moved back.
+        let journal = crate::undo::UndoJournal::new();
+        let (dirs, removed) = (report.created_dirs, report.removed_source_dirs);
+        let id = journal
+            .record_move_with_dirs(&report.created, false, dirs, removed)
+            .unwrap()
+            .unwrap();
+        let undone = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert!(undone.failed.is_empty());
+        assert_eq!(fs::read(&a).unwrap(), b"alpha");
     }
 }

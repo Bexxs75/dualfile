@@ -1,4 +1,5 @@
 use super::*;
+use crate::safe_remove::whole_seconds;
 use std::collections::HashSet;
 
 /// The profile identifies the place. The runtime root prevents a changed profile
@@ -26,12 +27,6 @@ fn server_error(error: Error) -> UndoError {
         Error::NotFound(_) => UndoError::NotFound,
         _ => UndoError::ServerCheck,
     }
-}
-
-/// SFTP and many SMB servers keep whole seconds only.
-fn whole_seconds(time: SystemTime) -> Option<SystemTime> {
-    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(since.as_secs()))
 }
 
 fn inspect(vfs: &dyn Vfs, path: &VPath) -> Result<Fingerprint> {

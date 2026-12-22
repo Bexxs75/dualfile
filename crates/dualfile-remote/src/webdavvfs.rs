@@ -1592,6 +1592,7 @@ mod tests {
     struct DavServer {
         files: Mutex<Files>,
         after_get: Mutex<Option<Change>>,
+        after_put: Mutex<Option<Change>>,
         before_delete: Mutex<Option<Change>>,
         deletes: Mutex<Vec<(String, Option<String>)>>,
     }
@@ -1645,6 +1646,9 @@ mod tests {
                 }
                 "PUT" => {
                     files.insert(path.into(), (body.unwrap_or_default(), Some("\"put\"")));
+                    if let Some(change) = self.after_put.lock().unwrap().take() {
+                        change(&mut files);
+                    }
                     answer.0 = 201;
                 }
                 "DELETE" => {
@@ -1800,5 +1804,46 @@ mod tests {
         assert!(blocked.is_some(), "no proof that the file is still ours");
         assert_ne!(blocked, Some(UndoError::Unsupported));
         assert!(server.deletes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_file_is_not_deleted() {
+        let (server, vfs) = dav(Some("\"1\""));
+        *server.after_get.lock().unwrap() = Some(Box::new(|files| {
+            files.remove("/dav/tree/");
+            files.insert("/dav/tree".into(), (b"foreign".to_vec(), None));
+        }));
+        let (report, _out) = move_down(&vfs, "/tree");
+        assert!(server.files.lock().unwrap().contains_key("/dav/tree"));
+        assert!(!report.failed.is_empty());
+    }
+
+    #[test]
+    fn an_upload_replaced_by_a_file_of_the_same_size_keeps_the_source() {
+        let (server, vfs) = dav(None);
+        *server.after_put.lock().unwrap() = Some(Box::new(|files| {
+            files.insert("/dav/up".into(), (b"else".to_vec(), Some("\"9\"")));
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("up");
+        std::fs::write(&source, "mine").unwrap();
+        // Old enough that its content is not compared anyway.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let up = || {
+            dualfile_core::ops::move_(
+                &dualfile_core::vfs::LocalVfs,
+                &[VPath::local(&source).unwrap()],
+                &vfs,
+                &VPath::webdav("id", "/").unwrap(),
+                None,
+                &dualfile_core::ops::JobHandle::silent(),
+            )
+        };
+        let report = up();
+        assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+        assert_eq!(std::fs::read(&source).unwrap(), b"mine");
+        server.files.lock().unwrap().remove("/dav/up");
+        assert!(up().failed.is_empty());
+        assert!(!source.exists());
     }
 }

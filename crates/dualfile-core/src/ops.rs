@@ -5,7 +5,7 @@ use crate::names::{
 };
 use crate::poison::{CondvarExt, MutexExt};
 use crate::resume::SourceIdentity;
-use crate::safe_remove::{look, look_at, look_source, Id, Proof, Removal, Seen};
+use crate::safe_remove::{look, look_at, look_source, whole_seconds, Id, Proof, Removal, Seen};
 use crate::vfs::{Entry, EntryKind, ReplaceMode, Scheme, VPath, Vfs, WriteFinish, WriteMode};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -139,6 +139,11 @@ impl JobHandle {
     /// Absolute counters for read-only scans using this job's existing progress sink.
     pub fn scan_progress(&self, entries: u64, bytes: u64) {
         self.emit(ProgressEvent::ScanProgress { entries, bytes });
+    }
+    #[cfg(test)]
+    pub(crate) fn for_moving(mut self) -> Self {
+        self.moving = true;
+        self
     }
     pub(crate) fn emit(&self, event: ProgressEvent) {
         self.sink.event(event);
@@ -360,6 +365,7 @@ impl OpReport {
                 source,
                 target: seen,
                 settled,
+                unproven: false,
                 target_path: target.clone(),
             },
         );
@@ -1147,26 +1153,23 @@ fn copy_one(
 /// Failures never fail the copy: they become a warning for that item. A Vfs without
 /// support (`Unsupported`) is expected for non-local back ends and stays silent, so a
 /// large copy does not flood the report with one identical warning per file.
-/// Returns the modification time that was set.
 fn preserve_metadata(
     dv: &dyn Vfs,
     target: &VPath,
     mode: Option<u32>,
     modified: Option<std::time::SystemTime>,
     report: &mut OpReport,
-) -> Option<std::time::SystemTime> {
+) {
     if mode.is_none() && modified.is_none() {
-        return None;
+        return;
     }
     match dv.set_metadata(target, mode.map(|m| m & 0o777), modified) {
-        Ok(()) => return modified,
-        Err(Error::Unsupported(_)) => {}
+        Ok(()) | Err(Error::Unsupported(_)) => {}
         Err(e) => report.warnings.push((
             target.clone(),
             format!("Rechte oder Änderungszeit konnten nicht übernommen werden: {e}"),
         )),
     }
-    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1478,7 +1481,9 @@ fn copy_dir(
         };
         #[cfg(not(target_os = "linux"))]
         let source = look(sv, src).ok();
-        if let (Some(source), Ok(seen)) = (source, look(dv, target)) {
+        // On a server the name may lead to something else by now.
+        let source = source.filter(Seen::is_dir);
+        if let (Some(source), Some(seen)) = (source, look(dv, target).ok().filter(Seen::is_dir)) {
             report.prove(src, source, target, seen, true);
         }
     }
@@ -1616,6 +1621,8 @@ fn copy_file(
         Some(_) if job.moving => source_seen(),
         _ => before_open,
     };
+    // Asked now: a change in the same tick could also hit what has already been read.
+    let settled = !matches!(&before, Some(Seen::Local(id)) if !id.settled());
     // A non-local source (a server or plugin) could advertise one size and then stream an
     // arbitrarily long body, filling the destination through the staging file before the
     // post-copy size check runs. Cap the reader at the advertised length plus one byte: the
@@ -1675,7 +1682,8 @@ fn copy_file(
         return Err((src.clone(), Error::SizeMismatch(src.path().to_path_buf())));
     }
     let source = before.filter(|before| source_seen().as_ref() == Some(before));
-    let settled = !matches!(&source, Some(Seen::Local(id)) if !id.settled());
+    // Before publishing: set later, the time could hide a foreign change or mark a foreign file.
+    let own_time = source_modified.filter(|time| output.set_modified(*time).is_ok());
     let written = output.handle().and_then(Id::of);
     if let Err(e) = output.commit() {
         drop(output);
@@ -1747,20 +1755,29 @@ fn copy_file(
             return Ok(false);
         }
     }
-    let published = output.handle().and_then(Id::of);
-    let modified = preserve_metadata(dv, target, source_mode, source_modified, report);
+    #[cfg(test)]
+    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
+        hook(target);
+    }
+    let modified = source_modified.filter(|_| own_time.is_none());
+    preserve_metadata(dv, target, source_mode, modified, report);
     if !replace && target.scheme().is_server() {
-        let created = (target.clone(), EntryKind::File, copied, modified);
+        let created = (target.clone(), EntryKind::File, copied, own_time);
         report.remote_created.push(created);
     }
     if let Some(source) = source {
-        let seen = match (written, published) {
-            (Some(written), Some(published)) if written.same_content(&published) => {
-                output.handle().and_then(Id::of).map(Seen::Local)
-            }
-            _ if dv.is_local() => None,
-            _ => look(dv, target).ok(),
+        let seen = if dv.is_local() {
+            let now = output.handle().and_then(|file| Some((Id::of(file)?, file)));
+            written
+                .zip(now)
+                .filter(|(written, (now, file))| written.still(now, file))
+                .map(|(_, (now, _))| Seen::Local(now))
+        } else {
+            look(dv, target).ok()
         };
+        let own_time = own_time.and_then(whole_seconds);
+        let unproven = matches!(&seen, Some(Seen::Remote { modified, .. })
+            if own_time.is_none() || modified.and_then(whole_seconds) != own_time);
         let size = match &seen {
             Some(Seen::Local(id)) => Some(id.size()),
             Some(Seen::Remote { size, .. }) => Some(*size),
@@ -1768,6 +1785,9 @@ fn copy_file(
         };
         if let Some(target_seen) = seen.filter(|_| size == Some(copied)) {
             report.prove(src, source, target, target_seen, settled);
+            if let Some(proof) = report.proofs.get_mut(src) {
+                proof.unproven = unproven;
+            }
         }
     }
 

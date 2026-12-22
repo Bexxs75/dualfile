@@ -1896,3 +1896,31 @@ fn undo_keeps_a_foreign_upload_of_the_same_size() {
         assert_eq!(server.get("/up").unwrap(), b"else");
     }
 }
+
+#[test]
+fn a_file_that_replaces_the_upload_is_never_taken_for_it() {
+    for moving in [true, false] {
+        let (server, v) = setup();
+        server.state().inject_after_rename = Some(("/up".into(), b"else".to_vec()));
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("up");
+        std::fs::write(&source, "mine").unwrap();
+        // Old enough that its content is not compared anyway.
+        std::thread::sleep(Duration::from_millis(30));
+        let sources = [VPath::local(&source).unwrap()];
+        let job = JobHandle::silent();
+        if moving {
+            let report = ops::move_(&LocalVfs, &sources, &*v, &p("/"), None, &job);
+            assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+            assert_eq!(std::fs::read(&source).unwrap(), b"mine");
+            continue;
+        }
+        let report = ops::copy(&LocalVfs, &sources, &*v, &p("/"), None, &job);
+        let journal = UndoJournal::new();
+        let created = RemoteOperation::Copy(&report.remote_created);
+        journal
+            .record_remote(location(p("/")), &*v, created)
+            .unwrap();
+        assert_eq!(journal.list()[0].blocked, Some(UndoError::Changed));
+    }
+}
