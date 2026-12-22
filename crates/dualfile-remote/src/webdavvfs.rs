@@ -751,6 +751,16 @@ impl Vfs for WebdavVfs {
             .ok_or_else(|| Error::SourceRetained(p.path().to_path_buf()))
     }
 
+    fn change_tag(&self, p: &VPath) -> Result<Option<String>> {
+        let etag = self.exact(p)?.1.etag.unwrap_or_default();
+        // The same tag can turn from weak to strong once the file is old enough.
+        let tag = etag.strip_prefix("W/").unwrap_or(&etag);
+        if tag.is_empty() {
+            return Err(Error::SourceRetained(p.path().to_path_buf()));
+        }
+        Ok(Some(tag.to_owned()))
+    }
+
     fn remove_unchanged(&self, p: &VPath, revision: &str) -> Result<()> {
         let headers = [("If-Match", revision)];
         let path = self.server_path(p);
@@ -1845,5 +1855,44 @@ mod tests {
         server.files.lock().unwrap().remove("/dav/up");
         assert!(up().failed.is_empty());
         assert!(!source.exists());
+    }
+
+    #[test]
+    fn an_upload_replaced_while_it_is_compared_keeps_the_source() {
+        let swap = |etag| -> Option<Change> {
+            Some(Box::new(move |files: &mut Files| {
+                files.insert("/dav/up".into(), (b"else".to_vec(), etag));
+            }))
+        };
+        let tag = |etag| -> Option<Change> {
+            Some(Box::new(move |files: &mut Files| {
+                files.get_mut("/dav/up").unwrap().1 = etag;
+            }))
+        };
+        for (after_put, after_get, moved) in [
+            (None, swap(Some("\"9\"")), false),
+            (tag(Some("W/\"1\"")), swap(Some("W/\"2\"")), false),
+            // Without any tag a swap would go unnoticed.
+            (tag(None), None, false),
+            // Apache calls its tag weak for the first second.
+            (tag(Some("W/\"1\"")), tag(Some("\"1\"")), true),
+        ] {
+            let (server, vfs) = dav(None);
+            *server.after_put.lock().unwrap() = after_put;
+            *server.after_get.lock().unwrap() = after_get;
+            let tmp = tempfile::tempdir().unwrap();
+            let source = tmp.path().join("up");
+            std::fs::write(&source, "mine").unwrap();
+            let report = dualfile_core::ops::move_(
+                &dualfile_core::vfs::LocalVfs,
+                &[VPath::local(&source).unwrap()],
+                &vfs,
+                &VPath::webdav("id", "/").unwrap(),
+                None,
+                &dualfile_core::ops::JobHandle::silent(),
+            );
+            assert_eq!(source.exists(), !moved);
+            assert_eq!(report.failed.is_empty(), moved, "{:?}", report.failed);
+        }
     }
 }

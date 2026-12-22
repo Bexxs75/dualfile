@@ -78,6 +78,8 @@ impl Id {
     }
     /// Whether the file finished as `self` still holds the same content under `file`. Where
     /// timestamps are not reliable, the content is compared before the source goes anyway.
+    /// shortcut: a writer that restores size and mtime right here goes unnoticed; only reading
+    /// every target again would reveal it.
     pub(crate) fn still(&self, now: &Self, file: &File) -> bool {
         self.same_content(now)
             || (self.same_inode(now) && self.size == now.size && !reliable(file.as_fd()))
@@ -394,13 +396,14 @@ impl Sides<'_> {
         job: &JobHandle,
     ) -> Result<bool> {
         let target = &proof.target_path;
-        let before = look(self.dv, target)?;
+        let state = || Ok::<_, Error>((look(self.dv, target)?, self.dv.change_tag(target)?));
+        let before = state()?;
         let mut reader: Box<dyn Read> = if self.dv.is_local() {
             Box::new(open_file(CWD, target.path(), target)?)
         } else {
             self.dv.open_read(target)?
         };
-        Ok(same_bytes(source, &mut *reader, path, job)? && look(self.dv, target)? == before)
+        Ok(same_bytes(source, &mut *reader, path, job)? && state()? == before)
     }
 }
 
