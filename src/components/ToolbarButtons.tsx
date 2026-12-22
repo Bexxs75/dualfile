@@ -225,7 +225,7 @@ function ButtonDialog({ commands, initial, onClose, onSave }: { commands: Palett
           </div></div>
         {error && <p id={`${id}e`} role="alert" className="field-error">{tr("toolbar.commandRequired")}</p>}
         {initial && !chosen && !error && <p className="field-error">{tr("toolbar.missingTip")}</p>}</div>
-      <div className="own-step"><label htmlFor={`${id}t`}>{tr("toolbar.text")}</label><input id={`${id}t`} className="own-input" maxLength={MAX_TEXT} value={text} placeholder={chosen?.title ?? ""} aria-describedby={`${id}h`} onChange={e => setText(e.target.value)} /><small id={`${id}h`}>{tr("toolbar.textHint")}</small></div>
+      <div className="own-step"><label htmlFor={`${id}t`}>{tr("toolbar.text")}</label>{/* Remount once: WebKit draws a placeholder that was empty at first cut off at the top. */}<input key={chosen ? "named" : "empty"} id={`${id}t`} className="own-input" maxLength={MAX_TEXT} value={text} placeholder={chosen?.title ?? ""} aria-describedby={`${id}h`} onChange={e => setText(e.target.value)} /><small id={`${id}h`}>{tr("toolbar.textHint")}</small></div>
       <div className="own-step"><span id={`${id}i`}>{tr("toolbar.icon")}</span><div className="own-icons" role="radiogroup" aria-labelledby={`${id}i`} onKeyDown={e => {
         const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return;
         e.preventDefault(); e.stopPropagation(); const n = (icons.indexOf(shown) + d + icons.length) % icons.length; setIcon(icons[n]!); (e.currentTarget.children[n] as HTMLElement).focus();
