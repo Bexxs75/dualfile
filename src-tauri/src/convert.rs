@@ -1217,6 +1217,7 @@ pub fn undo_error(error: dualfile_core::undo::UndoError) -> &'static str {
         ServerCheck => "serverCheck",
         UnsafeFolder => "unsafeFolder",
         NoTrash => "noTrash",
+        NoRevision => "noRevision",
         Uncertain => "uncertain",
         NotLocal => "notLocal",
         Io => "io",

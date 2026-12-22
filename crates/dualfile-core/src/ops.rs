@@ -5,7 +5,7 @@ use crate::names::{
 };
 use crate::poison::{CondvarExt, MutexExt};
 use crate::resume::SourceIdentity;
-use crate::safe_remove::{look, look_at, Id, Proof, Removal, Seen};
+use crate::safe_remove::{look, look_at, look_source, Id, Proof, Removal, Seen};
 use crate::vfs::{Entry, EntryKind, ReplaceMode, Scheme, VPath, Vfs, WriteFinish, WriteMode};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -319,7 +319,8 @@ pub struct OpReport {
     /// Actual newly created destinations, including conflict-renamed targets.
     pub created: Vec<(VPath, VPath)>,
     /// Successful new remote copies, with the type and size from this transfer.
-    pub remote_created: Vec<(VPath, EntryKind, u64)>,
+    /// New server entries: kind, size and the modification time set by this copy itself.
+    pub remote_created: Vec<(VPath, EntryKind, u64, Option<std::time::SystemTime>)>,
     pub created_dirs: Vec<crate::vfs::CreatedDir>,
     /// Source directories copied successfully (including merges).
     pub copied_dirs: Vec<VPath>,
@@ -1146,23 +1147,26 @@ fn copy_one(
 /// Failures never fail the copy: they become a warning for that item. A Vfs without
 /// support (`Unsupported`) is expected for non-local back ends and stays silent, so a
 /// large copy does not flood the report with one identical warning per file.
+/// Returns the modification time that was set.
 fn preserve_metadata(
     dv: &dyn Vfs,
     target: &VPath,
     mode: Option<u32>,
     modified: Option<std::time::SystemTime>,
     report: &mut OpReport,
-) {
+) -> Option<std::time::SystemTime> {
     if mode.is_none() && modified.is_none() {
-        return;
+        return None;
     }
     match dv.set_metadata(target, mode.map(|m| m & 0o777), modified) {
-        Ok(()) | Err(Error::Unsupported(_)) => {}
+        Ok(()) => return modified,
+        Err(Error::Unsupported(_)) => {}
         Err(e) => report.warnings.push((
             target.clone(),
             format!("Rechte oder Änderungszeit konnten nicht übernommen werden: {e}"),
         )),
     }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1287,10 +1291,11 @@ fn copy_one_inner(
     }
     report.replaced |= replace;
     if existing.is_none() {
-        if target.scheme().is_server() {
+        // A file is recorded by `copy_file`, which knows the time it has set.
+        if target.scheme().is_server() && entry_kind != EntryKind::File {
             report
                 .remote_created
-                .push((target.clone(), entry_kind, entry_size));
+                .push((target.clone(), entry_kind, entry_size, None));
         }
         report.created.push((src.clone(), target));
     }
@@ -1591,6 +1596,10 @@ fn copy_file(
     };
     let hashing = job.verify == VerifyMode::Sha256 || (job.moving && start > 0);
     let mut digest = Sha256::new();
+    // Without a handle the state has to be known before the first byte is requested.
+    let before_open = (job.moving && !sv.is_local())
+        .then(|| look_source(sv, src).ok())
+        .flatten();
     let (mut input, handle) =
         match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
             Ok(v) => v,
@@ -1601,9 +1610,12 @@ fn copy_file(
     let source_seen = || match &handle {
         Some(file) => Id::of(file).map(Seen::Local),
         None if sv.is_local() => None,
-        None => look(sv, src).ok(),
+        None => look_source(sv, src).ok(),
     };
-    let before = job.moving.then(source_seen).flatten();
+    let before = match &handle {
+        Some(_) if job.moving => source_seen(),
+        _ => before_open,
+    };
     // A non-local source (a server or plugin) could advertise one size and then stream an
     // arbitrarily long body, filling the destination through the staging file before the
     // post-copy size check runs. Cap the reader at the advertised length plus one byte: the
@@ -1736,7 +1748,11 @@ fn copy_file(
         }
     }
     let published = output.handle().and_then(Id::of);
-    preserve_metadata(dv, target, source_mode, source_modified, report);
+    let modified = preserve_metadata(dv, target, source_mode, source_modified, report);
+    if !replace && target.scheme().is_server() {
+        let created = (target.clone(), EntryKind::File, copied, modified);
+        report.remote_created.push(created);
+    }
     if let Some(source) = source {
         let seen = match (written, published) {
             (Some(written), Some(published)) if written.same_content(&published) => {
@@ -1917,6 +1933,7 @@ fn remove_successful_parts(
     report: &mut OpReport,
 ) {
     let mut kept = parts.bad_paths.to_vec();
+    let mut folders_kept = false;
     let holds = |kept: &[VPath], path: &VPath| {
         kept.iter()
             .any(|bad| bad != path && bad.path().starts_with(path.path()))
@@ -1949,6 +1966,12 @@ fn remove_successful_parts(
         if holds(&kept, path) {
             continue;
         }
+        // WebDAV deletes a folder only with everything in it, including what came later.
+        if path.scheme() == Scheme::Webdav && proof.is_some_and(|proof| proof.source.is_dir()) {
+            folders_kept = true;
+            report.done.push(path.clone());
+            continue;
+        }
         if let Err(error) = retry_io(job, path, || removal.remove(path, proof, job)) {
             if matches!(error, Error::Cancelled) {
                 report.cancelled = true;
@@ -1965,6 +1988,10 @@ fn remove_successful_parts(
             }
             report.done.push(path.clone());
         }
+    }
+    if folders_kept && kept.is_empty() {
+        let notice = (parts.root.clone(), "webdavFoldersKept".into());
+        report.warnings.push(notice);
     }
 }
 

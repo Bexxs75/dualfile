@@ -2012,6 +2012,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         const status = event.status;
         if (["done", "failed", "cancelled"].includes(status.state)) rememberedErrors.delete(status.id);
         if (status.state === "done") { void refreshPlaces(); trashChanged(); }
+        if (isFinished(status.state) && status.warnings.some(w => w.message === "webdavFoldersKept")) toast(tr("toast.webdavFoldersKept"));
         if (status.state === "done" && status.failed.length === 0) {
           later(() => dispatch({ type: "closeJob", id: status.id }), jobDismissMs);
         }

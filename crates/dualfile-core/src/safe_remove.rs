@@ -93,6 +93,8 @@ pub(crate) enum Seen {
         modified: Option<SystemTime>,
         link: Option<String>,
     },
+    /// A server file with a revision that a conditional delete can name.
+    Revision(String),
 }
 
 impl Seen {
@@ -118,7 +120,7 @@ impl Seen {
         match self {
             Self::Link(_, target) => Some(target),
             Self::Remote { link, .. } => link.as_deref().map(std::ffi::OsStr::new),
-            Self::Local(_) => None,
+            Self::Local(_) | Self::Revision(_) => None,
         }
     }
 }
@@ -192,6 +194,14 @@ pub(crate) fn look(vfs: &dyn Vfs, path: &VPath) -> Result<Seen> {
     })
 }
 
+/// Like `look`, for a file whose removal the server itself can make conditional.
+pub(crate) fn look_source(vfs: &dyn Vfs, path: &VPath) -> Result<Seen> {
+    match vfs.revision(path)? {
+        Some(revision) => Ok(Seen::Revision(revision)),
+        None => look(vfs, path),
+    }
+}
+
 enum Match {
     Yes,
     /// Metadata cannot tell; both files have to be read.
@@ -217,7 +227,9 @@ fn compare(was: &Seen, now: &Seen, reliable: bool, settled: bool) -> Match {
         (Seen::Link(was_id, was), Seen::Link(now_id, now)) => {
             yes(was == now && (!reliable || was_id.same_inode(now_id)))
         }
-        (Seen::Remote { .. }, Seen::Remote { .. }) => yes(was == now),
+        (Seen::Remote { .. }, Seen::Remote { .. }) | (Seen::Revision(_), Seen::Revision(_)) => {
+            yes(was == now)
+        }
         _ => Match::No,
     }
 }
@@ -302,19 +314,24 @@ impl Sides<'_> {
         let proof = proof.ok_or_else(retained)?;
         let target = self.check_target(proof)?;
         let Some((root, base)) = &self.root else {
-            let source = compare(&proof.source, &look(self.sv, path)?, false, true);
+            let look_again = || match &proof.source {
+                Seen::Revision(_) => look_source(self.sv, path),
+                _ => look(self.sv, path),
+            };
+            let source = compare(&proof.source, &look_again()?, false, true);
             let mut same = !matches!((&source, &target), (Match::No, _) | (_, Match::No));
             if remove && same && matches!(target, Match::Compare) {
                 same = self.same_files(proof, &mut *self.sv.open_read(path)?, path, job)?
-                    && look(self.sv, path)? == proof.source;
+                    && look_again()? == proof.source;
             }
             if !same {
                 return Err(retained());
             }
-            if remove {
-                self.sv.remove_permanent(path)?;
-            }
-            return Ok(());
+            return match &proof.source {
+                _ if !remove => Ok(()),
+                Seen::Revision(revision) => self.sv.remove_unchanged(path, revision),
+                _ => self.sv.remove_permanent(path),
+            };
         };
         let name = Path::new(path.path().file_name().ok_or_else(retained)?);
         let dir = open_parent(root.as_fd(), base, path)?;

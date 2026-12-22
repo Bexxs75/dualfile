@@ -29,6 +29,8 @@ pub enum UndoError {
     NoTrash,
     #[error("Ordner kann nicht sicher entfernt werden")]
     UnsafeFolder,
+    #[error("Kein sicherer Nachweis, dass die Datei unverändert ist")]
+    NoRevision,
     #[error("Serverantwort unklar. Zustand vor einer weiteren Aktion prüfen")]
     Uncertain,
     #[error("Der Eintrag hat sich inzwischen geändert")]

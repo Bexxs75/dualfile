@@ -1597,7 +1597,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const history: { remote?: { id: string; profileId: string }; entry: UndoEntry; items: UndoItem[]; dirs: [string, Node][]; restoreDirs: Map<string, Node | null> }[] = [];
   let nextUndo = 1;
   const stamp = (node: Node): string => node.children ? "dir" : JSON.stringify([node.entry.kind, node.entry.size, node.entry.modified, node.version ?? 0]);
-  const remoteStamp = (node: Node) => JSON.stringify([node.entry.kind, node.children ? 0 : node.entry.size]);
+  const remoteStamp = (node: Node, kind: UndoKind) => JSON.stringify([node.entry.kind, node.children ? 0 : node.entry.size,
+    !node.children && kind === "copy" ? node.entry.modified : null]);
   const blockedReason = (r: typeof history[number]): UndoErrorKind | undefined =>
     r.entry.blocked ?? (r.remote && !r.entry.undone && live.get(r.remote.id)?.profileId !== r.remote.profileId ? "disconnected" : undefined);
   const recordUndo = (kind: UndoKind, pairs: [string, string][], dirs: [string, Node][] = [], restore: string[] = []): void => {
@@ -1626,7 +1627,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const node = find(target);
         if (!node || node.entry.kind === "symlink") { blocked = "unsupported"; break; }
         if (node.children && connection.scheme === "webdav" && (kind === "copy" || kind === "mkdir")) { blocked = "unsafeFolder"; break; }
-        items.push({ original: kind === "copy" ? target : source, target, stamp: remoteStamp(node), done: false });
+        if (!node.children && (kind === "copy" || kind === "mkfile") &&
+          (connection.scheme === "webdav" || connection.scheme === "ftp" && node.entry.size > 0)) { blocked = "noRevision"; break; }
+        items.push({ original: kind === "copy" ? target : source, target, stamp: remoteStamp(node, kind), done: false });
       }
       items.sort((a,b) => b.target.split("/").length - a.target.split("/").length);
       history.unshift({ remote: { id, profileId }, entry: { id: nextUndo++, time: clock(), kind, first: basename(all[0]![0]),
@@ -1680,7 +1683,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           if (blockedReason(record)) return "disconnected";
           const node = find(item.target);
           if (!node) return "notFound";
-          if (remoteStamp(node) !== item.stamp) return "changed";
+          if (remoteStamp(node, record.entry.kind) !== item.stamp) return "changed";
           if (["move", "rename"].includes(record.entry.kind)) {
             if (find(item.original)) return "conflict";
             if (!find(parentOf(item.original))?.children) return "notFound";

@@ -55,7 +55,7 @@ pub trait WebdavTransport: Send + Sync {
     fn close(&self) {}
 }
 
-const PROPFIND_BODY: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/></prop></propfind>"#;
+const PROPFIND_BODY: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/><getetag/></prop></propfind>"#;
 
 pub struct WebdavVfs {
     transport: Arc<dyn WebdavTransport>,
@@ -227,6 +227,7 @@ fn local_name(name: &[u8]) -> &'static str {
         b"resourcetype" => "resourcetype",
         b"collection" => "collection",
         b"getcontentlength" => "getcontentlength",
+        b"getetag" => "getetag",
         _ => "",
     }
 }
@@ -240,6 +241,7 @@ struct DavResponse {
     resourcetype_known: bool,
     /// A 2xx `propstat` provided a parseable `getcontentlength` (needed for a file's size).
     size_known: bool,
+    etag: Option<String>,
     /// Response-level `<status>` (used for error responses without a propstat).
     response_status: Option<u16>,
 }
@@ -347,6 +349,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
     let mut ps_status: Option<u16> = None;
     let mut ps_collection = false;
     let mut ps_size: Option<u64> = None;
+    let mut ps_etag: Option<String> = None;
     let mut ps_has_resourcetype = false;
     // Bounds against an adversarial document structure (deep nesting or a flood of elements, the
     // latter also the lever behind a namespace-declaration blow-up during resolution).
@@ -372,7 +375,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
                 let qn = e.name().as_ref().to_vec();
                 // A non-DAV element is structural filler only (pushed on the stack, no field acted on).
                 let name = if is_dav { local_name(&qn) } else { "" };
-                if matches!(name, "href" | "status" | "getcontentlength") {
+                if matches!(name, "href" | "status" | "getcontentlength" | "getetag") {
                     // Self-contained text leaf, consumed whole by the helper (no stack change).
                     if stack.is_empty() {
                         return Err(remote("Element außerhalb der multistatus-Wurzel"));
@@ -394,6 +397,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
                         }
                         "status" if at == PS => ps_status = parse_http_status(&text),
                         "getcontentlength" if at == PROP => ps_size = text.trim().parse().ok(),
+                        "getetag" if at == PROP => ps_etag = Some(text.trim().to_owned()),
                         _ => {} // a field in an unexpected place is ignored
                     }
                     continue;
@@ -417,6 +421,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
                         ps_status = None;
                         ps_collection = false;
                         ps_size = None;
+                        ps_etag = None;
                         ps_has_resourcetype = false;
                     }
                     "resourcetype" if at == PROP => ps_has_resourcetype = true,
@@ -453,6 +458,9 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
                             if let Some(sz) = ps_size {
                                 c.size = sz;
                                 c.size_known = true;
+                            }
+                            if ps_etag.is_some() {
+                                c.etag = ps_etag.take();
                             }
                         }
                     }
@@ -591,7 +599,32 @@ impl WriteFinish for WebdavWrite {
     }
 }
 
+/// A strong entity tag, safe to send in a header. A weak one (`W/`) proves nothing.
+fn is_strong_etag(etag: &str) -> bool {
+    let inner = etag.strip_prefix('"').and_then(|e| e.strip_suffix('"'));
+    inner.is_some_and(|e| e.bytes().all(|b| b == b'!' || (b'#'..=b'~').contains(&b)))
+}
+
 impl WebdavVfs {
+    /// The properties of exactly this path, unambiguous and complete.
+    fn exact(&self, p: &VPath) -> Result<(String, DavResponse)> {
+        let path = self.server_path(p);
+        let mut responses = self.propfind(&path, 0, p)?;
+        let (Some(r), true) = (responses.pop(), responses.is_empty()) else {
+            return Err(remote("Mehrdeutige WebDAV-Antwort"));
+        };
+        let mut segments = raw_segments(&path);
+        let name = segments.pop().ok_or_else(|| remote("Serverwurzel"))?;
+        if child_of(&r.href, &segments) != Some((name.clone(), true))
+            || r.response_status.is_some_and(|s| !(200..300).contains(&s))
+            || !r.resourcetype_known
+            || (!r.is_collection && !r.size_known)
+        {
+            return Err(remote("WebDAV-Metadaten unklar"));
+        }
+        Ok((name, r))
+    }
+
     fn propfind(&self, path: &str, depth: u8, missing: &VPath) -> Result<Vec<DavResponse>> {
         let depth = if depth == 0 { "0" } else { "1" };
         let send = |p: &str| {
@@ -706,21 +739,27 @@ impl Vfs for WebdavVfs {
     }
 
     fn undo_stat(&self, p: &VPath) -> Result<Entry> {
-        let path = self.server_path(p);
-        let responses = self.propfind(&path, 0, p)?;
-        let [r] = responses.as_slice() else {
-            return Err(remote("Mehrdeutige WebDAV-Antwort"));
-        };
-        let mut segments = raw_segments(&path);
-        let name = segments.pop().ok_or_else(|| remote("Serverwurzel"))?;
-        if child_of(&r.href, &segments) != Some((name.clone(), true))
-            || r.response_status.is_some_and(|s| !(200..300).contains(&s))
-            || !r.resourcetype_known
-            || (!r.is_collection && !r.size_known)
-        {
-            return Err(remote("WebDAV-Metadaten unklar"));
-        }
+        let (name, r) = self.exact(p)?;
         Ok(entry_from(name, r.is_collection, r.size))
+    }
+
+    fn revision(&self, p: &VPath) -> Result<Option<String>> {
+        let (_, r) = self.exact(p)?;
+        r.etag
+            .filter(|etag| !r.is_collection && is_strong_etag(etag))
+            .map(Some)
+            .ok_or_else(|| Error::SourceRetained(p.path().to_path_buf()))
+    }
+
+    fn remove_unchanged(&self, p: &VPath, revision: &str) -> Result<()> {
+        let headers = [("If-Match", revision)];
+        let path = self.server_path(p);
+        let resp = self.transport.request("DELETE", &path, &headers, None)?;
+        match resp.status {
+            200 | 204 => Ok(()),
+            412 => Err(Error::SourceRetained(p.path().to_path_buf())),
+            s => Err(status_to_err(s, p)),
+        }
     }
 
     fn stat(&self, p: &VPath) -> Result<Entry> {
@@ -1543,5 +1582,223 @@ mod tests {
         assert_eq!(parse_http_status("HTTP/1.1 207 Multi-Status"), Some(207));
         assert_eq!(parse_http_status("HTTP/1.1 404 Not Found"), Some(404));
         assert_eq!(parse_http_status("garbage"), None);
+    }
+
+    type Files = std::collections::BTreeMap<String, (Vec<u8>, Option<&'static str>)>;
+    type Change = Box<dyn FnOnce(&mut Files) + Send>;
+    /// A small stateful server. Folder paths end in `/`; the hooks run right after the content
+    /// was read and right before a DELETE is processed.
+    #[derive(Default)]
+    struct DavServer {
+        files: Mutex<Files>,
+        after_get: Mutex<Option<Change>>,
+        before_delete: Mutex<Option<Change>>,
+        deletes: Mutex<Vec<(String, Option<String>)>>,
+    }
+    impl WebdavTransport for DavServer {
+        fn request(
+            &self,
+            method: &str,
+            path: &str,
+            headers: &[(&str, &str)],
+            body: Option<Vec<u8>>,
+        ) -> Result<WebdavResponse> {
+            let header = |name: &str| {
+                let found = headers.iter().find(|(key, _)| *key == name);
+                found.map(|(_, value)| value.to_string())
+            };
+            let mut files = self.files.lock().unwrap();
+            let folder = format!("{}/", path.trim_end_matches('/'));
+            let mut answer = (404, Vec::new());
+            match method {
+                "PROPFIND" => {
+                    let deep = header("Depth").unwrap() == "1";
+                    let mut xml = String::from(r#"<d:multistatus xmlns:d="DAV:">"#);
+                    for (name, (data, etag)) in files.iter() {
+                        let child = name.strip_prefix(&folder).is_some_and(|rest| {
+                            !rest.is_empty() && !rest.trim_end_matches('/').contains('/')
+                        });
+                        if *name != path && *name != folder && !(deep && child) {
+                            continue;
+                        }
+                        answer.0 = 207;
+                        let props = if name.ends_with('/') {
+                            "<d:resourcetype><d:collection/></d:resourcetype>".to_owned()
+                        } else {
+                            let size = data.len();
+                            let etag = etag.map_or(String::new(), |etag| {
+                                format!("<d:getetag>{etag}</d:getetag>")
+                            });
+                            format!("<d:resourcetype/><d:getcontentlength>{size}</d:getcontentlength>{etag}")
+                        };
+                        xml += &format!("<d:response><d:href>{name}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>");
+                    }
+                    answer.1 = (xml + "</d:multistatus>").into_bytes();
+                }
+                "GET" => {
+                    if let Some((data, _)) = files.get(path) {
+                        answer = (200, data.clone());
+                    }
+                    if let Some(change) = self.after_get.lock().unwrap().take() {
+                        change(&mut files);
+                    }
+                }
+                "PUT" => {
+                    files.insert(path.into(), (body.unwrap_or_default(), Some("\"put\"")));
+                    answer.0 = 201;
+                }
+                "DELETE" => {
+                    if let Some(change) = self.before_delete.lock().unwrap().take() {
+                        change(&mut files);
+                    }
+                    let wanted = header("If-Match");
+                    self.deletes
+                        .lock()
+                        .unwrap()
+                        .push((path.into(), wanted.clone()));
+                    let current = files.get(path).and_then(|(_, etag)| *etag);
+                    if wanted.is_some() && wanted.as_deref() != current {
+                        answer.0 = 412;
+                    } else {
+                        files.retain(|name, _| name != path && !name.starts_with(&folder));
+                        answer.0 = 204;
+                    }
+                }
+                other => panic!("unexpected {other}"),
+            }
+            Ok(WebdavResponse {
+                status: answer.0,
+                body: Box::new(std::io::Cursor::new(answer.1)),
+            })
+        }
+    }
+    fn dav(etag: Option<&'static str>) -> (Arc<DavServer>, WebdavVfs) {
+        let server = Arc::new(DavServer::default());
+        server.files.lock().unwrap().extend([
+            ("/dav/".into(), (Vec::new(), None)),
+            ("/dav/tree/".into(), (Vec::new(), None)),
+            ("/dav/tree/a".into(), (b"alpha".to_vec(), etag)),
+        ]);
+        let vfs = WebdavVfs::new(server.clone(), "/dav").with_connection("id");
+        (server, vfs)
+    }
+    fn move_down(vfs: &WebdavVfs, path: &str) -> (dualfile_core::ops::OpReport, tempfile::TempDir) {
+        let out = tempfile::tempdir().unwrap();
+        let report = dualfile_core::ops::move_(
+            vfs,
+            &[VPath::webdav("id", path).unwrap()],
+            &dualfile_core::vfs::LocalVfs,
+            &VPath::local(out.path()).unwrap(),
+            None,
+            &dualfile_core::ops::JobHandle::silent(),
+        );
+        (report, out)
+    }
+
+    #[test]
+    fn moving_a_file_deletes_exactly_the_revision_that_was_read() {
+        let (server, vfs) = dav(Some("\"1\""));
+        let (report, out) = move_down(&vfs, "/tree/a");
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(std::fs::read(out.path().join("a")).unwrap(), b"alpha");
+        assert_eq!(
+            *server.deletes.lock().unwrap(),
+            [("/dav/tree/a".to_owned(), Some("\"1\"".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn moving_keeps_a_file_without_a_matching_strong_etag() {
+        let edit = |etag| -> Option<Change> {
+            Some(Box::new(move |files: &mut Files| {
+                files.insert("/dav/tree/a".into(), (b"omega".to_vec(), etag));
+            }))
+        };
+        for (etag, after_get, before_delete) in [
+            (None, None, None),
+            (Some("W/\"1\""), None, None),
+            (Some("\"1\""), edit(Some("\"2\"")), None),
+            (Some("\"1\""), None, edit(Some("\"2\""))),
+        ] {
+            let (server, vfs) = dav(etag);
+            *server.after_get.lock().unwrap() = after_get;
+            *server.before_delete.lock().unwrap() = before_delete;
+            let (report, out) = move_down(&vfs, "/tree/a");
+            let kept = server.files.lock().unwrap().contains_key("/dav/tree/a");
+            let calls = server.deletes.lock().unwrap();
+            assert!(kept, "{etag:?} {calls:?}");
+            assert!(report.done.is_empty());
+            assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+            assert!(out.path().join("a").exists());
+        }
+    }
+
+    #[test]
+    fn moving_a_folder_never_deletes_the_folder_itself() {
+        let (server, vfs) = dav(Some("\"1\""));
+        *server.before_delete.lock().unwrap() = Some(Box::new(|files| {
+            files.insert("/dav/tree/late".into(), (b"new".to_vec(), Some("\"3\"")));
+        }));
+        let (report, out) = move_down(&vfs, "/tree");
+        let files = server.files.lock().unwrap();
+        assert!(files.contains_key("/dav/tree/late"));
+        assert!(!files.contains_key("/dav/tree/a"));
+        assert_eq!(server.deletes.lock().unwrap().len(), 1);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let root = VPath::webdav("id", "/tree").unwrap();
+        assert_eq!(report.done, std::slice::from_ref(&root));
+        assert_eq!(report.warnings, [(root, "webdavFoldersKept".to_owned())]);
+        assert!(out.path().join("tree/a").exists());
+    }
+
+    #[test]
+    fn the_folder_notice_never_covers_a_failed_removal() {
+        let (server, vfs) = dav(Some("\"1\""));
+        server.files.lock().unwrap().extend([
+            ("/dav/tree/sub/".into(), (Vec::new(), None)),
+            ("/dav/tree/sub/b".into(), (b"beta".to_vec(), Some("\"5\""))),
+        ]);
+        *server.before_delete.lock().unwrap() = Some(Box::new(|files| {
+            files.insert("/dav/tree/a".into(), (b"other".to_vec(), Some("\"6\"")));
+        }));
+        let (report, _out) = move_down(&vfs, "/tree");
+        assert_eq!(report.failed.len(), 1);
+        assert!(!server.files.lock().unwrap().contains_key("/dav/tree/sub/b"));
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn an_upload_cannot_be_undone() {
+        use dualfile_core::undo::{RemoteLocation, RemoteOperation, UndoError, UndoJournal};
+        let (server, vfs) = dav(None);
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("up"), "data").unwrap();
+        let root = VPath::webdav("id", "/").unwrap();
+        let report = dualfile_core::ops::copy(
+            &dualfile_core::vfs::LocalVfs,
+            &[VPath::local(tmp.path().join("up")).unwrap()],
+            &vfs,
+            &root,
+            None,
+            &dualfile_core::ops::JobHandle::silent(),
+        );
+        assert_eq!(report.done.len(), 1, "{:?}", report.failed);
+        let journal = UndoJournal::new();
+        let location = RemoteLocation {
+            profile_id: "p".into(),
+            name: "DAV".into(),
+            root,
+        };
+        journal
+            .record_remote(
+                location,
+                &vfs,
+                RemoteOperation::Copy(&report.remote_created),
+            )
+            .unwrap();
+        let blocked = journal.list()[0].blocked;
+        assert!(blocked.is_some(), "no proof that the file is still ours");
+        assert_ne!(blocked, Some(UndoError::Unsupported));
+        assert!(server.deletes.lock().unwrap().is_empty());
     }
 }

@@ -1214,8 +1214,10 @@ fn copy_works_in_both_directions_as_jobs() {
     assert_eq!(history[0].location.as_deref(), Some("FTPS"));
     let json = serde_json::to_string(&history).unwrap();
     assert!(!json.contains(PW) && !json.contains("password") && !json.contains("privateKey"));
-    assert!(f.state.undo_run(history[0].id).ok);
-    assert!(!f.ftp.exists("/up/hoch.txt"));
+    // FTP cannot prove later that the file still is this upload.
+    assert_eq!(history[0].blocked, Some("noRevision"));
+    assert!(!f.state.undo_run(history[0].id).ok);
+    assert!(f.ftp.exists("/up/hoch.txt"));
     assert!(f
         .state
         .jobs()

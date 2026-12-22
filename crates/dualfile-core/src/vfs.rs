@@ -588,6 +588,15 @@ pub trait Vfs: Send + Sync {
     fn undo_children(&self, p: &VPath) -> Result<Vec<Entry>> {
         self.list(p)
     }
+    /// Identifies the exact content of a file. `None`: this back end has no such thing, size and
+    /// time have to do. An error: it has, but does not vouch for this file.
+    fn revision(&self, _p: &VPath) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Deletes the file only if it still has this revision; otherwise `SourceRetained`.
+    fn remove_unchanged(&self, _p: &VPath, _revision: &str) -> Result<()> {
+        Err(Error::Unsupported("Bedingtes Löschen auf diesem Server"))
+    }
     fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>>;
 
     /// Thumbnail reads may impose stricter decompression and cancellation budgets.

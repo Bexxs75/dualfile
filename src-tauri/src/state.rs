@@ -1348,15 +1348,9 @@ impl AppState {
                     if let Some(location) = remote {
                         if moving {
                             let roots = undo_impl::roots(&report.created);
-                            let safe = !report.replaced
-                                && roots.iter().all(|(p, _)| sources.contains(p))
-                                && report.removed_source_dirs.iter().all(|dir| {
-                                    roots.iter().any(|(source, _)| {
-                                        dir.path.path().starts_with(source.path())
-                                    })
-                                })
+                            let safe = undo_impl::can_move_back(&report, &roots, &sources)
                                 && remote_dir.is_none();
-                            let op = if safe && !roots.is_empty() {
+                            let op = if safe {
                                 RemoteOperation::Move(&roots)
                             } else {
                                 RemoteOperation::Unavailable(
@@ -1378,7 +1372,9 @@ impl AppState {
                             );
                         } else {
                             if let Some(folder) = remote_dir {
-                                report.remote_created.push((folder, EntryKind::Dir, 0));
+                                report
+                                    .remote_created
+                                    .push((folder, EntryKind::Dir, 0, None));
                             }
                             recorder.remote(
                                 location,
