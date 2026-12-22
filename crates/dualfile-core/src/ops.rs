@@ -351,6 +351,8 @@ pub struct OpReport {
     pub cancelled: bool,
     /// Per copied source of a move: what has to be unchanged before it may be removed.
     pub proofs: HashMap<VPath, Proof>,
+    /// Device and inode of every local file this operation wrote, by its name.
+    pub written: HashMap<VPath, (u64, u64)>,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -1682,6 +1684,8 @@ fn copy_file(
             }
         }
     }
+    // Reading the copy back needs its own transfer on a server.
+    drop(input);
     let verify = !(sv.is_local() && dv.is_local());
     // A source that is not a plain local file must deliver exactly the size it reported
     // (a move deletes the source afterwards); checked before the copy becomes visible.
@@ -1728,8 +1732,16 @@ fn copy_file(
     if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
         hook(target);
     }
+    #[cfg(test)]
+    let source_mode = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.mode.or(source_mode));
     let modified = source_modified.filter(|_| own_time.is_none());
-    preserve_metadata(dv, target, source_mode, modified, report);
+    // A local copy is read through its handle, so its attributes come first and nothing set
+    // later can hide a change. Elsewhere the copy is read by name, which the mode of the
+    // source may forbid to the user who now owns it; there the attributes come last.
+    let by_handle = dv.is_local() && output.handle().is_some();
+    if by_handle {
+        preserve_metadata(dv, target, source_mode, modified, report);
+    }
     // What the name leads to while its content is read; a move needs it unchanged afterwards.
     let state = || -> Option<(Seen, Option<String>)> {
         if dv.is_local() {
@@ -1747,9 +1759,11 @@ fn copy_file(
         let before = job.moving.then(&state).flatten();
         // A later change in the same tick as our own last one would leave no trace. Waiting
         // for the next tick takes up to 10 ms a file; a small local source is cheaper to
-        // compare once more before it goes.
-        let wait = !sv.is_local() || copied > 1 << 20;
-        unsettled = matches!(&before, Some((Seen::Local(id), _)) if !id.past_its_tick(wait));
+        // compare once more before it goes, if its copy can be opened for that.
+        unsettled = matches!(&before, Some((Seen::Local(id), _)) if {
+            let wait = !sv.is_local() || copied > 1 << 20 || !id.owner_reads();
+            !id.past_its_tick(wait)
+        });
         let result = (|| -> Result<()> {
             let mut reader: Box<dyn Read + '_> = match output.handle().filter(|_| dv.is_local()) {
                 // The written file itself, whatever its name leads to by now.
@@ -1795,6 +1809,25 @@ fn copy_file(
         seen = before
             .filter(|before| state().as_ref() == Some(before))
             .map(|(seen, _)| seen);
+    }
+    if !by_handle {
+        preserve_metadata(dv, target, source_mode, modified, report);
+        // With a time of our own nothing but the mode has changed; without one the content
+        // is compared again before the source goes.
+        seen = seen.and_then(|read| {
+            let (now, _) = state()?;
+            (own_time.is_none() || now == read).then_some(now)
+        });
+    }
+    if let Some(file) = output.handle().filter(|_| by_handle) {
+        // The name may lead elsewhere by now; what lies there is not this copy.
+        if !crate::safe_remove::names(target.path(), file) {
+            let changed = Error::ChangedSincePlan(target.path().to_path_buf());
+            return Err((target.clone(), changed));
+        }
+        if let Some(id) = Id::of(file) {
+            report.written.insert(target.clone(), id.inode());
+        }
     }
     if !replace && target.scheme().is_server() {
         // Only content that was read back ties the file on the server to this upload.

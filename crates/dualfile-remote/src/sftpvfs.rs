@@ -735,7 +735,8 @@ struct SftpWrite<T: SftpTransport> {
     shared: Arc<Shared<T>>,
     generation: u64,
     handle: Option<SftpHandle>,
-    _slot: TransferSlot<T>,
+    /// Given back once the file has its final name.
+    slot: Option<TransferSlot<T>>,
     part_path: String,
     target: VPath,
     target_wire: String,
@@ -817,6 +818,7 @@ impl<T: SftpTransport> SftpWrite<T> {
         match outcome {
             Ok(Ok(())) => {
                 self.done = true;
+                self.slot = None;
                 Ok(())
             }
             Ok(Err(error)) => Err(error),
@@ -1172,7 +1174,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
             shared: self.shared.clone(),
             generation,
             handle: Some(handle),
-            _slot: slot,
+            slot: Some(slot),
             part_path,
             target: p.clone(),
             target_wire,
@@ -1288,7 +1290,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
                 shared: self.shared.clone(),
                 generation,
                 handle: Some(handle),
-                _slot: slot,
+                slot: Some(slot),
                 part_path,
                 target: p.clone(),
                 target_wire,

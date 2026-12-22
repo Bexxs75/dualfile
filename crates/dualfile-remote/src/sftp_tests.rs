@@ -1963,3 +1963,35 @@ fn a_file_swapped_in_for_the_closed_partial_file_is_never_taken_for_the_upload()
         assert_eq!(server.get("/up").unwrap(), b"else");
     }
 }
+
+#[test]
+fn a_copy_of_a_file_only_others_may_read_is_still_checked() {
+    let (server, v) = setup();
+    server.mkdirs("/to");
+    let (data, mtime, mode) = (b"data".to_vec(), 1_500_000_000, 0o044);
+    let node = SNode::File { data, mtime, mode };
+    server.state().nodes.insert("/f".into(), node);
+    let (job, mode) = (JobHandle::silent(), ops::VerifyMode::Sha256);
+    let report = ops::copy_verified(&*v, &[p("/f")], &*v, &p("/to"), None, &job, mode);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(matches!(
+        server.state().nodes.get("/to/f"),
+        Some(SNode::File { mode: 0o044, .. })
+    ));
+}
+
+#[test]
+fn a_checked_copy_on_one_server_needs_two_transfers_at_most() {
+    let server = FakeSftpServer::new();
+    let config = SftpConfig {
+        max_transfers: 2,
+        ..cfg()
+    };
+    let v = vfs_with(&server, "s1", config);
+    server.mkdirs("/to");
+    server.put("/f", b"data");
+    let (job, mode) = (JobHandle::silent(), ops::VerifyMode::Sha256);
+    let report = ops::copy_verified(&*v, &[p("/f")], &*v, &p("/to"), None, &job, mode);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(server.get("/to/f").unwrap(), b"data");
+}

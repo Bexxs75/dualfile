@@ -24,6 +24,9 @@ pub(crate) struct Hooks {
     pub published: Option<Hook>,
     pub unreliable: bool,
     pub sync_fails: bool,
+    /// Carried over instead of the mode of the source, which a test cannot make unreadable
+    /// for its own user and still read.
+    pub mode: Option<u32>,
 }
 #[cfg(test)]
 thread_local! {pub(crate) static HOOKS: std::cell::RefCell<Hooks> = Default::default();}
@@ -91,6 +94,13 @@ impl Id {
             }
             std::thread::sleep(std::time::Duration::from_micros(250));
         }
+    }
+    /// Whether the owner may open the file for reading.
+    pub(crate) fn owner_reads(&self) -> bool {
+        self.mode & 0o400 != 0
+    }
+    pub(crate) fn inode(&self) -> (u64, u64) {
+        (self.dev, self.ino)
     }
     pub(crate) fn size(&self) -> u64 {
         self.size
@@ -731,6 +741,47 @@ mod tests {
             assert!(matches!(report.failed[0].1, Error::VerifyFailed));
             assert_eq!(fs::read(m.tree.join("a")).unwrap(), b"alpha");
         }
+    }
+
+    #[test]
+    fn a_small_file_its_new_owner_may_not_read_is_still_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        for reviewed in [false, true] {
+            let m = Moving::new();
+            // Old enough that its content is not compared anyway.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let report = m.run(
+                reviewed,
+                Hooks {
+                    mode: Some(0o040),
+                    ..Default::default()
+                },
+            );
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            assert!(!m.tree.join("a").exists());
+            let moved = fs::metadata(m.out.join("tree/a")).unwrap();
+            assert_eq!(moved.permissions().mode() & 0o777, 0o040);
+        }
+    }
+
+    #[test]
+    fn a_copy_whose_name_leads_elsewhere_is_not_reported_as_made() {
+        let m = Moving::new();
+        let (source, out) = (m.tree.join("a"), VPath::local(&m.out).unwrap());
+        HOOKS.set(Hooks {
+            published: Some(std::rc::Rc::new(|target| {
+                fs::remove_file(target.path()).unwrap();
+                fs::write(target.path(), "else!").unwrap();
+            })),
+            ..Default::default()
+        });
+        let sources = [VPath::local(&source).unwrap()];
+        let job = JobHandle::silent().with_verify(VerifyMode::Sha256);
+        let report = ops::copy(&LocalVfs, &sources, &LocalVfs, &out, None, &job);
+        HOOKS.set(Hooks::default());
+        assert!(report.done.is_empty() && report.created.is_empty());
+        assert!(matches!(report.failed[0].1, Error::ChangedSincePlan(_)));
+        assert_eq!(fs::read(m.out.join("a")).unwrap(), b"else!");
     }
 
     #[test]

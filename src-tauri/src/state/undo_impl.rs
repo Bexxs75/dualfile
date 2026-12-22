@@ -55,10 +55,11 @@ impl Recorder {
             .filter(|(_, target)| !directories.contains(target))
             .map(|(_, target)| target.clone())
             .collect::<Vec<_>>();
-        self.record(self.journal.record_copy_with_dirs(
+        self.record(self.journal.record_copy_written(
             &paths,
             report.replaced,
             report.created_dirs.clone(),
+            &report.written,
         ));
     }
 

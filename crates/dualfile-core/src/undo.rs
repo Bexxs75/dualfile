@@ -308,6 +308,27 @@ impl UndoJournal {
         replaced: bool,
         dirs: Vec<CreatedDir>,
     ) -> Result<Option<UndoId>> {
+        self.record_copy_written(paths, replaced, dirs, &HashMap::new())
+    }
+    /// `written`: device and inode of the files the copy wrote. A name that leads to another
+    /// file by now is not recorded as a copy (`Changed`).
+    pub fn record_copy_written(
+        &self,
+        paths: &[VPath],
+        replaced: bool,
+        dirs: Vec<CreatedDir>,
+        written: &HashMap<VPath, (u64, u64)>,
+    ) -> Result<Option<UndoId>> {
+        use std::os::unix::fs::MetadataExt;
+        let foreign = |path: &VPath| {
+            written.get(path).is_some_and(|id| {
+                !std::fs::symlink_metadata(path.path())
+                    .is_ok_and(|now| (now.dev(), now.ino()) == *id)
+            })
+        };
+        if !replaced && paths.iter().any(foreign) {
+            return Err(UndoError::Changed);
+        }
         self.record_created(UndoKind::Copy, paths, replaced, dirs)
     }
 
@@ -804,6 +825,25 @@ mod tests {
     fn p(path: impl AsRef<Path>) -> VPath {
         VPath::local(path).unwrap()
     }
+    #[test]
+    fn a_copy_whose_name_leads_to_another_file_is_not_recorded() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("copy");
+        std::fs::write(&file, "mine").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let path = VPath::local(&file).unwrap();
+        let written = HashMap::from([(path.clone(), (meta.dev(), meta.ino()))]);
+        let paths = std::slice::from_ref(&path);
+        let journal = UndoJournal::new();
+        let recorded = journal.record_copy_written(paths, false, Vec::new(), &written);
+        assert!(matches!(recorded, Ok(Some(_))));
+        std::fs::rename(&file, tmp.path().join("moved")).unwrap();
+        std::fs::write(&file, "else").unwrap();
+        let recorded = journal.record_copy_written(paths, false, Vec::new(), &written);
+        assert_eq!(recorded, Err(UndoError::Changed));
+    }
+
     #[test]
     fn presentation_uses_original_name_and_root_count() {
         let item = |name: &str| Item {
