@@ -13,10 +13,12 @@ import {
   forward,
   fromSession,
   goUp,
+  historyTarget,
   navigate,
   newTab,
   nextTab,
   prevTab,
+  resolveHistory,
   setFilter,
   setSelection,
   setSort,
@@ -106,6 +108,16 @@ describe("Tabs anlegen und schließen", () => {
     expect(w.tabs[0]!.lockRoot).toBeUndefined();
     expect(navigate(w, "/other").tabs[0]!.path).toBe("/other");
   });
+  it.each([
+    ["sftp:x!/", "sftp:x!/a", "sftp:y!/a"],
+    ["archive:/a.zip!/", "archive:/a.zip!/b", "/"],
+    ["/a/b", "/a/b/c", "/a/bc"],
+    ["/", "/a", "sftp:x!/"],
+  ])("Sperre auf %s lässt Unterordner zu und alles andere nicht", (root, inside, outside) => {
+    const w = toggleLock(createWindow(root), 0);
+    expect(activeTab(navigate(w, inside)).path).toBe(inside);
+    expect(activeTab(navigate(w, outside)).path).toBe(root);
+  });
 });
 
 describe("Tabs wechseln", () => {
@@ -122,6 +134,40 @@ describe("Tabs wechseln", () => {
     const w = createWindow("/a");
     expect(nextTab(w).activeTab).toBe(0);
     expect(prevTab(w).activeTab).toBe(0);
+  });
+});
+
+describe("Verlauf im gesperrten Tab", () => {
+  it.each([
+    ["/a/b", "/a/b/c"],
+    ["archive:/a.zip!/", "archive:/a.zip!/x"],
+    ["sftp:x!/", "sftp:x!/x"],
+    ["smb:x!/", "smb:x!/x"],
+  ])("Zurück verlässt %s nicht; nach dem Entsperren geht es wieder", (root, inside) => {
+    let w = navigate(toggleLock(navigate(createWindow("/home"), root), 0), inside);
+    expect(historyTarget(activeTab(w), "back")).toBe(root);
+    w = resolveHistory(w, "back", root);
+    expect(activeTab(w).path).toBe(root);
+    expect(historyTarget(activeTab(w), "back")).toBeUndefined();
+    expect(resolveHistory(w, "back", "/home")).toEqual(w);
+    expect(historyTarget(activeTab(w), "forward")).toBe(inside);
+    w = toggleLock(w, 0);
+    expect(activeTab(resolveHistory(w, "back", "/home")).path).toBe("/home");
+  });
+  it("Vorwärts verlässt die Sperre nicht", () => {
+    const w = toggleLock(back(navigate(createWindow("/a"), "/b")), 0);
+    expect(historyTarget(activeTab(w), "forward")).toBeUndefined();
+    expect(resolveHistory(w, "forward", "/b")).toEqual(w);
+  });
+  it("prüft auch das aufgelöste Ziel", () => {
+    const w = navigate(toggleLock(createWindow("/a"), 0), "/a/b");
+    expect(resolveHistory(w, "back", "/etc")).toEqual(w);
+  });
+  it("übernimmt nach einer Neuverbindung die neue ID in Sperre und Verlauf", () => {
+    let w = toggleLock(createWindow("sftp:alt!/a"), 0);
+    w = navigate(navigate(w, "sftp:alt!/a/b"), "sftp:alt!/a/b/c");
+    w = resolveHistory(w, "back", "sftp:neu!/a/b");
+    expect(activeTab(w)).toMatchObject({ path: "sftp:neu!/a/b", lockRoot: "sftp:neu!/a", back: ["sftp:neu!/a"], forward: ["sftp:neu!/a/b/c"] });
   });
 });
 
