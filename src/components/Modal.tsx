@@ -65,7 +65,10 @@ export function Modal({ title, onClose, closeDisabled = false, closeTabIndex, on
     const first = root?.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ?? root?.querySelector<HTMLElement>(FOCUSABLE);
     (first ?? root)?.focus();
     return () => {
-      if (previous && document.contains(previous)) previous.focus();
+      if (!previous || !document.contains(previous)) return;
+      previous.focus();
+      // The opener may be disabled by now; the focus must stay inside a dialog that is still open.
+      if (document.activeElement !== previous) [...document.querySelectorAll<HTMLElement>(".modal > .dlg")].at(-1)?.focus();
     };
   }, []);
 

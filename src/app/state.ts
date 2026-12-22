@@ -63,7 +63,7 @@ export type Dialog =
   | { kind: "sort"; w: WinIdx; dir: string; names: readonly string[] | null; other: string | null }
   | { kind: "multiRename"; w: WinIdx; dir: string; sources: readonly RenameSource[]; existing: readonly string[] }
   /** Packen (Strg+Umschalt+P): Quellen des Fensters `w`, Ziel ist der Ordner des Gegenfensters. */
-  | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
+  | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; drive: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
   | { kind: "xdgMissing"; path: string }
   | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }

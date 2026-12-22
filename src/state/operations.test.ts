@@ -91,6 +91,7 @@ describe("planCopy / planMove", () => {
     expect(changed.sources).toEqual(plan.sources);
     expect(withDestination(plan, "/home/a", "/home/a")!.sameFolder).toBe(true);
     expect(withDestination(plan, "  ", "/home/a")).toBeNull();
+    expect(withDestination(plan, "/tmp/Ziel ", "/tmp/Ziel")).toMatchObject({ destination: "/tmp/Ziel ", sameFolder: false });
   });
 });
 

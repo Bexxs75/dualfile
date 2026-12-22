@@ -88,7 +88,8 @@ export const planMove = (source: PaneSnapshot, target: PaneSnapshot): OperationP
 /** Ziel im Dialog ändern. Leer wird abgelehnt (null); `sameFolder` zieht mit. */
 export function withDestination(plan: OperationPlan, destination: string, sourceFolder: string): OperationPlan | null {
   if (destination.trim() === "") return null;
-  const norm = normalizePath(destination.trim());
+  // A folder name may end with a space ("/tmp/Ziel " is not "/tmp/Ziel"), so the path is used as shown.
+  const norm = normalizePath(destination);
   return { ...plan, destination: norm, sameFolder: norm === normalizePath(sourceFolder) };
 }
 

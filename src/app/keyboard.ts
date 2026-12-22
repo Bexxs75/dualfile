@@ -17,6 +17,18 @@ const INPUT_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
  * Umschalt+F10 und Menütaste (Kontextmenü).
  */
 export function useGlobalKeys(store: AppStore, controller: Controller): void {
+  // Holding Enter only repeats on the element where it was pressed. If the focus moves meanwhile (a button opens a
+  // confirmation), the repeats would otherwise confirm it.
+  useEffect(() => {
+    let pressed: EventTarget | null = null;
+    const guard = (event: KeyboardEvent): void => {
+      if (event.key !== "Enter") return;
+      if (!event.repeat) pressed = event.target;
+      else if (event.target !== pressed) { event.preventDefault(); event.stopImmediatePropagation(); }
+    };
+    window.addEventListener("keydown", guard, true);
+    return () => window.removeEventListener("keydown", guard, true);
+  }, []);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
       if (event.defaultPrevented || event.isComposing) return;

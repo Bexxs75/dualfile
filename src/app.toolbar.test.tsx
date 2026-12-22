@@ -283,3 +283,89 @@ test("command ids are stable and every icon has a name", async () => {
   for (const icon of icons) for (const table of [de, en]) expect(table, icon).toHaveProperty([`toolbar.icon.${icon}`]);
   for (const radio of screen.getAllByRole("radio")) expect(radio.getAttribute("aria-label")).not.toMatch(/^toolbar\.|undefined|^$/);
 });
+
+const drive = (app: App, path: string, patch: object) => {
+  const places = state(app).places!;
+  act(() => app.store.dispatch({ type: "places", snapshot: { ...places, drives: [...places.drives, { ...places.drives[0]!, path, readOnly: false, mounted: true, fstab: undefined, ...patch }] }, announcement: "" }));
+};
+
+test("Enter held on a button does not confirm the dialog it opens; a new press does", async () => {
+  const app = await setup([b("trash")]);
+  const trash = vi.spyOn(app.runtime.controller, "confirmTrash");
+  await app.user.click(app.row(0, file(app, 0)));
+  const button = app.own("In den Papierkorb");
+  act(() => button.focus());
+  fireEvent.keyDown(button, { key: "Enter" });
+  await app.user.click(button);
+  const confirm = await waitFor(() => { const el = document.activeElement as HTMLElement; expect(el.closest('[role="dialog"], [role="alertdialog"]')).not.toBeNull(); return el; });
+  expect(fireEvent.keyDown(confirm, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(confirm, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(confirm, { key: "Enter", repeat: true })).toBe(true);
+  expect(trash).not.toHaveBeenCalled();
+});
+
+test("a read-only or unmounted folder refuses writing in catalog and controller, but not opening", async () => {
+  const app = await setup([]);
+  await app.user.click(app.row(0, file(app, 0)));
+  for (const patch of [{ readOnly: true }, { mounted: false }]) {
+    drive(app, DOCS, patch);
+    for (const id of ["makeDir", "makeFile", "rename", "multiRename", "trash", "deletePermanent", "move"]) expect(enabled(app)(id), id).toBe(false);
+    for (const id of ["copy", "view", "edit"]) expect(enabled(app)(id), id).toBe(true);
+    for (const id of ["makeDir", "makeFile", "rename", "multiRename", "trash", "deletePermanent", "move"] as const) {
+      act(() => app.runtime.controller.command(id));
+      expect(state(app).dialog, id).toBeNull();
+    }
+  }
+});
+
+test("a read-only root alone does not lock folders below it", async () => {
+  const app = await setup([]);
+  const places = state(app).places!;
+  act(() => app.store.dispatch({ type: "places", snapshot: { ...places, drives: [{ ...places.drives[0]!, path: "/", readOnly: true }] }, announcement: "" }));
+  expect(enabled(app)("makeDir")).toBe(true);
+});
+
+test("servers offer neither trash nor packing onto them", async () => {
+  const app = await setup([]);
+  await app.user.click(app.row(0, file(app, 0)));
+  const at = (w: 0 | 1, path: string) => { const s = state(app); return { ...s, listings: s.listings.map((l, i) => i === w ? { ...l, path } : l) as unknown as typeof s.listings, windows: s.windows.map((win, i) => i === w ? { ...win, tabs: win.tabs.map(t => ({ ...t, path })) } : win) as unknown as typeof s.windows }; };
+  const commands = createCommands(state(app), app.runtime.controller, createTranslator("de"), vi.fn());
+  const can = (id: string, s: ReturnType<typeof state>) => commands.find(c => c.id === id)!.enabled(s);
+  expect(can("pack", state(app)) && can("trash", state(app))).toBe(true);
+  expect(can("pack", at(1, "sftp:1!/srv"))).toBe(false);
+  expect(can("copy", at(1, "sftp:1!/srv"))).toBe(true);
+  expect(can("trash", at(0, "sftp:1!/srv"))).toBe(false);
+  expect(can("deletePermanent", at(0, "sftp:1!/srv"))).toBe(true);
+});
+
+test("select all and open are not offered in the trash", async () => {
+  const app = await setup();
+  await act(async () => { await app.runtime.controller.openPlace("trash:home"); });
+  for (const id of ["selectAll", "open"]) expect(enabled(app)(id), id).toBe(false);
+});
+
+test("packing stops when the target drive was unmounted while the dialog was open", async () => {
+  const app = await setup([]);
+  const places = await app.base.placesSnapshot();
+  const usb = { ...places.drives[0]!, path: DOWNLOADS, device: "/dev/sdx1", readOnly: false, mounted: true, fstab: undefined };
+  const snapshot = vi.spyOn(app.api, "placesSnapshot").mockResolvedValue({ ...places, drives: [...places.drives, usb] });
+  const pack = vi.spyOn(app.api, "packArchive");
+  await act(async () => { await app.runtime.controller.refreshPlaces(); });
+  await app.user.click(app.row(0, file(app, 0)));
+  act(() => app.runtime.controller.openPack(0));
+  snapshot.mockResolvedValue(places); // gone without a trace: the folder below still exists
+  let answer: string | null = null;
+  await act(async () => { answer = await app.runtime.controller.submitPack("zip", "neu"); });
+  expect(answer).toBe("Bitte zuerst einhängen.");
+  expect(pack).not.toHaveBeenCalled();
+});
+
+test("the focus stays in the customize dialog after adding the 20th button", async () => {
+  const app = await setup(Array.from({ length: MAX_BUTTONS - 1 }, () => b("search", "S")));
+  app.customize();
+  await app.user.click(screen.getByRole("button", { name: "Neuer Knopf …" }));
+  await app.user.type(screen.getByRole("combobox"), "make{Enter}");
+  await app.user.click(screen.getByRole("button", { name: "Hinzufügen" }));
+  expect(app.list()).toHaveLength(MAX_BUTTONS);
+  await waitFor(() => expect(screen.getByRole("dialog", { name: "Werkzeugleiste anpassen" })).toContainElement(document.activeElement as HTMLElement));
+});

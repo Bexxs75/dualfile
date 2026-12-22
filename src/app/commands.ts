@@ -3,8 +3,8 @@ import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./stat
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
 import { localizeSpec, menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
-import { isTrashPath } from "../state/paths";
-import { lockedFolder, transferBlock } from "../state/availability";
+import { isTrashPath, parseRemotePath } from "../state/paths";
+import { lockedFolder, transferBlock, writeBlock } from "../state/availability";
 
 /** Order of the groups in the palette and in the button dialog. */
 export const COMMAND_GROUPS = ["tools", "actions", "bookmarks", "filters", "connections", "tabs"] as const;
@@ -19,7 +19,8 @@ export interface PaletteCommand {
   execute: () => void;
 }
 const ready = (s: AppState) => !s.listings[s.active].loading && !s.listings[s.active].error;
-const writable = (s: AppState) => ready(s) && !lockedFolder(activeTabOf(s, s.active).path);
+const writable = (s: AppState) => ready(s) && !writeBlock(s, activeTabOf(s, s.active).path);
+const inList = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
 const transferable = (s: AppState, kind: "copy" | "move") => selected(s) && !transferBlock(s, kind, activeTabOf(s, s.active).path, activeTabOf(s, s.active === 0 ? 1 : 0).path);
 const focusedFile = (s: AppState) => { const entry = ready(s) ? focusedEntry(s, s.active) : undefined; return !!entry && entry.name !== ".." && entry.kind !== "dir"; };
 const selected = (s: AppState) => {
@@ -45,18 +46,18 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   command("closeTab", "action.closeTab", "close", s => s.windows[s.active].tabs.length > 1);
   command("copy", "action.copy", "copy", s => transferable(s, "copy"));
   command("move", "action.move", "swap", s => transferable(s, "move"));
-  command("trash", "action.trash", "trash", s => selected(s) && writable(s));
+  command("trash", "action.trash", "trash", s => selected(s) && writable(s) && !parseRemotePath(activeTabOf(s, s.active).path));
   command("rename", "action.rename", "edit", s => writable(s) && !!focusedEntry(s, s.active) && focusedEntry(s, s.active)?.name !== "..");
   command("makeDir", "action.newFolder", "dir", writable);
   command("makeFile", "action.newFile", "file", writable);
   command("sortRules", "action.sortRules", "dir", s => controller.canSort(s.active));
   command("multiRename", "action.multiRename", "rename", s => selected(s) && writable(s));
-  command("open", "context.open", "right", s => ready(s) && !!focusedEntry(s, s.active));
-  command("goUp", "action.up", "up", s => activeTabOf(s, s.active).path !== "/" && !isTrashPath(activeTabOf(s, s.active).path));
+  command("open", "context.open", "right", s => ready(s) && inList(s) && !!focusedEntry(s, s.active));
+  command("goUp", "action.up", "up", s => activeTabOf(s, s.active).path !== "/" && inList(s));
   command("view", "keys.cmd.view", "text", focusedFile);
-  command("edit", "keys.cmd.edit", "edit", s => writable(s) && focusedFile(s));
-  command("pack", "context.pack", "archive", s => transferable(s, "copy"));
-  command("selectAll", "keys.cmd.selectAll", "check", ready);
+  command("edit", "keys.cmd.edit", "edit", s => !lockedFolder(activeTabOf(s, s.active).path) && focusedFile(s));
+  command("pack", "context.pack", "archive", s => transferable(s, "copy") && !parseRemotePath(activeTabOf(s, s.active === 0 ? 1 : 0).path));
+  command("selectAll", "keys.cmd.selectAll", "check", s => ready(s) && inList(s));
   // Only opens the confirmation dialog; nothing is deleted without its token.
   command("deletePermanent", "action.deletePermanent", "close", s => selected(s) && writable(s));
   command("compareFiles", "context.compareFiles", "compare", s => ready(s) && !!controller.diffTargets());
@@ -75,7 +76,6 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   }
   add("customizeToolbar", "toolbar.customize", "settings", "", () => { document.dispatchEvent(new Event("dualfile:toolbar")); });
   // Ansicht (#43): gilt für das aktive Fenster.
-  const inList = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
   const view = (id: string, key: TranslationKey, icon: IconName, kind: ViewKey | null, execute: () => void) =>
     add(id, key, icon, kind ? viewShortcut(kind, state.settings.language) : "", execute, inList);
   view("view:thumbs", "view.cmd.thumbs", "grid", "thumbs", () => controller.setViewMode(state.active, "thumbs"));

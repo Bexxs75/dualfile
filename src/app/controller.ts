@@ -593,10 +593,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   /** Liegt der aktuelle Ordner des Fensters in einem Archiv? Dann ist es schreibgeschützt. */
   const inArchive = (w: WinIdx): boolean => availability.lockedFolder(activeTabOf(get(), w).path);
 
-  /** Meldet „Archiv ist schreibgeschützt“ und liefert true, wenn das Fenster in einem Archiv steht. */
-  function refuseInArchive(w: WinIdx): boolean {
-    if (!inArchive(w)) return false;
-    toast(tr("error.readOnly"), "error");
+  /** Meldet den Grund und liefert true, wenn im Ordner des Fensters nichts geändert werden kann (Archiv, Papierkorb, schreibgeschützt, ausgehängt). */
+  function refuseWrite(w: WinIdx): boolean {
+    const block = availability.writeBlock(get(), activeTabOf(get(), w).path);
+    if (!block) return false;
+    toast(tr(block), "error");
     return true;
   }
 
@@ -872,7 +873,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
   async function duplicate(w: WinIdx = get().active): Promise<void> {
-    if (refuseInArchive(w) || readOnlyPlace(activeTabOf(get(), w).path)) { toast(tr("error.readOnly"), "error"); return; }
+    if (refuseWrite(w)) return;
     const paths = targetPaths(w);
     if (paths.length > 0) await duplicatePaths(paths);
   }
@@ -1024,7 +1025,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   async function trashSelection(): Promise<void> {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     const paths = targetPaths(w);
     if (paths.length === 0) return;
     // Immer nachfragen (nicht abschaltbar); trashPaths läuft erst nach confirmTrash.
@@ -1173,7 +1174,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function openRename(): void {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
     const raw = get().listings[w].entries;
@@ -1239,7 +1240,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   function openMultiRename(w: WinIdx = get().active): void {
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     if (!canMultiRename(w)) return;
     const names = new Set(targetNames(w));
     const sources = entriesOf(w)
@@ -1325,7 +1326,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function openMakeDir(): void {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     dispatch({
       type: "dialog",
       dialog: { kind: "makeDir", w, parent: activeTabOf(get(), w).path, existing: get().listings[w].entries.map((e) => e.name) },
@@ -1350,7 +1351,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function openMakeFile(): void {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     dispatch({
       type: "dialog",
       dialog: { kind: "makeFile", w, parent: activeTabOf(get(), w).path, existing: get().listings[w].entries.map((e) => e.name) },
@@ -1392,11 +1393,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const targetListing = get().listings[other];
     const sources = names.map(name => joinPath(dir, name));
     openTargetConfirmation({
-      kind: "pack", w, sources, sourceNames: names, destination,
+      kind: "pack", w, sources, sourceNames: names, destination, drive: driveKey(destination),
       existing: targetListing.path === destination ? targetListing.entries.map(entry => entry.name) : [],
       suggestion: suggestPackBase(first?.name ?? tr("pack.defaultName"), first?.kind === "dir"),
     }, captureTargets(w, sources));
   }
+
+  /** Laufwerk, auf dem ein Pfad gerade liegt; ändert sich beim Aushängen, auch wenn der Ordner darunter weiter existiert. */
+  const driveKey = (path: string): string => { const drive = availability.driveOf(get(), path); return JSON.stringify([drive?.path, drive?.device]); };
 
   /** Startet den Packauftrag; liefert einen Fehlertext für den Dialog (z. B. der Name ist vergeben) oder null. */
   async function submitPack(format: PackFormat, name: string): Promise<string | null> {
@@ -1404,6 +1408,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (dialog?.kind !== "pack" || !confirmTargets(dialog)) return null;
     const invalid = nameError(name, dialog.existing);
     if (invalid) return tr(invalid);
+    await refreshPlaces();
+    if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
+    if (unmountedPlace(dialog.destination) || driveKey(dialog.destination) !== dialog.drive) return tr("sidebar.dropMount");
     try {
       const id = await api.packArchive([...dialog.sources], dialog.destination, name, format);
       dispatch({ type: "jobKind", id, kind: "pack" });
@@ -1647,7 +1654,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "trash":
         return void trashSelection();
       case "deletePermanent": {
-        if (refuseInArchive(w)) return;
+        if (refuseWrite(w)) return;
         const paths = targetPaths(w);
         if (paths.length === 0) return toast(tr("ui.dialog.delete.nothing"));
         return void planPermanentDelete(captureTargets(w, paths), "permanent");
