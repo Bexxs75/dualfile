@@ -1864,13 +1864,15 @@ fn undo_keeps_a_foreign_upload_of_the_same_size() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("up");
         std::fs::write(&source, "mine").unwrap();
-        let report = ops::copy(
+        // Read back: without that nothing ties the file on the server to this upload.
+        let report = ops::copy_verified(
             &LocalVfs,
             &[VPath::local(&source).unwrap()],
             &*v,
             &p("/"),
             None,
             &JobHandle::silent(),
+            ops::VerifyMode::Sha256,
         );
         assert_eq!(report.done.len(), 1, "{:?}", report.failed);
         let swap = || server.put_with_mtime("/up", b"else", 900);
@@ -1911,7 +1913,7 @@ fn a_file_that_replaces_the_upload_is_never_taken_for_it() {
         let job = JobHandle::silent();
         if moving {
             let report = ops::move_(&LocalVfs, &sources, &*v, &p("/"), None, &job);
-            assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+            assert!(matches!(report.failed[0].1, Error::VerifyFailed));
             assert_eq!(std::fs::read(&source).unwrap(), b"mine");
             continue;
         }
@@ -1921,6 +1923,43 @@ fn a_file_that_replaces_the_upload_is_never_taken_for_it() {
         journal
             .record_remote(location(p("/")), &*v, created)
             .unwrap();
-        assert_eq!(journal.list()[0].blocked, Some(UndoError::Changed));
+        // Not read back, so it is not known to be the upload.
+        assert_eq!(journal.list()[0].blocked, Some(UndoError::NoRevision));
+        let mode = ops::VerifyMode::Sha256;
+        server.state().nodes.remove("/up");
+        server.state().inject_after_rename = Some(("/up".into(), b"else".to_vec()));
+        let report = ops::copy_verified(&LocalVfs, &sources, &*v, &p("/"), None, &job, mode);
+        assert!(matches!(report.failed[0].1, Error::VerifyFailed));
+        assert!(report.remote_created.is_empty());
+    }
+}
+
+#[test]
+fn a_file_swapped_in_for_the_closed_partial_file_is_never_taken_for_the_upload() {
+    for moving in [true, false] {
+        let (server, v) = setup();
+        server.state().replace_after_close = Some(("/up.dualfile-part".into(), b"else".to_vec()));
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("up");
+        std::fs::write(&source, "mine").unwrap();
+        // Old enough that its content is not compared anyway.
+        std::thread::sleep(Duration::from_millis(30));
+        let sources = [VPath::local(&source).unwrap()];
+        let job = JobHandle::silent();
+        if moving {
+            let report = ops::move_(&LocalVfs, &sources, &*v, &p("/"), None, &job);
+            assert!(matches!(report.failed[0].1, Error::VerifyFailed));
+            assert_eq!(std::fs::read(&source).unwrap(), b"mine");
+        } else {
+            // Without reading it again nothing ties the file on the server to this upload.
+            let report = ops::copy(&LocalVfs, &sources, &*v, &p("/"), None, &job);
+            let journal = UndoJournal::new();
+            let created = RemoteOperation::Copy(&report.remote_created);
+            journal
+                .record_remote(location(p("/")), &*v, created)
+                .unwrap();
+            assert_eq!(journal.list()[0].blocked, Some(UndoError::NoRevision));
+        }
+        assert_eq!(server.get("/up").unwrap(), b"else");
     }
 }

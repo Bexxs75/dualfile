@@ -751,7 +751,8 @@ impl LocalVfs {
                 parent.join(format!(".dualfile-part-{}-{suffix}", std::process::id()))
             };
             let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
+            // Readable, so that a move can check through this handle what it has written.
+            options.read(true).write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;

@@ -103,6 +103,12 @@ impl JobHandle {
             moving: false,
         }
     }
+    /// Reads every copy back and compares its checksum.
+    pub fn with_verify(&self, verify: VerifyMode) -> Self {
+        let mut job = self.clone();
+        job.verify = verify;
+        job
+    }
     pub fn with_error_resolver(&self, resolver: Option<Arc<dyn ErrorResolver>>) -> Self {
         let mut job = self.clone();
         job.error_resolver = resolver;
@@ -1599,7 +1605,8 @@ fn copy_file(
             }
         },
     };
-    let hashing = job.verify == VerifyMode::Sha256 || (job.moving && start > 0);
+    // A move deletes the source afterwards, so what arrived is always read once more.
+    let hashing = job.verify == VerifyMode::Sha256 || job.moving;
     let mut digest = Sha256::new();
     // Without a handle the state has to be known before the first byte is requested.
     let before_open = (job.moving && !sv.is_local())
@@ -1684,7 +1691,6 @@ fn copy_file(
     let source = before.filter(|before| source_seen().as_ref() == Some(before));
     // Before publishing: set later, the time could hide a foreign change or mark a foreign file.
     let own_time = source_modified.filter(|time| output.set_modified(*time).is_ok());
-    let written = output.handle().and_then(Id::of);
     if let Err(e) = output.commit() {
         drop(output);
         if matches!(e, Error::Exists(_)) && retries < 5 {
@@ -1718,9 +1724,38 @@ fn copy_file(
             }
         }
     }
+    #[cfg(test)]
+    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
+        hook(target);
+    }
+    let modified = source_modified.filter(|_| own_time.is_none());
+    preserve_metadata(dv, target, source_mode, modified, report);
+    // What the name leads to while its content is read; a move needs it unchanged afterwards.
+    let state = || -> Option<(Seen, Option<String>)> {
+        if dv.is_local() {
+            let id = output.handle().and_then(Id::of)?;
+            Some((Seen::Local(id), None))
+        } else {
+            Some((look(dv, target).ok()?, dv.change_tag(target).ok()?))
+        }
+    };
+    let mut seen = None;
+    let mut unsettled = false;
     if hashing {
+        // Read only now: a change hidden behind the attributes set above, or a foreign file
+        // that got them, shows in the content.
+        let before = job.moving.then(&state).flatten();
+        // A later change in the same tick as our own last one would leave no trace. Waiting
+        // for the next tick takes up to 10 ms a file; a small local source is cheaper to
+        // compare once more before it goes.
+        let wait = !sv.is_local() || copied > 1 << 20;
+        unsettled = matches!(&before, Some((Seen::Local(id), _)) if !id.past_its_tick(wait));
         let result = (|| -> Result<()> {
-            let mut reader = dv.open_read(target)?;
+            let mut reader: Box<dyn Read + '_> = match output.handle().filter(|_| dv.is_local()) {
+                // The written file itself, whatever its name leads to by now.
+                Some(file) => Box::new(crate::safe_remove::FromStart::new(file)),
+                None => dv.open_read(target)?,
+            };
             let mut actual = Sha256::new();
             let mut checked = 0;
             loop {
@@ -1741,6 +1776,9 @@ fn copy_file(
                     total_bytes: copied.saturating_mul(2),
                 });
             }
+            if checked != copied {
+                return Err(Error::SizeMismatch(target.path().to_path_buf()));
+            }
             if digest.finalize() != actual.finalize() {
                 return Err(Error::VerifyFailed);
             }
@@ -1754,29 +1792,20 @@ fn copy_file(
             }
             return Ok(false);
         }
+        seen = before
+            .filter(|before| state().as_ref() == Some(before))
+            .map(|(seen, _)| seen);
     }
-    #[cfg(test)]
-    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
-        hook(target);
-    }
-    let modified = source_modified.filter(|_| own_time.is_none());
-    preserve_metadata(dv, target, source_mode, modified, report);
     if !replace && target.scheme().is_server() {
+        // Only content that was read back ties the file on the server to this upload.
+        let own_time = own_time.filter(|_| hashing);
         let created = (target.clone(), EntryKind::File, copied, own_time);
         report.remote_created.push(created);
     }
     if let Some(source) = source {
-        let seen = if dv.is_local() {
-            let now = output.handle().and_then(|file| Some((Id::of(file)?, file)));
-            written
-                .zip(now)
-                .filter(|(written, (now, file))| written.still(now, file))
-                .map(|(_, (now, _))| Seen::Local(now))
-        } else {
-            look(dv, target).ok()
-        };
         let own_time = own_time.and_then(whole_seconds);
-        let unproven = matches!(&seen, Some(Seen::Remote { modified, .. })
+        let unproven = unsettled
+            || matches!(&seen, Some(Seen::Remote { modified, .. })
             if own_time.is_none() || modified.and_then(whole_seconds) != own_time);
         let size = match &seen {
             Some(Seen::Local(id)) => Some(id.size()),

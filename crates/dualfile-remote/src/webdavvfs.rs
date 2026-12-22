@@ -1850,7 +1850,7 @@ mod tests {
             )
         };
         let report = up();
-        assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+        assert!(matches!(report.failed[0].1, Error::VerifyFailed));
         assert_eq!(std::fs::read(&source).unwrap(), b"mine");
         server.files.lock().unwrap().remove("/dav/up");
         assert!(up().failed.is_empty());

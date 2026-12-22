@@ -950,8 +950,8 @@ impl<T: SftpTransport> WriteFinish for SftpWrite<T> {
     }
     fn set_modified(&mut self, modified: SystemTime) -> Result<()> {
         let attrs = self.seal()?;
-        // shortcut: set by path, so a file deliberately swapped in under the partial name would
-        // get our time; setting it through the handle needs support in every transport.
+        // Set by path: a file swapped in under the partial name would get our time. The copy
+        // therefore reads the content back before this time counts as proof.
         let part = self.part_path.clone();
         let atime = Some(attrs.atime.unwrap_or(modified));
         self.shared

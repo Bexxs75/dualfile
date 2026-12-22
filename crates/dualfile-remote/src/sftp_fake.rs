@@ -80,6 +80,8 @@ pub struct SftpServerState {
     pub host_key: HostKey,
     /// Entries created by "another client" right before the next rename.
     pub inject_before_rename: Option<(String, Vec<u8>)>,
+    /// "Another client" puts this content under this name once its write handle is closed.
+    pub replace_after_close: Option<(String, Vec<u8>)>,
     /// The same right after the next rename.
     pub inject_after_rename: Option<(String, Vec<u8>)>,
     /// The next request fails with this status.
@@ -116,6 +118,7 @@ impl FakeSftpServer {
             echo_in_errors: None,
             host_key: HostKey::ed25519(1),
             inject_before_rename: None,
+            replace_after_close: None,
             inject_after_rename: None,
             fail_next: None,
             written: 0,
@@ -662,8 +665,15 @@ impl SftpTransport for FakeSftpTransport {
             self.quit,
             format!("CLOSE {}", handle.0),
         )?;
-        if self.handles.remove(&handle.0).is_some() {
+        if let Some(closed) = self.handles.remove(&handle.0) {
             state.open_handles = state.open_handles.saturating_sub(1);
+            if let Handle::Write { path } = closed {
+                let swap = state.replace_after_close.take_if(|(name, _)| *name == path);
+                if let Some((_, data)) = swap {
+                    let (mtime, mode) = (1_600_000_000, 0o644);
+                    state.nodes.insert(path, SNode::File { data, mtime, mode });
+                }
+            }
             Ok(())
         } else {
             Err(Self::failure(&state))

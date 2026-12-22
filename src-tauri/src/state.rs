@@ -1533,6 +1533,9 @@ impl AppState {
             .ok_or_else(|| UiError::new("invalidPath", "Ungültiger Pfad"))?;
         let mount_table = self.mount_table();
         let errors = self.shared.errors.clone();
+        // On a server only a copy that was read back can be taken back later.
+        let policy = self.load_core_settings().0.verify_policy;
+        let verify = crate::verification::mode(&sources[0], policy);
         self.submit_job_with_lane(
             name,
             Some(title),
@@ -1543,7 +1546,7 @@ impl AppState {
             lane,
             move |resolver| {
                 Box::new(move |job| {
-                    let job = job.with_error_resolver(Some(Arc::new(
+                    let job = job.with_verify(verify).with_error_resolver(Some(Arc::new(
                         crate::item_error::BridgeErrorResolver {
                             job: resolver.job.clone(),
                             bridge: errors,
