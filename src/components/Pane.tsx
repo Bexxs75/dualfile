@@ -6,7 +6,7 @@ import { useEffect, useState, useLayoutEffect, useRef, type KeyboardEvent as Rea
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../app/context";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } from "../app/state";
 import { formatBytes } from "../i18n";
-import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isTrashPath, parseRemotePath } from "../state/paths";
+import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isTrashPath, lockedCrumb, parseRemotePath } from "../state/paths";
 import { summary } from "../state/selection";
 import { SystemMountBanner } from "./SystemMountBanner";
 import { FileList } from "./FileList";
@@ -141,6 +141,8 @@ function PathBar({ w }: { w: WinIdx }) {
   const places = useAppState(state => state.places);
   const drives = places?.drives ?? [];
   const crumbs = crumbsOf(path, connections);
+  const lockRoot = useAppState(state => activeTabOf(state, w).lockRoot);
+  const lockedIndex = lockedCrumb(crumbs, lockRoot);
   // Pfadabschnitte sind Ablageziele (#79): hervorgehoben wie Ordnerzeilen, pulsierend während der Spring-Loading-Wartezeit.
   const dropCrumb = useAppState(state => (state.drag?.hover?.key.startsWith(`crumb:${w}:`) && state.drag.folder ? state.drag.folder.path : null));
   const springCrumb = useAppState(state => { const prefix = `crumb:${w}:`; return state.drag?.spring?.startsWith(prefix) ? state.drag.spring.slice(prefix.length) : null; });
@@ -150,7 +152,7 @@ function PathBar({ w }: { w: WinIdx }) {
   const listRef = useRef<HTMLInputElement>(null);
   const crumbNav = useRef<HTMLElement>(null);
   // Lange Pfade: das Ende (aktueller Ordner) bleibt sichtbar; nach einem Ortswechsel keine alte Scrollposition behalten.
-  useLayoutEffect(() => { const el = crumbNav.current; if (el) el.scrollLeft = el.scrollWidth; }, [path, editing]);
+  useLayoutEffect(() => { const el = crumbNav.current; if (el) el.scrollLeft = el.scrollWidth; }, [path, editing, lockRoot]);
   const forwardPaths = useAppState(state => activeTabOf(state, w).forward);
   const profiles = useAppState(state => state.connections);
   const home = useAppState(state => state.home);
@@ -213,12 +215,17 @@ function PathBar({ w }: { w: WinIdx }) {
             if (event.target === event.currentTarget) controller.setPathEditing(w);
           }}
         >
-          {crumbs.map((crumb, index) => (
-            <span key={crumb.path} className="crumb">
+          <span className="crumb-track">
+          {crumbs.map((crumb, index) => {
+            const locked = index === lockedIndex;
+            const lockLabel = locked ? tr("pane.lockedFolder", { name: crumb.label }) : undefined;
+            return <span key={crumb.path} className={locked ? "crumb locked" : "crumb"}>
               {(remote ? index > 0 : index > 1) ? <Icon name="right" size={12} className="sep" /> : null}
               <button
                 type="button"
-                tabIndex={-1}
+                tabIndex={locked ? 0 : -1}
+                title={lockLabel}
+                aria-label={lockLabel}
                 aria-current={index === crumbs.length - 1 ? "location" : undefined}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void controller.navigateTo(w, crumb.path)}
@@ -236,10 +243,11 @@ function PathBar({ w }: { w: WinIdx }) {
                   event.stopPropagation();
                 }}
               >
-                {crumb.label}
+                {locked ? <><Icon name="pin" size={12} /><span className="crumb-name">{crumb.label}</span></> : crumb.label}
               </button>
-            </span>
-          ))}
+            </span>;
+          })}
+          </span>
         </nav>
       )}
       <button type="button" className="header-icon pin" aria-pressed={pinned} aria-label={tr(pinned ? "bookmarks.unpin" : "bookmarks.pin")} title={`${tr(pinned ? "bookmarks.unpin" : "tip.pin")} (Ctrl+D)`} onClick={() => controller.togglePin(w)}><Icon name="pin" /></button>

@@ -180,6 +180,10 @@ export function crumbsOf(path: string, connections: RemoteConnections = {}): Cru
   return [...head, ...parts.map((part, index) => ({ label: part, path: formatArchivePath(outer, `/${parts.slice(0, index + 1).join("/")}`) }))];
 }
 
+/** Index der Brotkrume des Sperrordners, sonst -1; bei SMB teilen sich Host und Freigabe den Pfad, dann gilt die Freigabe. */
+export const lockedCrumb = (crumbs: readonly Crumb[], lockRoot: string | undefined): number =>
+  lockRoot === undefined ? -1 : crumbs.map((crumb) => crumb.path).lastIndexOf(lockRoot);
+
 /** Lesbarer Pfad für Anzeige: `/ordner/archiv.zip/innen/pfad` (nie das kodierte Rohformat). */
 export function displayPath(path: string, connections: RemoteConnections = {}): string {
   const remote = parseRemotePath(path);

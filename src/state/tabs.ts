@@ -24,8 +24,8 @@ export function createTab(path: string, sort = "name", filter = "", lockRoot?: s
 /** A locked tab may only reach its lock root and folders below it. */
 function withinLock(tab: Tab, target: string): boolean {
   if (!tab.lockRoot) return true;
-  const root = tab.lockRoot;
-  return target === root || target.startsWith(root === "/" ? "/" : root + "/");
+  const root = tab.lockRoot; // "/", server and archive roots already end in "/"
+  return target === root || target.startsWith(root.endsWith("/") ? root : root + "/");
 }
 
 /** Toggle the folder lock of the tab at `index`: lock to its current folder, or unlock. */

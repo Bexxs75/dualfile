@@ -106,6 +106,16 @@ describe("Tabs anlegen und schließen", () => {
     expect(w.tabs[0]!.lockRoot).toBeUndefined();
     expect(navigate(w, "/other").tabs[0]!.path).toBe("/other");
   });
+  it.each([
+    ["sftp:x!/", "sftp:x!/a", "sftp:y!/a"],
+    ["archive:/a.zip!/", "archive:/a.zip!/b", "/"],
+    ["/a/b", "/a/b/c", "/a/bc"],
+    ["/", "/a", "sftp:x!/"],
+  ])("Sperre auf %s lässt Unterordner zu und alles andere nicht", (root, inside, outside) => {
+    const w = toggleLock(createWindow(root), 0);
+    expect(activeTab(navigate(w, inside)).path).toBe(inside);
+    expect(activeTab(navigate(w, outside)).path).toBe(root);
+  });
 });
 
 describe("Tabs wechseln", () => {

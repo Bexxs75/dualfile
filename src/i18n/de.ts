@@ -912,6 +912,7 @@ const de = {
   "pane.loading": "Wird geladen …",
   "pane.filterPlaceholder": "Filtern …",
   "pane.pathLabel": "Pfad",
+  "pane.lockedFolder": "{name} – Tab ist auf diesen Ordner beschränkt",
   "pane.listLabel": "Dateiliste",
   "pane.tabsLabel": "Tabs",
   "column.name": "Name",

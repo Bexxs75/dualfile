@@ -916,6 +916,7 @@ const en: Record<keyof typeof de, string> = {
   "pane.loading": "Loading …",
   "pane.filterPlaceholder": "Filter …",
   "pane.pathLabel": "Path",
+  "pane.lockedFolder": "{name} – tab is locked to this folder",
   "pane.listLabel": "File list",
   "pane.tabsLabel": "Tabs",
   "column.name": "Name",

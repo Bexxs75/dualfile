@@ -10,6 +10,7 @@ import {
   isArchiveName,
   isArchivePath,
   joinPath,
+  lockedCrumb,
   normalizePath,
   parseArchivePath,
   parentPath,
@@ -144,5 +145,26 @@ describe("Serverpfade aller Protokolle", () => {
     expect(parentPath(`${scheme}:c1-e289b!/docs`)).toBe(root);
     expect(joinPath(root, "bild a.jpg")).toBe(`${scheme}:c1-e289b!/bild a.jpg`);
     expect(crumbsOf(`${scheme}:c1-e289b!/docs/x`).map((c) => c.path).at(-1)).toBe(`${scheme}:c1-e289b!/docs/x`);
+  });
+});
+
+describe("gesperrter Ordner in der Pfadzeile", () => {
+  const smb = { s: { profile: { id: "p", name: "NAS", protocol: "smb", host: "nas", user: "", share: "daten" }, connected: true, endpoint: "nas" } } as unknown as Parameters<typeof crumbsOf>[1];
+  test.each([
+    ["/a/b/c", "/a/b", "b"],
+    ["/a/b", "/a/b", "b"],
+    ["/a/b", "/", "/"],
+    ["sftp:x!/srv/web", "sftp:x!/srv", "srv"],
+    ["sftp:x!/srv/web", "sftp:x!/", "SFTP"],
+    // Host und Freigabe teilen sich den Pfad: nur die Freigabe wird markiert.
+    ["smb:s!/a", "smb:s!/", "daten"],
+    [formatArchivePath(ZIP, "/in/ner"), archiveRootOf(ZIP), "paket.zip"],
+  ])("%s mit Sperre %s markiert %s", (path, lockRoot, label) => {
+    const crumbs = crumbsOf(path, smb);
+    expect(crumbs[lockedCrumb(crumbs, lockRoot)]?.label).toBe(label);
+  });
+  test("ohne Sperre oder außerhalb davon keine Markierung", () => {
+    expect(lockedCrumb(crumbsOf("/a/b"), undefined)).toBe(-1);
+    expect(lockedCrumb(crumbsOf("/a"), "/a/b")).toBe(-1);
   });
 });
