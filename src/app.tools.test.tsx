@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { expect, onTestFinished, test, vi } from "vitest";
 import { CoreError, type DualfileApi } from "./ipc/api";
 import type { ExternalTool, ToolContext } from "./ipc/types";
+import { REBINDABLE_COMMANDS, RESERVED_SPECS } from "./state/keymap";
 import { DOCS, DOWNLOADS, HOME, setupApp, type SetupOptions } from "./test-utils";
 
 const compare: ExternalTool = { id: "t1", name: "Vergleich", program: "bcompare", args: ["%fl", "%fr"], shortcut: "F10" };
@@ -193,4 +194,25 @@ test("resetting everything keeps the tools and gives default keys back to their 
   await app.user.click(document.querySelector<HTMLElement>(".settings-footer .tb")!);
   expect(app.tools().map(t => [t.name, t.shortcut])).toEqual([["Vergleich", ""], ["Konsole hier", "F10"]]);
   expect(app.runtime.store.getState().settings.keybindings).toEqual({});
+});
+
+test("every key the editor accepts without asking starts the tool, and a taken key no longer runs its command", async () => {
+  const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"], numbers = Array.from({ length: 12 }, (_, i) => `F${i + 1}`);
+  const all = [...numbers, ...numbers.map(n => `Shift+${n}`), ...letters.map(c => `Ctrl+${c}`), ...letters.map(c => `Ctrl+Shift+${c}`), "Ctrl+`"];
+  const open = all.filter(spec => !RESERVED_SPECS.has(spec));
+  const app = await setup({ settings: { keybindings: Object.fromEntries(REBINDABLE_COMMANDS.map(c => [c, ""])) } });
+  const wrong: string[] = [];
+  for (const spec of open) {
+    act(() => app.runtime.controller.updateSettings(s => ({ ...s, externalTools: [{ ...compare, args: [], shortcut: spec }] })));
+    app.run.mockClear();
+    const key = spec.split("+").at(-1)!;
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: key.length === 1 && !spec.includes("Shift") ? key.toLowerCase() : key, ctrlKey: spec.includes("Ctrl"), shiftKey: spec.includes("Shift") });
+      await app.runtime.controller.saveNow(true);
+    });
+    const { dialog, lister, menu } = app.runtime.store.getState();
+    if (app.run.mock.calls.length !== 1 || dialog || lister || menu) wrong.push(spec);
+  }
+  expect(open).toEqual(expect.arrayContaining(["F3", "Shift+F8", "Ctrl+A"]));
+  expect(wrong).toEqual([]);
 });
