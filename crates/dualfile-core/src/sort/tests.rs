@@ -1343,7 +1343,7 @@ mod cross_drive {
         plan::FORCE_COPY,
         transfer::{Stage, FAULT},
     };
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     fn setup() -> Tree {
         let tree = Tree::new();
@@ -1524,20 +1524,65 @@ mod cross_drive {
         );
     }
 
+    fn swap_temp(temp: &Path) {
+        // Same owner and mode; the old file stays elsewhere so its inode is not reused.
+        fs::rename(temp, temp.with_file_name("set-aside")).unwrap();
+        fs::write(temp, b"foreign!").unwrap();
+        fs::set_permissions(temp, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     #[test]
-    fn legacy_entry_requires_explicit_discard() {
+    fn replaced_temporary_file_survives_discard_and_retry() {
+        let tree = setup();
+        let (id, temp) = interrupt(&tree);
+        swap_temp(&temp);
+        assert_eq!(execute(&tree).operations.done.len(), 1);
+        assert_eq!(fs::read(&temp).unwrap(), b"foreign!");
+        assert_eq!(interrupted_moves().len(), 1, "a retry keeps the entry");
+        let kept = discard_interrupted_move(&id).unwrap();
+        assert_eq!(kept.as_deref(), Some(&*temp));
+        assert_eq!(fs::read(&temp).unwrap(), b"foreign!");
+        assert!(interrupted_moves().is_empty());
+    }
+
+    #[test]
+    fn inode_without_matching_birth_time_is_no_proof() {
+        for birth in [json!([1, 2]), json!(null)] {
+            let tree = setup();
+            let (id, temp) = interrupt(&tree);
+            let journal = tree._temp.path().join(format!("journal/{id}.json"));
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+            record["temporary_id"] = if birth.is_null() {
+                birth
+            } else {
+                json!([fs::metadata(&temp).unwrap().ino(), birth[0], birth[1]])
+            };
+            fs::write(journal, serde_json::to_vec(&record).unwrap()).unwrap();
+            discard_interrupted_move(&id).unwrap();
+            assert!(temp.is_file());
+            assert!(interrupted_moves().is_empty());
+        }
+    }
+
+    #[test]
+    fn legacy_entry_keeps_the_file_even_when_discarded() {
         let tree = setup();
         let (id, temp) = interrupt(&tree);
         let journal = tree._temp.path().join(format!("journal/{id}.json"));
-        let mut record: serde_json::Value =
-            serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
-        record.as_object_mut().unwrap().remove("source_stamp");
-        fs::write(journal, serde_json::to_vec(&record).unwrap()).unwrap();
+        // Exactly what versions before source_stamp wrote.
+        let legacy = format!(
+            r#"{{"both":false,"source":"{}","target":"{}","temporary":"{}"}}"#,
+            tree.source.join("one.jpg").display(),
+            tree.target.join("sorted/one.jpg").display(),
+            temp.display(),
+        );
+        fs::write(journal, legacy).unwrap();
         assert_eq!(execute(&tree).operations.done.len(), 1);
         assert_eq!(interrupted_moves().len(), 1);
-        assert!(temp.is_file());
         discard_interrupted_move(&id).unwrap();
-        assert!(!temp.exists());
+        assert!(temp.is_file());
+        assert!(interrupted_moves().is_empty());
         assert_eq!(
             fs::read(tree.target.join("sorted/one.jpg")).unwrap(),
             b"original"
@@ -1604,7 +1649,7 @@ mod cross_drive {
         let target = tree.target.join("sorted/one.jpg");
         fs::write(&target, b"other").unwrap();
         assert!(discard_interrupted_move(&format!("../{id}")).is_err());
-        discard_interrupted_move(&id).unwrap();
+        assert_eq!(discard_interrupted_move(&id).unwrap(), None);
         assert!(interrupted_moves().is_empty());
         assert!(!temp.exists());
         assert_eq!(fs::read(tree.source.join("one.jpg")).unwrap(), b"original");
@@ -1618,9 +1663,9 @@ mod cross_drive {
         let foreign = tree.source.join(temp.file_name().unwrap());
         fs::rename(&temp, &foreign).unwrap();
         symlink(&foreign, &temp).unwrap();
-        // A temporary symlink is removed as a link; what it points to stays.
+        // Not the file this move created: only the entry goes.
         discard_interrupted_move(&id).unwrap();
-        assert!(!temp.is_symlink());
+        assert!(temp.is_symlink());
         assert_eq!(fs::read(&foreign).unwrap(), b"original");
         let (id, _) = interrupt(&tree);
         let journal = tree._temp.path().join(format!("journal/{id}.json"));

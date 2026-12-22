@@ -3423,6 +3423,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const index = interruptedMoves.findIndex(entry => entry.id === id);
       if (index < 0) throw new CoreError("Unterbrochene Verschiebung nicht gefunden", "notFound");
       interruptedMoves.splice(index, 1);
+      return null;
     },
 
     async loadSettings() {

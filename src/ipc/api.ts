@@ -228,7 +228,8 @@ export interface DualfileApi extends SystemApi {
   cancelJob(id: number): Promise<void>;
   answerConflict(jobId: number, answer: ConflictAnswer): Promise<void>;
   jobs(): Promise<JobStatus[]>;
-  discardInterruptedMove(id: string): Promise<void>;
+  /** Liefert den Pfad einer Hilfsdatei, die mangels Nachweis liegen bleibt. */
+  discardInterruptedMove(id: string): Promise<string | null>;
   loadSettings(): Promise<{ settings: Settings; outcome: LoadOutcome; interruptedMoves?: { id: string; source: string; target: string; temporary: string; both: boolean }[] }>;
   saveSettings(settings: Settings): Promise<void>;
   /**

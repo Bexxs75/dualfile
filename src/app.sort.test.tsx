@@ -283,6 +283,18 @@ test("cross-drive review shows free space and distinguishes retained copies", as
   expect(plan).toHaveTextContent(/Verschoben/);
 });
 
+test("a temporary file that may be foreign is named after discarding", async () => {
+  const app = await setupApp({ wrap: api => ({
+    ...api, discardInterruptedMove: async () => "/b/.dualfile-part-123",
+    loadSettings: async () => ({ ...await api.loadSettings(), interruptedMoves: [
+      { id: "123", source: "/a/one", target: "/b/one", temporary: "/b/.dualfile-part-123", both: false }] }),
+  }) });
+  await app.user.click(await screen.findByText("Eintrag verwerfen …"));
+  await app.user.click(screen.getByText("Eintrag verwerfen"));
+  expect(await screen.findByText(/Eintrag verworfen. .*dualfile-part-123 bleibt/)).toBeInTheDocument();
+  expect(screen.queryByText(/Unterbrochene Verschiebung/)).toBeNull();
+});
+
 test("startup keeps an interrupted move until discard is confirmed", async () => {
   const mock = createMockApi({ interruptedMoves: [
     { id: "123", source: "/a/one", target: "/b/one", temporary: "/b/.dualfile-part-123", both: false },

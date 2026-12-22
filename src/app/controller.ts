@@ -2455,8 +2455,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dismissNotice: (): void => dispatch({ type: "dismissNotice" }),
     async discardInterruptedMove(id: string, toastId: number) {
       try {
-        await api.discardInterruptedMove(id);
+        const kept = await api.discardInterruptedMove(id);
         dispatch({ type: "toastRemove", id: toastId });
+        if (kept) toast(tr("sort.discardKept", { path: kept }));
       } catch {
         toast(tr("sort.discardFailed"), "error");
       }
