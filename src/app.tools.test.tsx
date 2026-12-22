@@ -216,3 +216,32 @@ test("every key the editor accepts without asking starts the tool, and a taken k
   expect(open).toEqual(expect.arrayContaining(["F3", "Shift+F8", "Ctrl+A"]));
   expect(wrong).toEqual([]);
 });
+
+test.each(["F9", "Shift+F9"])("taking %s from an older binding does not give it back to the sidebar", async spec => {
+  const app = await setup({ settings: { externalTools: [{ ...compare, args: [], shortcut: "" }], keybindings: { copy: spec } } });
+  await openPage(app);
+  await app.user.click(screen.getByRole("button", { name: "Vergleich: Bearbeiten" }));
+  await app.user.click(screen.getByRole("button", { name: "Ändern" }));
+  const press = { key: "F9", shiftKey: spec !== "F9" };
+  fireEvent.keyDown(window, press);
+  await app.user.click(screen.getByRole("button", { name: "Ersetzen" }));
+  await app.user.click(screen.getByRole("button", { name: "Speichern" }));
+  act(() => app.runtime.store.dispatch({ type: "dialog", dialog: null }));
+  const before = app.runtime.store.getState().settings.sidebarMode;
+  fireEvent.keyDown(document.body, press);
+  await waitFor(() => expect(app.run).toHaveBeenCalledTimes(1));
+  expect(app.runtime.store.getState().settings.sidebarMode).toBe(before);
+});
+
+test("an open quotation mark in the program is reported instead of splitting and losing text", async () => {
+  const app = await setup();
+  await openPage(app);
+  await app.user.click(screen.getByRole("button", { name: "Vergleich: Bearbeiten" }));
+  const text = 'gimp --new "mein bild';
+  fireEvent.change(screen.getByLabelText("Programm"), { target: { value: text } });
+  await app.user.click(screen.getByRole("button", { name: "Speichern" }));
+  expect(screen.queryByRole("button", { name: "Aufteilen" })).toBeNull();
+  expect(screen.getByText("Ein Anführungszeichen ist nicht geschlossen.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Programm")).toHaveValue(text);
+  expect(app.tools()[0]).toEqual(compare);
+});

@@ -566,7 +566,7 @@ const en: Record<keyof typeof de, string> = {
   "tools.run.toolNothingSelected": "{name} not started: select something {side}.",
   "tools.run.toolNotLocal": "{name} not started: the location {side} is on a server, in an archive or in the trash. Tools need local files.",
   "tools.run.toolNameUnreadable": "{name} not started: a name {side} contains unreadable characters (�). Dualfile cannot pass it on reliably.",
-  "tools.run.toolMissing": "{name} not started: a file or folder {side} no longer exists.",
+  "tools.run.toolMissing": "{name} not started: a file or folder {side} no longer exists or was replaced.",
   "tools.run.toolTooMany": "{name} not started: too many files for one call. Select fewer.",
   "tools.run.toolNotFound": "{name} not started: program “{program}” not found.",
   "tools.run.toolNotExecutable": "{name} not started: “{program}” is not an executable file.",

@@ -263,6 +263,16 @@ export function effectiveBindings(bindings?: Record<string, string>): Record<Reb
   return effective;
 }
 
+/** Nimmt die Taste jedem Befehl, auch einem, dessen Standardtaste dadurch erst wieder auflebt (alte Belegung mit F9). */
+export function dropKey(bindings: Record<string, string> | undefined, spec: string): Record<string, string> {
+  const next = { ...bindings };
+  for (;;) {
+    const effective = effectiveBindings(next), owner = REBINDABLE_COMMANDS.find(c => effective[c] === spec);
+    if (!owner) return next;
+    next[owner] = "";
+  }
+}
+
 /** Menu legends share the effective bindings; fixed aliases live beside the key resolver. */
 export function menuShortcut(command: Command | "pin", bindings?: Record<string, string>, language = "en"): string {
   const fixed: Partial<Record<Command | "pin", string>> = { goBack: "Alt+←", goForward: "Alt+→", open: "Enter", pin: "Ctrl+D", deletePermanent: "Shift+Delete" };

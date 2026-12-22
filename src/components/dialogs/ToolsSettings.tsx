@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useAppState, useController, useT } from "../../app/context";
 import type { TranslationKey } from "../../i18n";
 import { Highlight } from "../../settings/Highlight";
-import { effectiveBindings, eventToSpec, REBINDABLE_COMMANDS, RESERVED_SPECS } from "../../state/keymap";
+import { dropKey, effectiveBindings, eventToSpec, REBINDABLE_COMMANDS, RESERVED_SPECS } from "../../state/keymap";
 import type { ExternalTool } from "../../ipc/types";
 import { exampleContext, expand, GRID, joinArgs, MAX_TOOLS, scriptWarning, splitArgs, validate, type FieldErrors } from "../../state/tools";
 import { Icon } from "../Icon";
@@ -59,7 +59,7 @@ function Editor({ tool, isNew, onClose }: { tool: ExternalTool; isNew: boolean; 
     controller.updateSettings(s => {
       let list = (s.externalTools ?? []).map(t => take?.tool === t.id ? { ...t, shortcut: "" } : t);
       list = isNew ? [...list, next] : list.map(t => t.id === next.id ? next : t);
-      return { ...s, externalTools: list, ...(take?.command ? { keybindings: { ...s.keybindings, [take.command]: "" } } : {}) };
+      return { ...s, externalTools: list, ...(take?.command ? { keybindings: dropKey(s.keybindings, shortcut) } : {}) };
     });
     onClose();
   };
