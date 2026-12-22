@@ -788,8 +788,19 @@ mod tests {
     }
     fn script(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("ssh");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Written by a child: a parallel test forking here would inherit our writable
+        // descriptor, and starting the script would then fail with ETXTBSY.
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s' \"$2\" > \"$1\" && chmod 700 \"$1\"",
+                "sh",
+            ])
+            .arg(&path)
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .status()
+            .unwrap();
+        assert!(status.success());
         path
     }
     fn quoted(path: &Path) -> String {
@@ -1175,9 +1186,10 @@ mod tests {
         assert!(t.realpath("/").is_err());
 
         // A script sends only the binary SFTP v3 greeting, then never answers requests.
+        // It waits for INIT (9 bytes): the client drops a greeting that comes too early.
         let ssh = script(
             dir.path(),
-            "printf '\\000\\000\\000\\005\\002\\000\\000\\000\\003'\nexec /bin/sleep 30",
+            "/usr/bin/head -c 9 >/dev/null\nprintf '\\000\\000\\000\\005\\002\\000\\000\\000\\003'\nexec /bin/sleep 30",
         );
         let mut p = params();
         p.timeouts.idle = Duration::from_millis(100);
