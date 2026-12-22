@@ -223,6 +223,9 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     if !dualfile_core::external_tool::valid_tools(&s.external_tools) {
         return Err(bad_settings("external_tools"));
     }
+    if !dualfile_core::settings::valid_toolbar_buttons(&s.toolbar_buttons) {
+        return Err(bad_settings("toolbar_buttons"));
+    }
     if !["hidden", "icons", "full"].contains(&s.sidebar_mode.as_str())
         || !(160..=400).contains(&s.sidebar_width)
         || s.sidebar_collapsed.len() > 8
@@ -687,11 +690,29 @@ mod tests {
         assert!(validate_settings(&s).is_err());
     }
 
+    #[test]
+    fn toolbar_buttons_validate_at_the_ipc_boundary() {
+        let mut s = settings();
+        let button = dualfile_core::settings::ToolbarButton {
+            command: "bookmark:/a\nb".into(),
+            text: String::new(),
+            icon: "pin".into(),
+        };
+        s.toolbar_buttons = vec![button.clone(); 20];
+        assert!(validate_settings(&s).is_ok());
+        s.toolbar_buttons.push(button);
+        assert!(validate_settings(&s).is_err());
+        s.toolbar_buttons.truncate(1);
+        s.toolbar_buttons[0].command = "a\0".into();
+        assert!(validate_settings(&s).is_err());
+    }
+
     fn settings() -> SettingsDto {
         SettingsDto {
             exclusions: Default::default(),
             saved_filters: vec![],
             external_tools: vec![],
+            toolbar_buttons: vec![],
             sort: Default::default(),
             sidebar_mode: "full".into(),
             sidebar_width: 210,

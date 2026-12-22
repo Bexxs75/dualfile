@@ -223,6 +223,7 @@ export const defaultSettings: Settings = {
   language: "auto",
   savedFilters: [],
   externalTools: [],
+  toolbarButtons: [],
   sort: { rules: [] },
   bookmarks: [],
   paneColorLeft: "",

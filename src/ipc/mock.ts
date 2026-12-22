@@ -3445,6 +3445,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           language: "auto",
           savedFilters: [],
           externalTools: [],
+          toolbarButtons: [],
           sort: { rules: [] },
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },

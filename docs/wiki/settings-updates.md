@@ -45,6 +45,19 @@ Placeholders in the arguments stand for files and folders:
 
 The tools are stored in `settings.json` (settings version 10). An older Dualfile does not overwrite such a file. If you edit the file by hand, close Dualfile first.
 
+### Your own toolbar buttons
+
+Right-click the toolbar and choose **New button …** to add a button with an icon and a text. It runs one command: anything from the command palette, one of your own tools, a bookmark or a saved filter. Open folders (tabs) and connections cannot be assigned. Leave the text empty to use the name of the command.
+
+- Right-click one of your buttons to edit, move or remove it. **Customize toolbar …** lists all of them. A removed button can be brought back with **Undo**.
+- With the keyboard: Ctrl+K, then **Customize toolbar …**. With the focus on a button, Shift+F10 or the menu key opens its menu.
+- If the window is narrower than 1000 pixels, the buttons show only their icons. Buttons that do not fit are in the **+n** menu.
+- A button is dimmed while its command is not possible, for example copying to a read-only drive.
+- If a command no longer exists, for example because you removed the tool, its button stays with a dashed border. Click it to choose another command.
+- **Delete permanently** still asks before it deletes anything.
+
+You can have up to 20 buttons. They are stored in `settings.json` (settings version 10).
+
 ## Deutsch
 
 ### Speicherort der AppImage
@@ -89,3 +102,16 @@ Platzhalter in den Argumenten stehen für Dateien und Ordner:
 - In der Flatpak-Fassung lassen sich eigene Werkzeuge noch nicht starten.
 
 Die Werkzeuge stehen in `settings.json` (Einstellungsversion 10). Ein älteres Dualfile überschreibt eine solche Datei nicht. Bearbeitest du die Datei von Hand, schließe Dualfile vorher.
+
+### Eigene Knöpfe in der Werkzeugleiste
+
+Klicke mit der rechten Maustaste auf die Werkzeugleiste und wähle **Neuer Knopf …**, um einen Knopf mit Symbol und Text anzulegen. Er führt einen Befehl aus: alles aus der Befehlspalette, eines deiner eigenen Werkzeuge, ein Lesezeichen oder einen gespeicherten Filter. Geöffnete Ordner (Tabs) und Verbindungen lassen sich nicht zuweisen. Bleibt der Text leer, steht dort der Name des Befehls.
+
+- Ein Rechtsklick auf einen eigenen Knopf bietet Bearbeiten, Verschieben und Entfernen an. **Werkzeugleiste anpassen …** zeigt alle in einer Liste. Einen entfernten Knopf holt **Rückgängig** zurück.
+- Mit der Tastatur: Strg+K, dann **Werkzeugleiste anpassen …**. Liegt der Fokus auf einem Knopf, öffnet Umschalt+F10 oder die Menütaste sein Menü.
+- Ist das Fenster schmaler als 1000 Pixel, zeigen die Knöpfe nur ihr Symbol. Was nicht passt, steht im Menü **+n**.
+- Ein Knopf ist ausgegraut, solange sein Befehl nicht möglich ist, zum Beispiel Kopieren auf ein schreibgeschütztes Laufwerk.
+- Gibt es einen Befehl nicht mehr, etwa weil du das Werkzeug entfernt hast, bleibt der Knopf mit gestricheltem Rand stehen. Ein Klick darauf lässt dich einen anderen Befehl wählen.
+- **Endgültig löschen** fragt weiterhin nach, bevor etwas gelöscht wird.
+
+Bis zu 20 Knöpfe sind möglich. Sie stehen in `settings.json` (Einstellungsversion 10).

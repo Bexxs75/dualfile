@@ -943,3 +943,44 @@ html.editor-window-root body { padding: 0; }
 @media (max-width: 640px) { .tool-form { grid-template-columns: minmax(0, 1fr); gap: 4px; } .tool-form > label, .tool-label { text-align: left; } }
 .dlg.tool-editor .tool-grid td .tb.mono { text-transform: none !important; font-family: var(--font-mono) !important; letter-spacing: 0 !important; }
 .tool-form .tool-warn { color: var(--warn); font-size: 12px; } .tool-warn code { font: var(--fw) 12px var(--font-mono); background: var(--raised); color: var(--fg); border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
+
+/* Own toolbar buttons (#27) */
+.own-buttons { display: flex; flex: none; gap: 4px; }
+.own-measure { position: absolute; visibility: hidden; pointer-events: none; display: flex; height: 0; overflow: hidden; }
+.own-measure > * { flex: none; }
+.own-button { max-width: 180px; }
+/* With own buttons the free space goes to the command field first, then to the gap. */
+.header-toolbar:has(.own-button) > .sp { flex: 0 0 0; margin-left: auto; }
+@media (max-width: 999px) {
+  .header-toolbar:has(.own-button) .brand > span, .header-toolbar .own-button .own-text { display: none; }
+}
+.own-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.own-button[aria-disabled="true"] { color: var(--muted); opacity: .6; }
+.own-button.missing { border: 1px dashed var(--muted); color: var(--muted); }
+.dlg.toolbar-dialog { width: min(560px, 100%); }
+.own-form { display: flex; flex-direction: column; gap: 14px; }
+.own-step { display: flex; flex-direction: column; gap: 6px; }
+.own-step > label, .own-step > span:first-child { font-weight: var(--fw-emph); }
+.own-step small, .own-list small, .own-empty { color: var(--muted); }
+.own-picker { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); overflow: hidden; }
+.own-picker .palette-search { padding: 7px 10px; }
+.own-picker .palette-list { max-height: clamp(110px, 26vh, 210px); }
+.own-picker .palette-option { min-height: 30px; padding: 4px 12px; }
+.own-input { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.own-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 4px; }
+.own-icons button { display: grid; place-items: center; height: 32px; border: 1px solid transparent; border-radius: 5px; }
+.own-icons button:hover { background: var(--raised); }
+.own-icons button[aria-checked="true"] { background: var(--sel); border-color: var(--accent); }
+.own-preview { flex-direction: row; align-items: center; gap: 12px; }
+.own-preview .own-button { background: var(--raised); border-color: var(--line); }
+.own-list { list-style: none; margin: 0; padding: 0; }
+.own-list li { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.own-list li:last-child { border-bottom: 0; }
+.own-list .ico { flex: none; }
+.own-list .header-icon:disabled { opacity: .35; }
+.own-names { flex: 1; min-width: 0; display: flex; flex-direction: column; margin-left: 4px; }
+.own-names > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.own-new { display: inline-flex; align-items: center; gap: 6px; }
+.toolbar-dialog footer .own-new { margin-right: auto; }
+.own-removed { align-self: center; }
+.toasts.own-undo { position: fixed; bottom: 44px; }

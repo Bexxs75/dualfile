@@ -22,7 +22,7 @@ static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
 /// Version 7 added the thumbnail settings (`thumb_*`).
 /// Version 8 added the exclusion rules.
 /// Version 9 added the sort rules.
-/// Version 10 added the external tools.
+/// Version 10 added the external tools and the toolbar buttons.
 /// Older files load unchanged with empty lists and are rewritten as the current version on
 /// the next save.
 pub const SETTINGS_VERSION: u32 = 10;
@@ -106,6 +106,34 @@ impl SavedFilter {
 pub fn valid_saved_filters(filters: &[SavedFilter]) -> bool {
     let mut ids = std::collections::HashSet::new();
     filters.len() <= 50 && filters.iter().all(|f| f.is_valid() && ids.insert(&f.id))
+}
+
+pub const MAX_TOOLBAR_BUTTONS: usize = 20;
+/// Own toolbar button; the position in the list is the position in the toolbar. An empty
+/// `text` shows the translated command title. Unknown commands and icons are valid, the UI
+/// shows a placeholder for them.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolbarButton {
+    pub command: String,
+    pub text: String,
+    pub icon: String,
+}
+impl ToolbarButton {
+    /// `command` may hold a bookmark path, so line breaks are allowed there. The UI applies the
+    /// same rule (`validCommandId`), otherwise one button would block saving all settings.
+    pub fn is_valid(&self) -> bool {
+        !self.command.is_empty()
+            && self.command.len() <= 4200
+            && !self.command.contains('\0')
+            && self.text.chars().count() <= 40
+            && !self.text.chars().any(char::is_control)
+            && (1..=32).contains(&self.icon.len())
+            && self.icon.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+}
+pub fn valid_toolbar_buttons(buttons: &[ToolbarButton]) -> bool {
+    buttons.len() <= MAX_TOOLBAR_BUTTONS && buttons.iter().all(ToolbarButton::is_valid)
 }
 
 /// Window size in logical pixels; 0 x 0 stands for "none".
@@ -200,6 +228,7 @@ pub struct Settings {
     pub sort: crate::sort::SortSettings,
     pub saved_filters: Vec<SavedFilter>,
     pub external_tools: Vec<crate::external_tool::ExternalTool>,
+    pub toolbar_buttons: Vec<ToolbarButton>,
     pub bookmarks: Vec<Bookmark>,
     pub session: Session,
     /// Server connection profiles. They hold no password; secrets live in the keychain or
@@ -283,6 +312,7 @@ impl Default for Settings {
             sort: Default::default(),
             saved_filters: vec![],
             external_tools: vec![],
+            toolbar_buttons: vec![],
             bookmarks: vec![],
             session: Session::default(),
             connections: vec![],
@@ -458,6 +488,29 @@ fn migrate_v0(obj: &mut serde_json::Map<String, serde_json::Value>) {
         }
     }
     obj.insert("version".into(), json!(1));
+}
+
+/// Drops only broken entries; a missing field is an empty list without a notice.
+fn load_toolbar_buttons(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    fixes: &mut Vec<String>,
+) -> Vec<ToolbarButton> {
+    let Some(value) = obj.remove("toolbar_buttons") else {
+        return Vec::new();
+    };
+    let items = value.as_array().cloned();
+    let total = items.as_ref().map(Vec::len);
+    let buttons: Vec<_> = items
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<ToolbarButton>(item).ok())
+        .filter(ToolbarButton::is_valid)
+        .take(MAX_TOOLBAR_BUTTONS)
+        .collect();
+    if total != Some(buttons.len()) {
+        fixes.push("toolbar_buttons".into());
+    }
+    buttons
 }
 
 /// Liest ein Feld; fehlt es, gilt der Standardwert ohne Meldung, hat es den
@@ -732,6 +785,7 @@ pub fn load_with_diagnostics(
             }
             tools
         }),
+        toolbar_buttons: load_toolbar_buttons(&mut obj, &mut fixes),
         bookmarks: field(&mut obj, "bookmarks", d.bookmarks.clone(), &mut fixes),
         session: field(&mut obj, "session", d.session.clone(), &mut fixes),
         connections: Vec::new(),
@@ -1200,6 +1254,65 @@ mod tests {
         assert!(
             matches!(outcome, LoadOutcome::Repaired(ref f) if f.contains(&"external_tools".into()))
         );
+    }
+
+    #[test]
+    fn toolbar_buttons_migrate_roundtrip_and_repair() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":9,"theme":"papier"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 9, to: 10 });
+        assert!(settings.toolbar_buttons.is_empty());
+        let button = |command: &str| ToolbarButton {
+            command: command.into(),
+            text: "Bauen".into(),
+            icon: "tools".into(),
+        };
+        // Line breaks are legal in bookmark paths; unknown commands are kept.
+        settings.toolbar_buttons = vec![button("bookmark:/tmp/a\nb"), button("tool:gone")];
+        assert!(valid_toolbar_buttons(&settings.toolbar_buttons));
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()), (settings, LoadOutcome::Loaded));
+
+        let good = json!({"command":"copy","text":"","icon":"copy"});
+        let bad = |key: &str, value: serde_json::Value| {
+            let mut item = good.clone();
+            item[key] = value;
+            item
+        };
+        for broken in [
+            bad("command", json!("")),
+            bad("command", json!("a\u{0}b")),
+            bad("command", json!("ä".repeat(2101))),
+            bad("text", json!("x".repeat(41))),
+            bad("text", json!("a\nb")),
+            bad("icon", json!("")),
+            bad("icon", json!("../x")),
+            bad("extra", json!(1)),
+            json!(7),
+        ] {
+            write(
+                dir.path(),
+                &json!({"version":SETTINGS_VERSION,"toolbar_buttons":[broken,good.clone()]})
+                    .to_string(),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert_eq!(settings.toolbar_buttons.len(), 1, "{broken}");
+            assert_eq!(settings.toolbar_buttons[0].command, "copy");
+            assert!(
+                matches!(outcome, LoadOutcome::Repaired(ref f) if f.contains(&"toolbar_buttons".into()))
+            );
+        }
+        for (value, kept) in [(json!(vec![good.clone(); 21]), 20), (json!({}), 0)] {
+            write(
+                dir.path(),
+                &json!({"version":SETTINGS_VERSION,"toolbar_buttons":value}).to_string(),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert_eq!(settings.toolbar_buttons.len(), kept);
+            assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        }
     }
 
     #[test]

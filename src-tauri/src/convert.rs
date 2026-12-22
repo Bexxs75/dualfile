@@ -801,6 +801,8 @@ pub struct SettingsDto {
     pub saved_filters: Vec<settings::SavedFilter>,
     #[serde(default)]
     pub external_tools: Vec<dualfile_core::external_tool::ExternalTool>,
+    #[serde(default)]
+    pub toolbar_buttons: Vec<settings::ToolbarButton>,
     #[serde(default, with = "crate::sort::settings_dto")]
     pub sort: dualfile_core::sort::SortSettings,
     pub bookmarks: Vec<BookmarkDto>,
@@ -934,6 +936,7 @@ impl From<&settings::Settings> for SettingsDto {
             exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
             external_tools: s.external_tools.clone(),
+            toolbar_buttons: s.toolbar_buttons.clone(),
             sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
@@ -1028,6 +1031,7 @@ impl From<&SettingsDto> for settings::Settings {
             exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
             external_tools: s.external_tools.clone(),
+            toolbar_buttons: s.toolbar_buttons.clone(),
             sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,

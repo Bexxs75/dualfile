@@ -451,6 +451,8 @@ export interface FilterChips {
 export interface ExternalTool { id: string; name: string; program: string; args: string[]; shortcut: string }
 export interface ToolPane { dir: string; files: string[]; dirs: string[] }
 export interface ToolContext { active: "l" | "r"; left: ToolPane; right: ToolPane }
+/** Own toolbar button: array order is the position; `text` "" shows the translated command title. */
+export interface ToolbarButton { command: string; text: string; icon: string }
 export interface SavedFilter { id: string; name: string; text: string; chips: FilterChips }
 
 export interface TabState {
@@ -511,6 +513,7 @@ export interface Settings {
   exclusions: ExclusionSettings;
   savedFilters?: SavedFilter[];
   externalTools?: ExternalTool[];
+  toolbarButtons?: ToolbarButton[];
   sort?: SortSettings;
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;

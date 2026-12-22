@@ -3,6 +3,7 @@ import type { Entry } from "../ipc/types";
 
 const icons = { app: AppWindow, keyboard: Keyboard, optical: Disc3, eject: Eject, sidebar: PanelLeft, usb: Usb, trash: Trash2, downloads: FolderDown, music: Music, network: Network, terminal: Terminal, computer: Monitor, server: Server, back: ArrowLeft, forward: ArrowRight, sortUp: ChevronUp, image: FileImage, archive: FileArchive, text: FileText, code: FileCode, audio: FileAudio, video: FileVideo, up: ArrowUp, link: ArrowUpRight, swap: ArrowLeftRight, down: ChevronDown, right: ChevronRight, check: Check, columns: Columns2, copy: Copy, hidden: EyeOff, file: File, import: FileInput, dir: Folder, compare: GitCompare, disk: HardDrive, home: House, history: History, images: Images, list: List, preview: PanelRight, edit: Pencil, pin: Pin, connect: PlugZap, plus: Plus, reload: RefreshCw, rename: ReplaceAll, search: Search, settings: Settings, disconnect: Unplug, tools: Wrench, broken: X, close: X, grid: LayoutGrid, imageOff: ImageOff, film: Film, cloud: CloudDownload, scale: Scaling } satisfies Record<string, LucideIcon>;
 export type IconName = keyof typeof icons;
+export const isIconName = (name: string): name is IconName => Object.hasOwn(icons, name);
 export function Icon({ name, size = 16, className = "" }: { name: IconName; size?: number; className?: string }) {
   const Component = icons[name];
   return <Component className={`ico ${className}`} size={size} strokeWidth={1.75} aria-hidden="true" focusable="false" />;

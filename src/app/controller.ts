@@ -1,3 +1,4 @@
+import * as availability from "../state/availability";
 import { isToolError, trimContext } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
 import { hasChips } from "../state/filter";
@@ -253,15 +254,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const s = get();
     return buildPlaces(s.places, s.connections, s.settings, s.home, true).flatMap(section => section.entries).find(e => e.key === key);
   }
-  function readOnlyPlace(path: string) {
-    if (isTrashPath(path)) return true;
-    return get().places?.drives.filter(d => inside(path, d.path)).sort((a, b) => b.path.length - a.path.length)[0]?.readOnly === true;
-  }
-  function unmountedPlace(path: string) {
-    if (parseRemotePath(path) || isArchivePath(path)) return false;
-    const drive = get().places?.drives.filter(d => inside(path, d.path)).sort((a, b) => b.path.length - a.path.length)[0];
-    return drive?.mounted === false && !drive.fstab?.automount;
-  }
+  const readOnlyPlace = (path: string) => availability.readOnlyPlace(get(), path);
+  const unmountedPlace = (path: string) => availability.unmountedPlace(get(), path);
   function placeFailure(error: unknown) {
     const code = error instanceof CoreError ? error.kind : "notPermitted";
     const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout" } as const;
@@ -597,7 +591,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   /** Liegt der aktuelle Ordner des Fensters in einem Archiv? Dann ist es schreibgeschützt. */
-  const inArchive = (w: WinIdx): boolean => isArchivePath(activeTabOf(get(), w).path) || isTrashPath(activeTabOf(get(), w).path);
+  const inArchive = (w: WinIdx): boolean => availability.lockedFolder(activeTabOf(get(), w).path);
 
   /** Meldet „Archiv ist schreibgeschützt“ und liefert true, wenn das Fenster in einem Archiv steht. */
   function refuseInArchive(w: WinIdx): boolean {
@@ -830,9 +824,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Meldung, mit der ein Transfer in dieses Ziel abgelehnt wird; null, wenn er geöffnet werden kann. */
   function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
-    // Archive sind schreibgeschützt: nicht hinein kopieren, nicht daraus verschieben (das würde die Quelle löschen).
-    if (isArchivePath(destination) || readOnlyPlace(destination) || (kind === "move" && inArchive(from))) return "error.readOnly";
-    return unmountedPlace(destination) ? "sidebar.dropMount" : null;
+    return availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination);
   }
   function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path, force = false): void {
     const block = transferBlock(kind, from, destination);
