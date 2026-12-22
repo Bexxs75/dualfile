@@ -3695,7 +3695,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         try {
           await runSearch(job, search, start, options);
           if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
-          publish(job.id, { state: "done", filesDone: search.hits.length });
+          publish(job.id, { state: "done", filesDone: search.counters.dirsVisited });
         } catch (error) {
           if (error instanceof CancelledSignal) {
             // Wie im Kern: ein abgebrochener Lauf behält, was er bis dahin gefunden hat.

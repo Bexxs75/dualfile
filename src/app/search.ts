@@ -50,7 +50,7 @@ const toEntry = ({ path, kind, size, modified, line, excerpt, matchStart, matchL
 
 interface SearchRun {
   /** Der Kern hat die Suche angenommen (Muster gültig, Platz frei). */
-  started: Promise<unknown>;
+  started: Promise<number>;
   result: Promise<{ hits: SearchHit[]; summary: SearchSummary | null }>;
   /** Bricht ab; `result` liefert dann, was bis dahin gefunden wurde. */
   cancel: () => void;
@@ -123,7 +123,7 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     let next: SearchSession;
     try {
       const { hits, summary } = await mine.result;
-      next = { ...session, phase: "done", entries: hits.map(toEntry), note: searchNote(summary) };
+      next = { ...session, phase: "done", jobId: await mine.started, entries: hits.map(toEntry), note: searchNote(summary) };
     } catch (error) {
       next = { ...session, phase: "failed", entries: [], error: describeError(error, { path: root }) };
     }

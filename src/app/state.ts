@@ -129,6 +129,8 @@ export interface SearchSession {
   root: string;
   options: import("../ipc/types").SearchOptions;
   phase: "running" | "done" | "failed";
+  /** Auftrag, aus dem `entries` stammt. */
+  jobId?: number;
   entries: readonly Entry[];
   /** Hinweis zu einem unvollständigen Ergebnis. */
   note: import("../i18n").TranslationKey | null;

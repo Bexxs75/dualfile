@@ -128,12 +128,33 @@ describe("Such-Tab", () => {
     expect(within(app.pane(0)).getByRole("tab", { name: "Suche: notizen*" })).toHaveAttribute("aria-selected", "true");
     expect(app.row(0, "notizen.txt")).toHaveTextContent("./Dokumente");
     expect(within(app.pane(0)).getAllByRole("columnheader").map(h => h.textContent)).toEqual(["Ordner", "Datei", "Größe", "Geändert"]);
-    expect(within(app.pane(0)).getByText("1 Datei gefunden")).toBeInTheDocument();
+    expect(within(app.pane(0)).getByText("1 Treffer")).toBeInTheDocument();
     await expectAllSlotsFree(app);
     await startSearch(app, "notizen*", "Zeile");
     await app.runJobs();
     expect(await within(app.pane(0)).findByRole("columnheader", { name: "Erster Treffer" })).toBeInTheDocument();
     expect(app.row(0, "notizen.txt").querySelector("mark")).toHaveTextContent("Zeile");
+  });
+
+  test.each([["de", ["1 Treffer", "3 Treffer"]], ["en", ["1 result", "3 results"]]] as const)("Zahl: Ordner sind Treffer, keine Dateien; die Auftragsleiste nennt dieselbe Zahl (%s)", async (language, labels) => {
+    for (const [i, options] of [{ name: "notizen*" }, { name: "x" }].entries()) {
+      const hit = (name: string, kind: "file" | "dir") => ({ path: `${HOME}/${name}`, kind, size: 0, modified: null, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+      const hits = [hit("a", "file"), hit("b", "dir"), hit("c", "dir")].slice(0, i ? 3 : 1);
+      const app = await setupApp({ left: HOME, language, wrap: api => ({ ...api, searchPage: async (id, offset, limit) => {
+        const page = await api.searchPage(id, offset, limit);
+        return { ...page, total: hits.length, hits: hits.slice(offset), summary: { ...page.summary, total: hits.length } };
+      } }) });
+      await openKey(app);
+      fireEvent.change(screen.getByLabelText(language === "de" ? "Dateiname" : "File name"), { target: { value: options.name } });
+      await app.user.click(screen.getByRole("button", { name: language === "de" ? "Suche starten" : "Start search" }));
+      await app.runJobs();
+      expect(await within(app.pane(0)).findByText(labels[i]!)).toBeInTheDocument();
+      expect(document.querySelector(".job .job-meta")).toHaveTextContent(labels[i]!);
+      act(() => app.runtime.controller.closeTab(0, 1));
+      // Ohne Ergebnis bleibt, was der Auftrag selbst zählt: durchsuchte Ordner.
+      await waitFor(() => expect(document.querySelector(".job .job-meta")).toHaveTextContent(language === "de" ? /^\d+ Ordner durchsucht$/ : /^\d+ folders? searched$/));
+      app.view.unmount();
+    }
   });
 
   test("Englisch", async () => {
@@ -145,7 +166,7 @@ describe("Such-Tab", () => {
     await app.runJobs();
     await waitFor(() => expect(app.names(0)).toEqual(["notizen.txt"]));
     expect(within(app.pane(0)).getByRole("tab", { name: "Search: notizen*" })).toBeInTheDocument();
-    expect(within(app.pane(0)).getByText("1 file found")).toBeInTheDocument();
+    expect(within(app.pane(0)).getByText("1 result")).toBeInTheDocument();
   });
 
   test("versteckte Treffer erscheinen auch, wenn versteckte Dateien ausgeblendet sind; kein „..“", async () => {
@@ -340,7 +361,7 @@ describe("Such-Tab verlassen und verschieben", () => {
     act(() => app.runtime.controller.moveTab(0, state(app).windows[0].tabs.findIndex(t => t.path.startsWith("search:"))));
     await app.runJobs();
     await waitFor(() => expect(app.names(1)).toEqual(["notizen.txt"]));
-    expect(within(app.pane(1)).getByText("1 Datei gefunden")).toBeInTheDocument();
+    expect(within(app.pane(1)).getByText("1 Treffer")).toBeInTheDocument();
     act(() => app.runtime.controller.command("swapPanes"));
     await waitFor(() => expect(app.names(0)).toEqual(["notizen.txt"]));
     expect(Object.values(state(app).searches)[0]).toMatchObject({ phase: "done", note: "search.stop.some" }); // nicht abgebrochen; die Demo hat einen gesperrten Ordner
