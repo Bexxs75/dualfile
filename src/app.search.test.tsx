@@ -421,6 +421,90 @@ describe("Such-Tab verlassen und verschieben", () => {
   });
 });
 
+describe("Befunde der Prüfung", () => {
+  const history = [{ id: 7, time: Date.UTC(2026, 10, 12), kind: "copy", undone: false, blocked: null, count: 1, first: "notizen.txt", more: 0 }];
+
+  test("Rückgängig über Verlauf und Meldung ist im Such-Tab gesperrt, im normalen Fenster frei", async () => {
+    const undone: number[] = [];
+    const app = await results("notizen*", "", { wrap: api => ({ ...api, undoRun: async id => { undone.push(id); return { jobId: 1, ok: true, done: 1, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0 }; } }) });
+    const seed = () => act(() => app.runtime.store.dispatch({ type: "undoState", patch: { history: history as never } }));
+    seed();
+    await act(() => app.runtime.controller.undo(7));
+    await act(() => app.runtime.controller.undo());
+    expect(undone).toEqual([]);
+    expect(state(app).toasts.at(-1)?.text).toBe("Im Suchergebnis nicht möglich");
+    act(() => app.runtime.controller.setActive(1));
+    seed();
+    await act(() => app.runtime.controller.undo(7));
+    expect(undone).toEqual([7]);
+  });
+
+  test("Fenster tauschen während einer Auflistung: der Such-Tab bleibt, der Ordner lädt drüben", async () => {
+    let hold: Promise<void> | null = null;
+    let release = () => {};
+    const app = await setupApp({ left: DOCS, right: HOME, wrap: api => ({ ...api, list: async path => { const wait = hold; const listing = await api.list(path); await wait; return listing; } }) });
+    act(() => app.runtime.controller.setActive(1));
+    await startSearch(app, "notizen*");
+    await app.runJobs();
+    const search = tabPath(app, 1);
+    hold = new Promise<void>(resolve => { release = resolve; });
+    let moving: Promise<unknown> = Promise.resolve();
+    act(() => { moving = app.runtime.controller.navigateTo(0, DOWNLOADS); });
+    hold = null;
+    act(() => app.runtime.controller.command("swapPanes"));
+    await act(async () => { release(); await moving; });
+    expect(state(app).windows[0].tabs.map(t => t.path)).toEqual([HOME, search]);
+    expect(tabPath(app, 0)).toBe(search);
+    expect(tabPath(app, 1)).toBe(DOCS);
+    await waitFor(() => expect(app.names(1)).toContain("notizen.txt"));
+  });
+
+  test("Oberfläche während laufender Suchen beendet: der Kern gibt alle Plätze frei", async () => {
+    const app = await setupApp({ left: HOME });
+    for (let i = 0; i < 4; i++) await startSearch(app, "*");
+    act(() => app.runtime.controller.dispose());
+    await app.runJobs();
+    await expectAllSlotsFree(app);
+  });
+
+  test("Oberfläche beendet, bevor der Kern eine Nummer vergeben hat: Platz wird frei", async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const app = await setupApp({ left: HOME, wrap: api => ({ ...api, searchStart: async (root, options) => { await gate; return api.searchStart(root, options); } }) });
+    act(() => { for (let i = 0; i < 4; i++) void app.runtime.controller.startSearch(0, HOME, { name: "*" }); });
+    act(() => app.runtime.controller.dispose());
+    await act(async () => { release(); await gate; });
+    await app.runJobs();
+    await expectAllSlotsFree(app);
+  });
+
+  test("Strg+R behält Fokus und Markierung gleichnamiger Treffer", async () => {
+    const app = await setupApp({ left: HOME });
+    await app.base.makeDir(HOME, "Zweitort");
+    await app.base.makeFile(`${HOME}/Zweitort`, "notizen.txt");
+    await startSearch(app, "notizen.txt");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toEqual(["notizen.txt", "notizen.txt"]));
+    const second = visibleEntries(state(app), 0)[1]!.name;
+    act(() => app.runtime.controller.clickRow(0, 1, { ctrl: false, shift: false }));
+    await app.user.keyboard("{Control>}r{/Control}");
+    expect(Object.values(state(app).searches)[0]!.phase).toBe("running");
+    await app.runJobs();
+    await waitFor(() => expect(Object.values(state(app).searches)[0]!.phase).toBe("done"));
+    expect(focusedFilePath(state(app), 0)).toBe(second);
+    expect([...activeTabOf(state(app), 0).selection.selected]).toEqual([second]);
+  });
+
+  test("„Im Ordner zeigen“ blendet versteckte Dateien ein, wenn der Treffer eine ist", async () => {
+    const app = await results(".bashrc");
+    await app.user.keyboard("{Backspace}");
+    await waitFor(() => expect(tabPath(app)).toBe(HOME));
+    await waitFor(() => expect(app.focused(0)).toBe(".bashrc"));
+    expect(state(app).showHidden).toBe(true);
+    expect(await screen.findByText("Versteckte Dateien sichtbar", { selector: ".toast *, .toast" })).toBeInTheDocument();
+  });
+});
+
 describe("Such-Tab ist nur lesend", () => {
   // Record erzwingt Vollständigkeit: ein neuer Befehl muss hier eingeordnet werden, gesperrt ist er von selbst.
   const ALL: Record<Exclude<Command, `bookmark${number}`>, "allowed" | "blocked"> = {

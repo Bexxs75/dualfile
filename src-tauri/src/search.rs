@@ -7,7 +7,7 @@ use dualfile_core::search::{
     NameMode, SearchHit, SearchLimits, SearchOptions, SearchResult, StopReason, MAX_PATTERN_BYTES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -264,6 +264,18 @@ struct StoreInner {
     results: HashMap<u64, Arc<SearchResult>>,
     /// Searches that were reserved but have not delivered their result yet.
     running: usize,
+    /// Closed while searches were running: their results are dropped on arrival. Forgotten as
+    /// soon as nothing runs any more, so stray numbers cannot pile up.
+    discarded: HashSet<u64>,
+}
+
+impl StoreInner {
+    fn stopped(&mut self) {
+        self.running = self.running.saturating_sub(1);
+        if self.running == 0 {
+            self.discarded.clear();
+        }
+    }
 }
 
 /// Search results by job number. At most `MAX_SEARCHES` exist (running ones count); the UI
@@ -299,9 +311,15 @@ impl SearchStore {
         self.guard().results.get(&id).cloned()
     }
 
-    /// Frees the result; `false` if there was none.
+    /// Frees the result; `false` if there was none (yet). A search that still runs then frees
+    /// its slot when it ends.
     pub fn close(&self, id: u64) -> bool {
-        self.guard().results.remove(&id).is_some()
+        let mut inner = self.guard();
+        let found = inner.results.remove(&id).is_some();
+        if !found && inner.running > 0 {
+            inner.discarded.insert(id);
+        }
+        found
     }
 
     #[cfg(test)]
@@ -320,16 +338,17 @@ impl SearchReservation {
     pub fn finish(mut self, id: u64, result: SearchResult) {
         self.used = true;
         let mut inner = self.store.guard();
-        inner.running = inner.running.saturating_sub(1);
-        inner.results.insert(id, Arc::new(result));
+        if !inner.discarded.remove(&id) {
+            inner.results.insert(id, Arc::new(result));
+        }
+        inner.stopped();
     }
 }
 
 impl Drop for SearchReservation {
     fn drop(&mut self) {
         if !self.used {
-            let mut inner = self.store.guard();
-            inner.running = inner.running.saturating_sub(1);
+            self.store.guard().stopped();
         }
     }
 }
@@ -368,6 +387,38 @@ mod tests {
         assert_eq!(page.summary.stopped, Some("cancelled"));
         assert!(store.close(7));
         assert!(!store.close(7));
+    }
+
+    #[test]
+    fn a_result_closed_while_running_is_dropped_on_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = || {
+            search(
+                &VfsRouter::new(),
+                &VPath::local(dir.path()).unwrap(),
+                &SearchOptionsDto {
+                    name: Some("x".into()),
+                    ..SearchOptionsDto::default()
+                }
+                .to_core()
+                .unwrap(),
+                &JobHandle::silent(),
+            )
+            .unwrap()
+        };
+        let store = Arc::new(SearchStore::default());
+        let first = store.reserve().unwrap();
+        let second = store.reserve().unwrap();
+        // Nothing to free yet, but the result must not take a slot later.
+        assert!(!store.close(1));
+        first.finish(1, result());
+        assert!(store.get(1).is_none());
+        second.finish(2, result());
+        assert!(store.get(2).is_some());
+        // An unknown number is forgotten once nothing runs.
+        assert!(!store.close(3));
+        store.reserve().unwrap().finish(3, result());
+        assert!(store.get(3).is_some());
     }
 
     #[test]

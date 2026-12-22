@@ -87,6 +87,7 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     const load = async () => {
       const id = await started;
       const status = await waitForJob(id);
+      if (!status) stop(id); // Oberfläche beendet; `searchClose` unten gibt den Platz frei, sobald der Lauf endet
       if (status?.state === "failed") throw new Error(status.failed[0]?.message ?? status.name);
       const hits: SearchHit[] = [];
       try {
@@ -114,17 +115,17 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
   }
 
   /** Macht `mine` zum gültigen Lauf des Tabs und trägt sein Ergebnis ein. */
-  async function follow(path: string, root: string, options: SearchOptions, mine: SearchRun): Promise<void> {
+  async function follow(path: string, root: string, options: SearchOptions, mine: SearchRun, shown: readonly Entry[] = []): Promise<void> {
     runs.get(path)?.cancel();
     runs.set(path, mine);
-    const session: SearchSession = { root, options, phase: "running", entries: [], note: null, error: "" };
+    const session: SearchSession = { root, options, phase: "running", entries: shown, note: null, error: "" };
     put(path, session);
     let next: SearchSession;
     try {
       const { hits, summary } = await mine.result;
       next = { ...session, phase: "done", entries: hits.map(toEntry), note: searchNote(summary) };
     } catch (error) {
-      next = { ...session, phase: "failed", error: describeError(error, { path: root }) };
+      next = { ...session, phase: "failed", entries: [], error: describeError(error, { path: root }) };
     }
     if (runs.get(path) !== mine) return;
     runs.delete(path);
@@ -146,9 +147,10 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     void follow(path, root, options, mine);
     return null;
   }
+  /** Die alten Treffer bleiben bis zum neuen Ergebnis stehen; so behält die Liste Fokus und Markierung. */
   function searchAgain(path: string): void {
     const session = get().searches[path];
-    if (session && session.phase !== "running") void follow(path, session.root, session.options, run(session.root, session.options));
+    if (session && session.phase !== "running") void follow(path, session.root, session.options, run(session.root, session.options), session.entries);
   }
   const cancelSearch = (path: string): void => runs.get(path)?.cancel();
 

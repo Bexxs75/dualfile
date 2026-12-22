@@ -819,7 +819,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (path === "/" || isTrashPath(path)) return;
     if (isSearchPath(path)) { // „Im Ordner zeigen“
       const hit = focusedEntry(get(), w)?.hit;
-      if (hit) await navigateTo(w, hit.dir, hit.label);
+      if (!hit || !(await navigateTo(w, hit.dir, hit.label)) || get().showHidden) return;
+      // Die Suche findet auch Verstecktes: ohne Einblenden stünde der Fokus auf einer anderen Datei.
+      if (!get().listings[w].entries.some(entry => entry.name === hit.label && entry.hidden)) return;
+      dispatch({ type: "toggleHidden" });
+      dispatch({ type: "window", w, update: win => win, focusName: hit.label });
+      toast(tr("status.hiddenShown"));
       return;
     }
     await navigateTo(w, parentPath(path), baseName(path));
@@ -1161,7 +1166,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function undo(id?: number): Promise<void> {
-    if (get().undoBusy) return;
+    // Gilt für jeden Auslöser (Taste, Verlauf, Meldung): Rückgängig kann Treffer ändern.
+    if (get().undoBusy || refuseInSearch(get().active)) return;
     const entry = id === undefined ? get().history.find((item) => !item.undone) : get().history.find((item) => item.id === id);
     if (!entry) return toast(tr("toast.nothingToUndo"));
     if (entry.undone) return;
@@ -1223,6 +1229,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const jobWaiters = new Set<() => void>();
   /** Wartet, bis der Auftrag beendet ist (Ereignis des Kerns); null, wenn die Oberfläche vorher beendet wird. */
   function waitForJob(id: number): Promise<JobStatus | null> {
+    if (disposed) return Promise.resolve(null);
     const finished = (): JobStatus | undefined => get().jobs.jobs.find((job) => job.id === id && isFinished(job.state));
     const now = finished();
     if (now) return Promise.resolve(now);
@@ -1697,7 +1704,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "toggleHidden":
         return dispatch({ type: "toggleHidden" });
       case "swapPanes":
-        return dispatch({ type: "swap" });
+        dispatch({ type: "swap" });
+        // Eine laufende Auflistung gehört zum bisherigen Fenster und träfe sonst den falschen Tab.
+        for (const pane of [0, 1] as const) { reqSeq[pane]++; void reload(pane); }
+        return;
       case "newTab":
         return newTab(w);
       case "closeTab":

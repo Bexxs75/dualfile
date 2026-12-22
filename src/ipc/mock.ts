@@ -1975,6 +1975,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
   const searches = new Map<number, MockSearch>();
   let runningSearches = 0;
+  /** Wie im Kern: während der Suche geschlossen, das Ergebnis wird beim Eintreffen verworfen. */
+  const discardedSearches = new Set<number>();
   const searchGone = (): CoreError => new CoreError("Das Suchergebnis ist nicht (mehr) vorhanden", "notFound");
   const STOP_TEXT: Record<SearchStopReason, string> = {
     cancelled: "Die Suche wurde abgebrochen",
@@ -3685,7 +3687,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       void (async (): Promise<void> => {
         try {
           await runSearch(job, search, start, options);
-          searches.set(job.id, search);
+          if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
           publish(job.id, { state: "done", filesDone: search.hits.length });
         } catch (error) {
           if (error instanceof CancelledSignal) {
@@ -3694,7 +3696,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             search.incomplete = true;
             search.stopped = "cancelled";
             search.issues.push(STOP_TEXT.cancelled);
-            searches.set(job.id, search);
+            if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
             publish(job.id, { state: "cancelled" });
           } else {
             addFailure(job.id, start, error instanceof Error ? error.message : "Unbekannter Fehler");
@@ -3702,6 +3704,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           }
         } finally {
           runningSearches -= 1;
+          if (runningSearches === 0) discardedSearches.clear();
         }
       })();
       return job.id;
@@ -3722,7 +3725,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
 
     async searchClose(id): Promise<void> {
-      if (!searches.delete(id)) throw searchGone();
+      if (searches.delete(id)) return;
+      if (runningSearches > 0) discardedSearches.add(id);
+      throw searchGone();
     },
 
     async sortPlan(rawSource, rawTarget, names) {

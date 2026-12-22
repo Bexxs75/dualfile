@@ -81,7 +81,8 @@ impl AppState {
         Ok(page(&result, id, offset, limit))
     }
 
-    /// Frees a result.
+    /// Frees a result. While the search still runs the answer is `notFound`, but its result is
+    /// dropped when it ends.
     pub fn search_close(&self, id: u64) -> Result<(), UiError> {
         if !self.searches.close(id) {
             return Err(not_found_search());
