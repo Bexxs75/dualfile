@@ -1886,6 +1886,7 @@ const de = {
   "sort.reason.moveFailed": "Verschieben fehlgeschlagen",
   "sort.reason.cleanupFailed": "Neu angelegter Ordner konnte nicht entfernt werden",
   "plan.conflict.targetNotFolder": "Ein Teil des Ziels ist kein echter Ordner",
+  "plan.conflict.partlyMoved": "Nur teilweise verschoben. Was nicht sicher gelöscht werden konnte, liegt noch an beiden Orten.",
   "plan.conflict.sourceRetained": "Kopie angelegt. Die Quelle bleibt, weil nicht sicher ist, dass Quelle und Kopie noch übereinstimmen.",
   "plan.conflict.targetUnverified": "Der Zielname konnte nicht sicher geprüft werden",
   "plan.conflict.differentDrive": "Einhängepunkt der Quelle oder des Ziels nicht überprüfbar",

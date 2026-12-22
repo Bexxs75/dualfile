@@ -1403,10 +1403,8 @@ impl AppState {
                                 report_dirs,
                                 Vec::new(),
                             ));
-                        } else if report.failed.is_empty()
-                            && report.skipped.is_empty()
-                            && !report.cancelled
-                        {
+                        } else {
+                            // `created` lists only what left its source, also after a failure.
                             let directories: std::collections::HashSet<_> =
                                 report_dirs.iter().map(|dir| &dir.path).collect();
                             let files = report

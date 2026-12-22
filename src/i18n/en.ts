@@ -1889,6 +1889,7 @@ const en: Record<keyof typeof de, string> = {
   "sort.reason.moveFailed": "Move failed",
   "sort.reason.cleanupFailed": "Could not remove a newly created folder",
   "plan.conflict.targetNotFolder": "Part of the destination is not a real folder",
+  "plan.conflict.partlyMoved": "Only partly moved. What could not be deleted safely is still in both places.",
   "plan.conflict.sourceRetained": "Copied. The source was kept because it is not certain that the source and the copy still match.",
   "plan.conflict.targetUnverified": "Destination name could not be verified",
   "plan.conflict.differentDrive": "Source or destination mount could not be verified",

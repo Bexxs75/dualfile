@@ -460,6 +460,7 @@ impl Plan {
             let mut part = OpReport::default();
             let checked = job.with_checked_names(scan);
             copy_one(sv, src, dv, &dst, None, &checked, &mut part);
+            let mut removing = false;
             if self.moving
                 && !part.cancelled
                 && part.failed.is_empty()
@@ -479,10 +480,28 @@ impl Plan {
                     proofs: &proofs,
                 };
                 remove_successful_parts(sv, dv, &parts, &checked, &mut part);
+                removing = true;
+            }
+            let partly = removing && !part.done.is_empty() && !part.done.contains(src);
+            if partly {
+                // These exist only at the destination now, so they belong into report and undo.
+                part.created
+                    .retain(|(source, _)| part.done.contains(source));
+                report.done.append(&mut part.done);
+                report.created.append(&mut part.created);
+                report.created_dirs.append(&mut part.created_dirs);
+                report
+                    .removed_source_dirs
+                    .append(&mut part.removed_source_dirs);
             }
             report.cancelled |= part.cancelled;
             if let Some((_, err)) = part.failed.into_iter().next() {
-                if matches!(err, Error::Exists(_)) {
+                if partly && matches!(err, Error::SourceRetained(_)) {
+                    skip(&mut report, "partlyMoved")
+                } else if partly {
+                    report.warnings.push((src.clone(), "partlyMoved".into()));
+                    report.failed.push((src.clone(), err))
+                } else if matches!(err, Error::Exists(_)) {
                     skip(&mut report, "targetChanged")
                 } else if matches!(err, Error::SourceRetained(_)) {
                     skip(&mut report, "sourceRetained")
@@ -497,6 +516,8 @@ impl Plan {
                 report.remote_created.extend(part.remote_created);
                 report.created_dirs.extend(part.created_dirs);
                 report.removed_source_dirs.extend(part.removed_source_dirs)
+            } else if partly {
+                skip(&mut report, "partlyMoved")
             } else if !part.cancelled {
                 skip(&mut report, "sourceChanged")
             }

@@ -61,7 +61,7 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
       const reasons = new Map<string, string>();
       for (const { path, message } of status.warnings) {
         switch (message) {
-          case "sourceChanged": case "sourceRetained": case "targetChanged": case "excluded": case "noSpace":
+          case "sourceChanged": case "sourceRetained": case "partlyMoved": case "targetChanged": case "excluded": case "noSpace":
           case "targetUnverified": case "nameInvalid": case "insideSource": case "samePath":
             reasons.set(path, tr(`plan.conflict.${message}`));
         }
