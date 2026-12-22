@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLanguage, useRuntime, useT } from "../../app/context";
 import { CoreError } from "../../ipc/api";
-import { extension, groupsByExtension } from "../../state/fileGroup";
+import { entryLabel, extension, groupsByExtension } from "../../state/fileGroup";
 import type { Entry, FileKindId } from "../../ipc/types";
 import { createTranslator, formatBytes, formatDate } from "../../i18n";
 import { fileType } from "../../state/sort";
@@ -12,9 +12,10 @@ let nextRequest = 0;
 
 export function PropertiesDialog({ entry, path, multiple }: { entry: Entry; path: string; multiple?: boolean }) {
   const { controller, api } = useRuntime();
+  const name = entryLabel(entry);
   const canCheck = !multiple && (entry.kind === "file" ||
     (entry.kind === "symlink" && !entry.brokenLink && entry.targetKind === "file"));
-  const byExtension = groupsByExtension.get(extension(entry.name));
+  const byExtension = groupsByExtension.get(extension(name));
   const pending = useRef<{ request: number; timer: number } | null>(null);
   const [result, setResult] = useState<string>();
   const cancel = () => {
@@ -66,9 +67,9 @@ export function PropertiesDialog({ entry, path, multiple }: { entry: Entry; path
       ? tr("type.folder")
       : entry.kind === "symlink"
         ? tr(entry.brokenLink ? "type.brokenLink" : "type.link")
-        : fileType(entry.name) === ""
+        : fileType(name) === ""
           ? tr("type.file")
-          : createTranslator(language)("type.fileWithExtension", { extension: fileType(entry.name).toUpperCase() });
+          : createTranslator(language)("type.fileWithExtension", { extension: fileType(name).toUpperCase() });
   return (
     <Modal
       title={tr("dialog.properties.title")}
@@ -87,7 +88,7 @@ export function PropertiesDialog({ entry, path, multiple }: { entry: Entry; path
     >
       <dl className="props" tabIndex={-1} ref={details}>
         <dt>{tr("dialog.properties.name")}</dt>
-        <dd>{entry.name}</dd>
+        <dd>{name}</dd>
         <dt>{tr("dialog.properties.kind")}</dt>
         <dd>{kind}</dd>
         {(entry.kind === "file" || canCheck) && <>

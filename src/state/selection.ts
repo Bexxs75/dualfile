@@ -1,4 +1,5 @@
 import type { Entry } from "../ipc/types";
+import { entryLabel } from "./fileGroup";
 import { matchPattern } from "./filter";
 
 /**
@@ -132,13 +133,13 @@ export function moveFocus(
 
 export function selectByPattern(state: SelectionState, entries: readonly Entry[], pattern: string): SelectionState {
   const selected = new Set(state.selected);
-  for (const entry of entries) if (markable(entry) && matchPattern(entry.name, pattern)) selected.add(entry.name);
+  for (const entry of entries) if (markable(entry) && matchPattern(entryLabel(entry), pattern)) selected.add(entry.name);
   return { ...state, selected };
 }
 
 export function deselectByPattern(state: SelectionState, entries: readonly Entry[], pattern: string): SelectionState {
   const selected = new Set(state.selected);
-  for (const entry of entries) if (matchPattern(entry.name, pattern)) selected.delete(entry.name);
+  for (const entry of entries) if (matchPattern(entryLabel(entry), pattern)) selected.delete(entry.name);
   return { ...state, selected };
 }
 

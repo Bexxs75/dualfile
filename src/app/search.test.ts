@@ -17,3 +17,5 @@ test("Suche nur in lokalen Ordnern und Archiven", () => {
   expect(searchBlock("trash:")).toBe("search.noTrash");
   expect(searchBlock("sftp:abc!/x")).toBe("search.noServer");
 });
+
+test("Suchen lässt sich aus einem Such-Tab starten", () => expect(searchBlock("search:1")).toBeNull());

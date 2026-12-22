@@ -4,13 +4,15 @@ import { FilterControls } from "./FilterChips";
 import { hasChips } from "../state/filter";
 import { useEffect, useState, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../app/context";
+import { realFolder, searchLabel } from "../app/search";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } from "../app/state";
 import { formatBytes } from "../i18n";
-import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isTrashPath, parseRemotePath } from "../state/paths";
+import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isSearchPath, isTrashPath, parseRemotePath } from "../state/paths";
 import { summary } from "../state/selection";
 import { SystemMountBanner } from "./SystemMountBanner";
 import { FileList } from "./FileList";
 import { ThumbGrid } from "./ThumbGrid";
+import { SearchList, SearchPathBar } from "./SearchView";
 import { TrashView } from "./TrashView";
 import { ViewMenu } from "./ViewMenu";
 import { QuickView } from "./lister/QuickView";
@@ -24,6 +26,7 @@ function Tabs({ w }: { w: WinIdx }) {
   const controller = useController();
   const tr = useT();
   const connections = useAppState(state => state.remoteConnections);
+  const searches = useAppState(state => state.searches);
   const tabEvents = useTabDrag(w);
   const windowState = useAppState((state) => state.windows[w]);
   return (
@@ -32,7 +35,8 @@ function Tabs({ w }: { w: WinIdx }) {
         const selected = index === windowState.activeTab;
         const remoteTab = parseRemotePath(tab.path);
         const trashTab = isTrashPath(tab.path);
-        const label = trashTab ? tr("trash.title") : remoteTab?.inner === "/" ? crumbsOf(tab.path, connections)[0]!.label : baseName(tab.path);
+        const searchTab = isSearchPath(tab.path);
+        const label = searchTab ? searchLabel(searches[tab.path], tr) : trashTab ? tr("trash.title") : remoteTab?.inner === "/" ? crumbsOf(tab.path, connections)[0]!.label : baseName(tab.path);
         return (
           <span
             key={index}
@@ -44,7 +48,7 @@ function Tabs({ w }: { w: WinIdx }) {
               role="tab"
               aria-selected={selected}
               tabIndex={selected ? 0 : -1}
-              title={trashTab ? label : displayPath(tab.path, connections)}
+              title={trashTab || searchTab ? label : displayPath(tab.path, connections)}
               {...tabEvents(tab.identity, index)}
               onMouseDown={(event) => {
                 event.preventDefault();
@@ -58,6 +62,7 @@ function Tabs({ w }: { w: WinIdx }) {
               }}
             >
               {remoteTab ? <Icon name="server" className="tab-remote" /> : null}
+              {searchTab ? <Icon name="search" className="tab-remote" /> : null}
               {trashTab ? <Icon name="trash" className="tab-remote" /> : null}
               {tab.lockRoot ? <Icon name="pin" className="tab-remote" /> : null}
               {label}
@@ -316,10 +321,11 @@ export function Pane({ w }: { w: WinIdx }) {
     const source = otherWindow(w);
     const folder = activeTabOf(state, source).path;
     const entry = focusedEntry(state, source);
-    return entry && entry.name !== ".." ? joinPath(folder, entry.name) : folder;
+    return entry && entry.name !== ".." ? joinPath(folder, entry.name) : realFolder(state, folder);
   });
   const preview = useAppState((state) => state.quickView && state.active !== w);
   const trashView = useAppState(state => isTrashPath(activeTabOf(state, w).path));
+  const searchView = useAppState(state => isSearchPath(activeTabOf(state, w).path));
   const thumbs = useAppState(state => state.view[w].mode === "thumbs");
   return (
     <section
@@ -339,10 +345,10 @@ export function Pane({ w }: { w: WinIdx }) {
     >
       <Tabs w={w} />
       {trashView ? <TrashView w={w} /> : null}
-      {trashView ? null : preview ? <div className="crumbs quick-path" title={displayPath(previewPath)}>{displayPath(previewPath)}</div> : <PathBar w={w} />}
+      {trashView ? null : preview ? <div className="crumbs quick-path" title={displayPath(previewPath)}>{displayPath(previewPath)}</div> : searchView ? <SearchPathBar w={w} /> : <PathBar w={w} />}
       {trashView ? null : preview ? (
         <QuickView source={otherWindow(w)} />
-      ) : (
+      ) : searchView ? <SearchList w={w} /> : (
         <>
           <SystemMountBanner w={w} />
           {thumbs ? <ThumbGrid w={w} /> : <FileList w={w} />}

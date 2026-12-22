@@ -1,17 +1,34 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
-import { activeTabOf } from "./app/state";
-import { DOCS, HOME, setupApp } from "./test-utils";
+import { describe, expect, test, vi } from "vitest";
+import { SEARCH_COMMANDS } from "./app/search";
+import { activeTabOf, focusedFilePath, visibleEntries } from "./app/state";
+import { createCommands } from "./app/commands";
+import { CoreError, type DualfileApi } from "./ipc/api";
+import type { SearchOptions } from "./ipc/types";
+import type { Command } from "./state/keymap";
+import { TRASH_PATH } from "./state/paths";
+import { DOCS, DOWNLOADS, HOME, setupApp, type SetupOptions } from "./test-utils";
 
 type App = Awaited<ReturnType<typeof setupApp>>;
+const REASON = "Im Suchergebnis nicht möglich";
+const NO_TARGET = "Suchergebnisse sind kein Zielordner.";
+const state = (app: App) => app.runtime.store.getState();
+const tabPath = (app: App, w: 0 | 1 = 0) => activeTabOf(state(app), w).path;
 const openKey = (app: App) => app.user.keyboard("{Control>}{Shift>}s{/Shift}{/Control}");
 async function startSearch(app: App, name: string, text = "") {
   await openKey(app);
   const dialog = await screen.findByRole("dialog", { name: "Dateien suchen" });
-  if (name) await app.user.type(within(dialog).getByLabelText("Dateiname"), name);
-  if (text) await app.user.type(within(dialog).getByLabelText("Inhalt (optional)"), text);
+  if (name) fireEvent.change(within(dialog).getByLabelText("Dateiname"), { target: { value: name } });
+  if (text) fireEvent.change(within(dialog).getByLabelText("Inhalt (optional)"), { target: { value: text } });
   await app.user.click(within(dialog).getByRole("button", { name: "Suche starten" }));
-  return dialog;
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+async function results(name = "*.txt", text = "", setup: SetupOptions = {}) {
+  const app = await setupApp({ left: HOME, ...setup });
+  await startSearch(app, name, text);
+  await app.runJobs();
+  await waitFor(() => expect(Object.values(state(app).searches)[0]?.phase).toBe("done"));
+  return app;
 }
 /** Belegte Plätze des Kerns: vier weitere Suchen gelingen nur, wenn keiner mehr belegt ist. */
 async function expectAllSlotsFree(app: App) {
@@ -19,6 +36,17 @@ async function expectAllSlotsFree(app: App) {
   for (let i = 0; i < 4; i++) ids.push(await app.base.searchStart(DOCS, { name: "*" }));
   await app.runJobs();
   for (const id of ids) await app.base.searchClose(id);
+}
+/** Aufrufe, die von selbst laufen (Protokoll, freier Platz, Sitzung speichern, Einstellungsfenster). */
+const BACKGROUND = ["logFrontend", "spaceFree", "settingsWindowPush", "saveSettings", "dragOutSet"];
+/** Zeichnet jeden Aufruf der API auf. */
+function recorder() {
+  const calls: string[] = [];
+  const wrap = (api: DualfileApi): DualfileApi => new Proxy(api, { get: (target, key) => {
+    const value = Reflect.get(target, key) as unknown;
+    return typeof value === "function" ? (...args: unknown[]) => { calls.push(String(key)); return (value as (...a: unknown[]) => unknown).apply(target, args); } : value;
+  } });
+  return { calls, wrap };
 }
 
 describe("Suche öffnen", () => {
@@ -35,16 +63,10 @@ describe("Suche öffnen", () => {
     expect(screen.getByRole("dialog", { name: "Dateien suchen" })).toHaveTextContent(DOCS);
   });
 
-  test("Englisch", async () => {
-    const app = await setupApp({ left: DOCS, language: "en" });
-    await openKey(app);
-    expect(screen.getByRole("dialog", { name: "Find files" })).toBeInTheDocument();
-  });
-
   test("im Papierkorb gesperrt: Menü und Taste nennen denselben Grund", async () => {
     const app = await setupApp({ left: DOCS });
     act(() => app.runtime.controller.openTrash(0));
-    await waitFor(() => expect(activeTabOf(app.runtime.store.getState(), 0).path).toBe("trash:"));
+    await waitFor(() => expect(tabPath(app)).toBe(TRASH_PATH));
     await app.user.click(screen.getByRole("button", { name: "Werkzeuge" }));
     const item = screen.getByRole("menuitem", { name: /Dateien suchen/ });
     expect(item).toHaveAttribute("aria-disabled", "true");
@@ -55,24 +77,9 @@ describe("Suche öffnen", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(await screen.findByText(reason)).toBeInTheDocument();
   });
-});
 
-describe("Suchablauf", () => {
-  test("Treffer mit Ordner, Größe und Datum; ein Klick zeigt die Datei in ihrem Ordner", async () => {
-    const app = await setupApp({ left: HOME });
-    const dialog = await startSearch(app, "notizen*");
-    await app.runJobs();
-    const row = (await within(dialog).findByRole("button", { name: "notizen.txt" })).closest("tr")!;
-    expect(row).toHaveTextContent("./Dokumente");
-    expect(within(row).getAllByRole("cell")).toHaveLength(4);
-    await app.user.click(within(row).getByRole("button"));
-    await waitFor(() => expect(activeTabOf(app.runtime.store.getState(), 0).path).toBe(DOCS));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(app.focused(0)).toBe("notizen.txt");
-  });
-
-  test("Schreibweise von Name und Inhalt getrennt; der Kern bekommt den Schalter für den ersten Treffer", async () => {
-    const calls: unknown[] = [];
+  test("Schreibweise von Name und Inhalt getrennt; der Kern sucht nur den ersten Treffer je Datei", async () => {
+    const calls: SearchOptions[] = [];
     const app = await setupApp({ left: DOCS, wrap: api => ({ ...api, searchStart: (root, options) => { calls.push(options); return api.searchStart(root, options); } }) });
     await openKey(app);
     const dialog = screen.getByRole("dialog");
@@ -81,62 +88,9 @@ describe("Suchablauf", () => {
     await app.user.click(within(dialog).getAllByLabelText("Groß-/Kleinschreibung beachten")[1]!);
     await app.user.click(within(dialog).getByRole("button", { name: "Suche starten" }));
     expect(calls).toEqual([expect.objectContaining({ name: "*.txt", nameCaseSensitive: false, text: "Zeile", textCaseSensitive: true, firstMatchOnly: true })]);
-    await app.runJobs();
-    expect(await within(dialog).findByRole("columnheader", { name: "Erster Treffer" })).toBeInTheDocument();
   });
 
-  test("Abbrechen lässt den Dialog offen, zeigt Teiltreffer und den Grund", async () => {
-    const app = await setupApp({ left: HOME });
-    const dialog = await startSearch(app, "*");
-    await act(async () => { await app.scheduler.step(); await app.scheduler.step(); });
-    await app.user.click(within(dialog).getByRole("button", { name: "Suche abbrechen" }));
-    await app.runJobs();
-    expect(await within(dialog).findByText(/Suche abgebrochen/)).toBeInTheDocument();
-    expect(within(dialog).getAllByRole("row").length).toBeGreaterThan(1);
-    await expectAllSlotsFree(app);
-  });
-
-  test("Schließen gibt laufende Suchen frei: nach vieren startet die fünfte", async () => {
-    const app = await setupApp({ left: HOME });
-    for (let i = 0; i < 4; i++) {
-      await startSearch(app, "*");
-      await app.user.keyboard("{Escape}");
-      expect(screen.queryByRole("dialog")).toBeNull();
-    }
-    await app.runJobs();
-    const dialog = await startSearch(app, "notizen*");
-    await app.runJobs();
-    expect(await within(dialog).findByRole("button", { name: "notizen.txt" })).toBeInTheDocument();
-    await app.user.keyboard("{Escape}");
-    await expectAllSlotsFree(app);
-  });
-
-  test("Schließen, bevor der Kern eine Nummer vergeben hat, bricht die Suche danach ab", async () => {
-    let release = () => {};
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const cancelled: number[] = [];
-    const app = await setupApp({ left: HOME, wrap: api => ({ ...api,
-      searchStart: async (root, options) => { await gate; return api.searchStart(root, options); },
-      cancelJob: id => { cancelled.push(id); return api.cancelJob(id); } }) });
-    await startSearch(app, "*");
-    await app.user.keyboard("{Escape}");
-    await act(async () => { release(); await gate; });
-    await waitFor(() => expect(cancelled).toHaveLength(1));
-    await app.runJobs();
-    await expectAllSlotsFree(app);
-  });
-
-  test("vor dem Start abgebrochen (Kern hat kein Ergebnis): Hinweis statt Fehler", async () => {
-    const app = await setupApp({ left: HOME, wrap: api => ({ ...api,
-      searchPage: async (id, offset, limit) => { const page = await api.searchPage(id, offset, limit); if (page.summary.cancelled) { const { CoreError } = await import("./ipc/api"); throw new CoreError("weg", "notFound"); } return page; } }) });
-    const dialog = await startSearch(app, "*");
-    await app.user.click(within(dialog).getByRole("button", { name: "Suche abbrechen" }));
-    await app.runJobs();
-    expect(await within(dialog).findByText(/Suche abgebrochen/)).toBeInTheDocument();
-    expect(within(dialog).queryByRole("alert")).toBeNull();
-  });
-
-  test("ungültiges Muster: Meldung im Dialog", async () => {
+  test("ungültiges Muster: Meldung im Dialog, kein Tab", async () => {
     const app = await setupApp({ left: HOME });
     await openKey(app);
     const dialog = screen.getByRole("dialog");
@@ -144,5 +98,401 @@ describe("Suchablauf", () => {
     await app.user.click(within(dialog).getByLabelText("Regulärer Ausdruck"));
     await app.user.click(within(dialog).getByRole("button", { name: "Suche starten" }));
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+    expect(state(app).windows[0].tabs).toHaveLength(1);
+  });
+
+  test("Dialog geschlossen, bevor der Kern eine Nummer vergeben hat: kein Tab, Suche abgebrochen", async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const cancelled: number[] = [];
+    const app = await setupApp({ left: HOME, wrap: api => ({ ...api,
+      searchStart: async (root, options) => { await gate; return api.searchStart(root, options); },
+      cancelJob: id => { cancelled.push(id); return api.cancelJob(id); } }) });
+    await openKey(app);
+    fireEvent.change(screen.getByLabelText("Dateiname"), { target: { value: "*" } });
+    await app.user.click(screen.getByRole("button", { name: "Suche starten" }));
+    await app.user.keyboard("{Escape}");
+    await act(async () => { release(); await gate; });
+    await waitFor(() => expect(cancelled).toHaveLength(1));
+    await app.runJobs();
+    expect(state(app).windows[0].tabs).toHaveLength(1);
+    await expectAllSlotsFree(app);
+  });
+});
+
+describe("Such-Tab", () => {
+  test("eigener Tab mit Ordner, Datei, Größe, Datum; Fundstelle nur bei Inhaltssuche", async () => {
+    const app = await results("notizen*");
+    expect(state(app).windows[0].tabs.map(t => t.path)).toEqual([HOME, tabPath(app)]);
+    expect(within(app.pane(0)).getByRole("tab", { name: "Suche: notizen*" })).toHaveAttribute("aria-selected", "true");
+    expect(app.row(0, "notizen.txt")).toHaveTextContent("./Dokumente");
+    expect(within(app.pane(0)).getAllByRole("columnheader").map(h => h.textContent)).toEqual(["Ordner", "Datei", "Größe", "Geändert"]);
+    expect(within(app.pane(0)).getByText("1 Datei gefunden")).toBeInTheDocument();
+    await expectAllSlotsFree(app);
+    await startSearch(app, "notizen*", "Zeile");
+    await app.runJobs();
+    expect(await within(app.pane(0)).findByRole("columnheader", { name: "Erster Treffer" })).toBeInTheDocument();
+    expect(app.row(0, "notizen.txt").querySelector("mark")).toHaveTextContent("Zeile");
+  });
+
+  test("Englisch", async () => {
+    const app = await setupApp({ left: HOME, language: "en" });
+    await openKey(app);
+    const dialog = screen.getByRole("dialog", { name: "Find files" });
+    await app.user.type(within(dialog).getByLabelText("File name"), "notizen*");
+    await app.user.click(within(dialog).getByRole("button", { name: "Start search" }));
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toEqual(["notizen.txt"]));
+    expect(within(app.pane(0)).getByRole("tab", { name: "Search: notizen*" })).toBeInTheDocument();
+    expect(within(app.pane(0)).getByText("1 file found")).toBeInTheDocument();
+  });
+
+  test("versteckte Treffer erscheinen auch, wenn versteckte Dateien ausgeblendet sind; kein „..“", async () => {
+    const app = await results(".bash*");
+    expect(state(app).showHidden).toBe(false);
+    expect(app.names(0)).toEqual([".bashrc"]);
+  });
+
+  test("jede Spalte sortiert in beide Richtungen", async () => {
+    const app = await results("*.txt", "e");
+    const get: Record<string, (e: ReturnType<typeof visibleEntries>[number]) => string | number> = { Ordner: e => e.hit!.dir, Datei: e => e.hit!.label, Größe: e => e.size, Geändert: e => e.modified!, "Erster Treffer": e => e.hit!.excerpt!.trim() };
+    const collator = new Intl.Collator("de", { numeric: true, sensitivity: "base" });
+    for (const [name, value] of Object.entries(get)) {
+      const header = within(app.pane(0)).getByRole("columnheader", { name });
+      for (let i = 0; i < 2; i++) {
+        await app.user.click(within(header).getByRole("button"));
+        const sign = header.getAttribute("aria-sort") === "ascending" ? 1 : -1;
+        const values = visibleEntries(state(app), 0).map(value);
+        expect(values.length).toBeGreaterThan(3);
+        for (let n = 1; n < values.length; n++) {
+          const [a, b] = [values[n - 1]!, values[n]!];
+          expect(sign * (typeof a === "number" ? a - (b as number) : collator.compare(a, b as string))).toBeLessThanOrEqual(0);
+        }
+      }
+    }
+  });
+
+  test("Tabwechsel behält Treffer, Markierung und Sortierung", async () => {
+    const app = await results();
+    const names = app.names(0);
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.click(within(app.pane(0)).getByRole("tab", { name: "demo" }));
+    await waitFor(() => expect(app.names(0)).toContain("Dokumente"));
+    await app.user.click(within(app.pane(0)).getByRole("tab", { name: "Suche: *.txt" }));
+    await waitFor(() => expect(app.names(0)).toEqual(names));
+    expect(app.selected(0)).toEqual(["notizen.txt"]);
+  });
+
+  test("Filter, Muster und Tippen arbeiten mit dem Dateinamen", async () => {
+    const app = await results();
+    act(() => app.runtime.controller.setFilter(0, "Dokumente"));
+    expect(app.names(0)).toEqual([]);
+    act(() => app.runtime.controller.setFilter(0, "notizen"));
+    expect(app.names(0)).toEqual(["notizen.txt"]);
+    act(() => app.runtime.controller.clearFilter(0));
+    act(() => app.runtime.controller.applyPattern("select", 0, "notizen.txt"));
+    expect(app.selected(0)).toEqual(["notizen.txt"]);
+    act(() => app.runtime.controller.typeahead("n"));
+    expect(app.focused(0)).toBe("notizen.txt");
+  });
+
+  test("Ordner-Treffer und „Im Ordner zeigen“ öffnen einen neuen Tab, die Liste bleibt", async () => {
+    const app = await results("Dokumente;notizen*");
+    const search = tabPath(app);
+    await app.user.dblClick(app.row(0, "Dokumente"));
+    await waitFor(() => expect(tabPath(app)).toBe(DOCS));
+    expect(activeTabOf(state(app), 0)).toMatchObject({ sort: "name", back: [] });
+    expect(state(app).windows[0].tabs.map(t => t.path)).toEqual([HOME, search, DOCS]);
+    await app.user.click(within(app.pane(0)).getByRole("tab", { name: /^Suche/ }));
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{Backspace}");
+    await waitFor(() => expect(tabPath(app)).toBe(DOCS));
+    expect(app.focused(0)).toBe("notizen.txt");
+    expect(state(app).windows[0].tabs.map(t => t.path)).toContain(search);
+  });
+
+  test("Öffnen, F3, F4, Eigenschaften und Pfad kopieren bekommen den vollen Pfad des Treffers", async () => {
+    const opened: string[] = [];
+    const app = await results("notizen*", "", { wrap: api => ({ ...api, openExternal: async path => { opened.push(path); } }) });
+    const full = `${DOCS}/notizen.txt`;
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await app.user.dblClick(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{F4}");
+    await waitFor(() => expect(opened).toEqual([full, full]));
+    await act(() => app.runtime.controller.copyPath(0));
+    expect(write).toHaveBeenCalledWith(full);
+    act(() => app.runtime.controller.openProperties(0));
+    expect(screen.getByRole("dialog")).toHaveTextContent(full);
+    expect(within(screen.getByRole("dialog")).getByText("notizen.txt")).toBeInTheDocument();
+    await app.user.keyboard("{Escape}");
+    await app.user.keyboard("{F3}");
+    expect(focusedFilePath(state(app), 0)).toBe(full);
+    expect(await screen.findByRole("dialog", { name: /notizen\.txt/ })).not.toHaveAccessibleName(new RegExp(DOCS));
+  });
+
+  test("Treffer in Archiven: F4 ist gesperrt, „Im Ordner zeigen“ öffnet den Archivordner", async () => {
+    const opened: string[] = [];
+    const app = await setupApp({ left: HOME, wrap: api => ({ ...api, openExternal: async path => { opened.push(path); } }) });
+    await openKey(app);
+    fireEvent.change(screen.getByLabelText("Dateiname"), { target: { value: "*" } });
+    await app.user.click(screen.getByLabelText("In Archiven suchen"));
+    await app.user.click(screen.getByRole("button", { name: "Suche starten" }));
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0).length).toBeGreaterThan(5));
+    const index = visibleEntries(state(app), 0).findIndex(e => e.kind === "file" && e.name.includes("!"));
+    expect(index).toBeGreaterThan(-1);
+    const hit = visibleEntries(state(app), 0)[index]!;
+    act(() => app.runtime.controller.clickRow(0, index, { ctrl: false, shift: false }));
+    expect(screen.getByRole("button", { name: /F4/ })).toBeDisabled();
+    await app.user.keyboard("{F4}");
+    expect(opened).toEqual([]);
+    await app.user.keyboard("{Backspace}");
+    await waitFor(() => expect(tabPath(app)).toBe(hit.hit!.dir));
+    expect(app.focused(0)).toBe(hit.hit!.label);
+  });
+
+  test("Nichts gefunden: Hinweis statt leerer Liste", async () => {
+    const app = await results("*.gibtsnicht");
+    expect(within(app.pane(0)).getByText("Nichts gefunden")).toBeInTheDocument();
+  });
+
+  test("Abbrechen zeigt Teiltreffer und den Grund", async () => {
+    const app = await setupApp({ left: HOME });
+    await startSearch(app, "*");
+    await act(async () => { await app.scheduler.step(); await app.scheduler.step(); });
+    await app.user.click(within(app.pane(0)).getByRole("button", { name: "Suche abbrechen" }));
+    await app.runJobs();
+    expect(await within(app.pane(0)).findByText(/Suche abgebrochen/)).toBeInTheDocument();
+    expect(app.names(0).length).toBeGreaterThan(0);
+    await expectAllSlotsFree(app);
+  });
+
+  test("vor dem Start abgebrochen (Kern hat kein Ergebnis): Hinweis statt Fehler", async () => {
+    const app = await setupApp({ left: HOME, wrap: api => ({ ...api, searchPage: async () => { throw new CoreError("weg", "notFound"); } }) });
+    await startSearch(app, "*");
+    await app.user.click(within(app.pane(0)).getByRole("button", { name: "Suche abbrechen" }));
+    await app.runJobs();
+    expect(await within(app.pane(0)).findByText(/Suche abgebrochen/)).toBeInTheDocument();
+    expect(within(app.pane(0)).queryByRole("alert")).toBeNull();
+  });
+
+  test("Tab schließen bricht die laufende Suche ab: nach vieren startet die fünfte", async () => {
+    const app = await setupApp({ left: HOME });
+    for (let i = 0; i < 4; i++) {
+      await startSearch(app, "*");
+      await app.user.keyboard("{Control>}w{/Control}");
+      await waitFor(() => expect(state(app).searches).toEqual({}));
+    }
+    await app.runJobs();
+    await startSearch(app, "notizen*");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toEqual(["notizen.txt"]));
+    await expectAllSlotsFree(app);
+  });
+
+  test("ein kopierter Such-Tab hält das Ergebnis, bis beide geschlossen sind", async () => {
+    const app = await results("notizen*");
+    await app.user.keyboard("{Control>}t{/Control}");
+    await app.user.keyboard("{Control>}w{/Control}");
+    expect(app.names(0)).toEqual(["notizen.txt"]);
+    await app.user.keyboard("{Control>}w{/Control}");
+    await waitFor(() => expect(state(app).searches).toEqual({}));
+  });
+
+  test("„Suche ändern“ ist vorbelegt und ersetzt das Ergebnis im selben Tab; Strg+R sucht erneut", async () => {
+    const app = await results("notizen*");
+    const path = tabPath(app);
+    await app.user.click(within(app.pane(0)).getByRole("button", { name: "Suche ändern" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(`Suchen in: ${HOME}`);
+    expect(within(dialog).getByLabelText("Dateiname")).toHaveValue("notizen*");
+    fireEvent.change(within(dialog).getByLabelText("Dateiname"), { target: { value: "Datei2.txt" } });
+    await app.user.click(within(dialog).getByRole("button", { name: "Suche starten" }));
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toEqual(["Datei2.txt"]));
+    expect(tabPath(app)).toBe(path);
+    expect(state(app).windows[0].tabs).toHaveLength(2);
+    await app.base.makeDir(HOME, "neu");
+    await app.base.makeFile(`${HOME}/neu`, "Datei2.txt");
+    await app.user.keyboard("{Control>}r{/Control}");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toEqual(["Datei2.txt", "Datei2.txt"]));
+    await expectAllSlotsFree(app);
+  });
+
+  test("Such-Tabs landen nicht in der gespeicherten Sitzung und nicht in der Ordnerüberwachung", async () => {
+    const watched: string[][] = [];
+    const app = await results("notizen*", "", { wrap: api => ({ ...api, watch: paths => { watched.push([...paths]); return api.watch(paths); } }) });
+    await act(() => app.runtime.controller.saveNow());
+    const { settings } = await app.base.loadSettings();
+    expect(JSON.stringify(settings.session)).not.toContain("search:");
+    expect(watched.flat().some(p => p.startsWith("search:"))).toBe(false);
+  });
+});
+
+describe("Such-Tab ist nur lesend", () => {
+  // Record erzwingt Vollständigkeit: ein neuer Befehl muss hier eingeordnet werden, gesperrt ist er von selbst.
+  const ALL: Record<Exclude<Command, `bookmark${number}`>, "allowed" | "blocked"> = {
+    moveUp: "allowed", moveDown: "allowed", moveLeft: "allowed", moveRight: "allowed", extendLeft: "allowed", extendRight: "allowed",
+    home: "allowed", end: "allowed", pageUp: "allowed", pageDown: "allowed", extendUp: "allowed", extendDown: "allowed",
+    extendHome: "allowed", extendEnd: "allowed", extendPageUp: "allowed", extendPageDown: "allowed",
+    toggleSelection: "allowed", selectByPattern: "allowed", deselectByPattern: "allowed", invertSelection: "allowed", selectAll: "allowed", escape: "allowed",
+    open: "allowed", goUp: "allowed", view: "allowed", edit: "allowed", quickView: "allowed", compareFiles: "allowed",
+    newTab: "allowed", closeTab: "allowed", nextTab: "allowed", prevTab: "allowed", switchPane: "allowed", swapPanes: "allowed",
+    refresh: "allowed", search: "allowed", toggleHidden: "allowed", terminal: "allowed",
+    toggleSidebar: "allowed", toggleSidebarIcons: "allowed", focusSidebar: "allowed",
+    goBack: "blocked", goForward: "blocked", reviewCopy: "blocked", reviewMove: "blocked", copy: "blocked", move: "blocked",
+    rename: "blocked", multiRename: "blocked", sortRules: "blocked", pack: "blocked", compareDirs: "blocked",
+    makeDir: "blocked", makeFile: "blocked", trash: "blocked", deletePermanent: "blocked", pathInput: "blocked", undo: "blocked",
+  };
+  const blocked = (Object.keys(ALL) as (keyof typeof ALL)[]).filter(c => ALL[c] === "blocked");
+  /** Nichts geschah: kein API-Aufruf außer den von selbst laufenden, kein Dialog, kein Vergleich, dafür der Grund. */
+  function expectRefused(app: App, calls: string[], what: string, reason: string | RegExp = REASON) {
+    expect(calls.filter(c => !BACKGROUND.includes(c)), what).toEqual([]);
+    expect(state(app).dialog, what).toBeNull();
+    expect(state(app).compare, what).toBeNull();
+    expect(state(app).drag, what).toBeNull();
+    const last = state(app).toasts.at(-1)?.text ?? "";
+    expect(last, what).toMatch(reason);
+  }
+  const clearToasts = (app: App) => act(() => { for (const t of state(app).toasts) app.runtime.controller.removeToast(t.id); });
+
+  test("die Erlaubnisliste entspricht der Einordnung", () => {
+    expect([...SEARCH_COMMANDS].filter(c => !c.startsWith("bookmark")).sort()).toEqual((Object.keys(ALL) as (keyof typeof ALL)[]).filter(c => ALL[c] === "allowed").sort());
+  });
+
+  test("jeder andere Befehl wird abgelehnt und nennt den Grund", async () => {
+    const { calls, wrap } = recorder();
+    const app = await results("notizen*", "", { wrap });
+    await app.user.click(app.row(0, "notizen.txt"));
+    for (const command of blocked) {
+      clearToasts(app); calls.length = 0;
+      await act(async () => { app.runtime.controller.command(command); });
+      expectRefused(app, calls, command);
+      expect(state(app).pathEditing).toBeNull();
+    }
+  });
+
+  test("Tasten: F2, F5 bis F8, Entf, Strg+M, Strg+Z, Strg+D und Miniaturen", async () => {
+    const { calls, wrap } = recorder();
+    const app = await results("notizen*", "", { wrap });
+    await app.user.click(app.row(0, "notizen.txt"));
+    for (const keys of ["{F2}", "{F5}", "{F6}", "{F7}", "{F8}", "{Delete}", "{Shift>}{Delete}{/Shift}", "{Shift>}{F5}{/Shift}", "{Shift>}{F7}{/Shift}", "{Control>}m{/Control}", "{Control>}z{/Control}", "{Control>}d{/Control}", "{Control>}l{/Control}", "{Control>}{Shift>}p{/Shift}{/Control}", "{Control>}{Shift>}[Digit2]{/Shift}{/Control}"]) {
+      clearToasts(app); calls.length = 0;
+      await app.user.keyboard(keys);
+      expectRefused(app, calls, keys);
+    }
+    expect(state(app).settings.bookmarks).toEqual([]);
+    expect(state(app).view[0].mode).toBe("details");
+  });
+
+  test("direkt aufrufbare Funktionen prüfen selbst", async () => {
+    const { calls, wrap } = recorder();
+    const app = await results("notizen*;*.tar.gz", "", { wrap });
+    const c = app.runtime.controller;
+    const archive = visibleEntries(state(app), 0).findIndex(e => e.name.endsWith(".tar.gz"));
+    act(() => c.clickRow(0, archive, { ctrl: false, shift: false }));
+    const direct: Record<string, () => unknown> = {
+      copy: () => c.openTransfer("copy", 0), move: () => c.openTransfer("move", 0), copyInto: () => c.openTransfer("copy", 0, DOCS), review: () => c.openTransfer("copy", 0, DOCS, true),
+      multiRename: () => c.openMultiRename(0), pack: () => c.openPack(0), duplicate: () => c.duplicate(0),
+      extract: () => c.extractArchiveFile(0), extractHere: () => c.extractArchiveFile(0, true), trash: () => c.trashSelection(), rename: () => c.openRename(),
+      pin: () => c.togglePin(0), usage: () => c.openTool("usage"), thumbs: () => c.setViewMode(0, "thumbs"), size: () => c.setThumbSize(0, "l"), step: () => c.stepThumbSize(0, 1),
+      lock: () => c.toggleTabLock(0, 1),
+    };
+    for (const [name, run] of Object.entries(direct)) {
+      clearToasts(app); calls.length = 0;
+      await act(async () => { await run(); });
+      expectRefused(app, calls, name);
+    }
+    expect(c.canMultiRename(0)).toBe(false);
+    expect(c.canPack(0)).toBe(false);
+    expect(c.canSort(0)).toBe(false);
+    act(() => c.openSort(0));
+    expect(state(app).dialog).toBeNull();
+    expect(c.bookmarkTarget(0)).toBeNull();
+  });
+
+  test("Ziehen beginnt nicht, auch nicht auf einen Ort oder nach außen", async () => {
+    const { calls, wrap } = recorder();
+    const app = await results("notizen*", "", { wrap });
+    const row = app.row(0, "notizen.txt");
+    expect(row).toHaveAttribute("draggable", "false");
+    calls.length = 0;
+    act(() => { expect(app.runtime.controller.dragStart(0, 0)).toEqual([]); });
+    act(() => app.runtime.controller.drop(1, false));
+    act(() => app.runtime.controller.dropOnPlace("home", false));
+    expect(calls).toEqual([]);
+    expect(state(app)).toMatchObject({ drag: null, dialog: null });
+  });
+
+  test("das Suchergebnis ist nie Ziel: F5/F6, Ablegen von innen und außen, Packen", async () => {
+    const { calls, wrap } = recorder();
+    const app = await results("Dokumente;notizen*", "", { wrap });
+    const c = app.runtime.controller;
+    act(() => c.clickRow(1, visibleEntries(state(app), 1).findIndex(e => e.kind === "file"), { ctrl: false, shift: false }));
+    const folder = visibleEntries(state(app), 0).findIndex(e => e.kind === "dir");
+    const tries: Record<string, () => unknown> = {
+      F5: () => c.command("copy"), F6: () => c.command("move"), review: () => c.command("reviewCopy"), pack: () => c.command("pack"),
+      drop: () => { c.dragStart(1, 1); c.drop(0, false); }, external: () => c.dropPaths([`${DOWNLOADS}/x`], tabPath(app)),
+    };
+    for (const [name, run] of Object.entries(tries)) {
+      clearToasts(app); calls.length = 0;
+      await act(async () => { await run(); });
+      expect(calls.filter(x => !BACKGROUND.includes(x)), name).toEqual([]);
+      expect(state(app).dialog, name).toBeNull();
+      expect(state(app).toasts.at(-1)?.text, name).toBe(NO_TARGET);
+    }
+    act(() => { c.dragStart(1, 1); });
+    expect(c.dragOverFolder(0, folder, false, 0, 0)).toBe(false);
+    expect(c.dropOnFolder(0, folder, false)).toBe(false);
+    act(() => c.dragEnd());
+    clearToasts(app); calls.length = 0;
+    act(() => c.command("compareDirs"));
+    expectRefused(app, calls, "compareDirs", REASON);
+    for (const name of [/F5/, /F6/]) expect(screen.getByRole("button", { name })).toBeDisabled();
+  });
+
+  test("F-Leiste: nur Ansehen und Bearbeiten sind frei", async () => {
+    const app = await results("notizen*");
+    const bar = screen.getByRole("toolbar", { name: "Funktionstasten" });
+    const free = within(bar).getAllByRole("button").filter(b => !(b as HTMLButtonElement).disabled).map(b => b.querySelector("kbd")!.textContent);
+    expect(free).toEqual(["F3", "F4"]);
+    expect(within(bar).getByRole("button", { name: /F5/ })).toHaveAttribute("title", REASON);
+    expect(app.names(0)).toEqual(["notizen.txt"]);
+  });
+
+  test("Kontextmenü: erlaubte Einträge frei, der Rest gesperrt mit Grund", async () => {
+    const app = await results("notizen*;*.tar.gz");
+    for (const name of ["notizen.txt", app.names(0).find(n => n.endsWith(".tar.gz"))!]) {
+      fireEvent.contextMenu(app.row(0, name));
+      const items = within(screen.getByRole("menu")).getAllByRole("menuitem");
+      const free = items.filter(i => !(i as HTMLButtonElement).disabled).map(i => i.getAttribute("aria-label"));
+      // „Dateien vergleichen“ erscheint nur, wenn drüben auch eine Datei gewählt ist.
+      expect(free.filter(l => l !== "Dateien vergleichen …")).toEqual(["Öffnen", "Im Ordner zeigen", "Ansehen", "Bearbeiten", "Pfad kopieren", "Eigenschaften"]);
+      for (const item of items.filter(i => (i as HTMLButtonElement).disabled)) expect(item).toHaveTextContent(REASON);
+      await app.user.keyboard("{Escape}");
+    }
+    fireEvent.contextMenu(within(app.pane(0)).getByRole("grid"));
+    expect(screen.getAllByRole("menuitem").filter(i => !(i as HTMLButtonElement).disabled).map(i => i.getAttribute("aria-label"))).toEqual(["Alles auswählen", "Erneut suchen", "Suche ändern"]);
+  });
+
+  test("Befehlspalette: jeder freigegebene Eintrag ist erlaubt oder berührt keine Treffer", async () => {
+    const app = await results("notizen*");
+    await app.user.click(app.row(0, "notizen.txt"));
+    const commands = createCommands(state(app), app.runtime.controller, app.runtime.controller.tr, () => {});
+    const free = commands.filter(c => c.enabled(state(app)) && c.group === "actions").map(c => c.id).filter(id => !id.startsWith("theme:"));
+    expect(free.sort()).toEqual(["closeTab", "connections", "focusSidebar", "history", "import", "new", "newTab", "quickView", "search", "settings", "swapPanes", "system", "terminal", "toggleHidden", "toggleSidebar", "toggleSidebarIcons", "view:clear", "whatsNew"].sort());
+    expect(commands.find(c => c.group === "tabs" && c.title.includes("Suche: notizen*"))).toBeDefined();
+    await app.user.click(screen.getByRole("button", { name: "Werkzeuge" }));
+    expect(screen.getByRole("menuitem", { name: /Speicherbelegung/ }).outerHTML).toContain(REASON);
+  });
+
+  test("nach dem Wechsel in ein normales Fenster geht alles wieder", async () => {
+    const app = await results("notizen*");
+    await app.user.click(within(app.pane(0)).getByRole("tab", { name: "demo" }));
+    await waitFor(() => expect(app.names(0)).toContain("Dokumente"));
+    await app.user.click(app.row(0, "Dokumente"));
+    await app.user.keyboard("{F5}");
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { extension, fileGroup, type KindOverrides } from "./fileGroup";
+import { entryLabel, extension, fileGroup, type KindOverrides } from "./fileGroup";
 import type { FilterChips } from "../ipc/types";
 import type { Entry } from "../ipc/types";
 
@@ -61,8 +61,8 @@ export function filterEntries<T extends Entry>(entries: readonly T[], text: stri
     if (entry.hidden && !showHidden) return false;
     if (!matchesChips(entry, chips, now, kinds)) return false;
     if (parts.length === 0) return true;
-    const lower = entry.name.toLowerCase();
-    return parts.some((part) => (hasWildcard(part) ? globMatch(entry.name, part) : lower.includes(part.toLowerCase())));
+    const lower = entryLabel(entry).toLowerCase();
+    return parts.some((part) => (hasWildcard(part) ? globMatch(entryLabel(entry), part) : lower.includes(part.toLowerCase())));
   });
 }
 
@@ -73,7 +73,7 @@ export function parseExtensions(text: string): string[] {
 export const validExtensions = (values: string[]): boolean => values.length <= 20 && values.every(v => [...v].length >= 1 && [...v].length <= 16 && !/[\s,./\\]/u.test(v));
 function matchesChips(entry: Entry, chips: FilterChips, now: number, kinds?: KindOverrides): boolean {
   if (chips.groups?.length && !chips.groups.includes(fileGroup(entry, kinds))) return false;
-  if (chips.extensions?.length && !chips.extensions.some(ext => ext.toLowerCase() === extension(entry.name))) return false;
+  if (chips.extensions?.length && !chips.extensions.some(ext => ext.toLowerCase() === extension(entryLabel(entry)))) return false;
   if (chips.size) {
     if (fileGroup(entry) === "folder") return false;
     const mib = entry.size / 1048576;

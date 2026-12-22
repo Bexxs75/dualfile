@@ -14,6 +14,8 @@ export const GROUP_EXTENSIONS = {
   data: "db sqlite sqlite3 db3 mdb accdb parquet avro feather arrow h5 hdf5 npy npz pkl pickle dat bin",
   program: "exe msi dll so dylib apk aab ipa deb rpm appimage dmg pkg jar war snap",
 } as const;
+/** Dateiname eines Eintrags; im Suchergebnis ist `name` der volle Pfad. */
+export const entryLabel = (entry: Entry): string => entry.hit?.label ?? entry.name;
 export function extension(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
@@ -25,5 +27,5 @@ export const kindStamp = (entry: Entry): string => `${entry.size}:${entry.modifi
 export function fileGroup(entry: Entry, kinds?: KindOverrides): FileGroup {
   if (entry.kind === "dir" || (entry.kind === "symlink" && entry.targetKind === "dir")) return "folder";
   const detected = entry.kind === "file" ? kinds?.get(entry.name) : undefined;
-  return detected?.stamp === kindStamp(entry) ? detected.kind : groupsByExtension.get(extension(entry.name)) ?? "other";
+  return detected?.stamp === kindStamp(entry) ? detected.kind : groupsByExtension.get(extension(entryLabel(entry))) ?? "other";
 }

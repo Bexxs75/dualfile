@@ -98,8 +98,11 @@ function normalizeLocal(path: string): string {
 export const TRASH_PATH = "trash:";
 export const isTrashPath = (path: string): boolean => path === TRASH_PATH;
 
+/** Scheinpfad eines Such-Tabs (`search:1`); nie ein echter Ordner, geht nie an den Kern. */
+export const isSearchPath = (path: string): boolean => path.startsWith("search:");
+
 export function normalizePath(path: string): string {
-  if (isTrashPath(path)) return path;
+  if (isTrashPath(path) || isSearchPath(path)) return path;
   // Bei gespeicherten Profilen gehört der Schrägstrich in „conn:id!/“ zur Wurzel.
   const profile = /^(conn:[^!]+!)(\/.*)$/.exec(path);
   if (profile) return profile[1] + normalizeLocal(profile[2]!);
@@ -142,6 +145,7 @@ export function baseName(path: string): string {
 }
 
 export function joinPath(dir: string, name: string): string {
+  if (isSearchPath(dir)) return name; // ein Treffer trägt seinen vollen Pfad als Namen
   const parsed = parseArchivePath(dir);
   if (parsed) return formatArchivePath(normalizePath(parsed.outer), joinPath(parsed.inner, name));
   const norm = normalizeLocal(dir);

@@ -17,6 +17,8 @@ export interface LogInfo {
 export type LogLevel = "error" | "warn" | "info";
 
 export interface Entry {
+  /** Nur im Suchergebnis: `name` ist dort der volle Pfad (eindeutig über Ordner hinweg), `label` der Dateiname. */
+  hit?: { label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
   name: string;
   kind: EntryKind;
   /** Optional target metadata; absent when the backend only knows the link itself. */

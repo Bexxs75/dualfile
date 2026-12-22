@@ -1,10 +1,10 @@
 import type { Controller } from "./controller";
-import { searchBlock } from "./search";
+import { SEARCH_COMMANDS, searchBlock, searchLabel } from "./search";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
 import { menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
-import { isArchivePath, isTrashPath } from "../state/paths";
+import { isArchivePath, isSearchPath, isTrashPath } from "../state/paths";
 
 export type ToolKind = "usage" | "dupes" | "similar";
 export interface PaletteCommand {
@@ -17,6 +17,8 @@ export interface PaletteCommand {
   execute: () => void;
 }
 const ready = (s: AppState) => !s.listings[s.active].loading && !s.listings[s.active].error;
+const inSearch = (s: AppState, w = s.active) => isSearchPath(activeTabOf(s, w).path);
+const notTarget = (s: AppState) => { const { path } = activeTabOf(s, s.active === 0 ? 1 : 0); return isArchivePath(path) || isSearchPath(path); };
 const writable = (s: AppState) => ready(s) && !isArchivePath(activeTabOf(s, s.active).path);
 const selected = (s: AppState) => {
   const selection = activeTabOf(s, s.active).selection;
@@ -27,7 +29,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   const add = (id: string, key: TranslationKey, icon: IconName, shortcut: string, execute: () => void, enabled: PaletteCommand["enabled"] = () => true) => {
     result.push({ id, title: tr(key), icon, shortcut, group: "actions", execute, enabled });
   };
-  const command = (id: Command, key: TranslationKey, icon: IconName, enabled?: PaletteCommand["enabled"]) => add(id, key, icon, menuShortcut(id, state.settings.keybindings, state.settings.language), () => controller.command(id), enabled);
+  const command = (id: Command, key: TranslationKey, icon: IconName, enabled?: PaletteCommand["enabled"]) => add(id, key, icon, menuShortcut(id, state.settings.keybindings, state.settings.language), () => controller.command(id), s => (SEARCH_COMMANDS.has(id) || !inSearch(s)) && (enabled?.(s) ?? true));
   command("toggleSidebar", "sidebar.toggle", "sidebar");
   command("toggleSidebarIcons", "sidebar.toggleIcons", "sidebar");
   command("focusSidebar", "sidebar.focus", "sidebar");
@@ -39,8 +41,8 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   command("quickView", "menu.view.quickView", "preview");
   command("newTab", "action.newTab", "plus");
   command("closeTab", "action.closeTab", "close", s => s.windows[s.active].tabs.length > 1);
-  command("copy", "action.copy", "copy", s => selected(s) && !isArchivePath(activeTabOf(s, s.active === 0 ? 1 : 0).path));
-  command("move", "action.move", "swap", s => selected(s) && writable(s) && !isArchivePath(activeTabOf(s, s.active === 0 ? 1 : 0).path));
+  command("copy", "action.copy", "copy", s => selected(s) && !notTarget(s));
+  command("move", "action.move", "swap", s => selected(s) && writable(s) && !notTarget(s));
   command("trash", "action.trash", "close", s => selected(s) && writable(s));
   command("rename", "action.rename", "edit", s => writable(s) && !!focusedEntry(s, s.active) && focusedEntry(s, s.active)?.name !== "..");
   command("makeDir", "action.newFolder", "dir", writable);
@@ -48,9 +50,9 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   command("sortRules", "action.sortRules", "dir", s => controller.canSort(s.active));
   command("multiRename", "action.multiRename", "rename", s => selected(s) && writable(s));
   command("compareDirs", "action.compareDirs", "compare");
-  add("usage", "space.button", "disk", "", () => openTool("usage"));
-  add("dupes", "dupes.title", "copy", "", () => openTool("dupes"));
-  add("similar", "similar.title", "images", "", () => openTool("similar"));
+  add("usage", "space.button", "disk", "", () => openTool("usage"), s => !inSearch(s));
+  add("dupes", "dupes.title", "copy", "", () => openTool("dupes"), s => !inSearch(s));
+  add("similar", "similar.title", "images", "", () => openTool("similar"), s => !inSearch(s));
   add("history", "undo.history", "history", "Ctrl+Shift+Z", () => controller.openDialog({ kind: "history" }));
   add("whatsNew", "whatsNew.title", "history", "", () => controller.openWhatsNew(), s => s.outcome.kind !== "newerVersion");
   add("settings", "menu.view.settings", "settings", "Ctrl+,", () => controller.openSettings());
@@ -61,7 +63,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
     add(action, key, "import", "", () => controller.openDialog({ kind: "connections", entry: { action } }));
   }
   // Ansicht (#43): gilt für das aktive Fenster.
-  const inList = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
+  const inList = (s: AppState) => !inSearch(s) && !isTrashPath(activeTabOf(s, s.active).path);
   const view = (id: string, key: TranslationKey, icon: IconName, kind: ViewKey | null, execute: () => void) =>
     add(id, key, icon, kind ? viewShortcut(kind, state.settings.language) : "", execute, inList);
   view("view:thumbs", "view.cmd.thumbs", "grid", "thumbs", () => controller.setViewMode(state.active, "thumbs"));
@@ -88,7 +90,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
     execute: () => { if (connected && profile.protocol === "system") void controller.unmountPlace(`conn:${profile.id}`); else controller.openDialog({ kind: "connections", entry: { action: connected ? "disconnect" : "connect", profile } }); },
   });
   for (const w of [0, 1] as const) state.windows[w].tabs.forEach((tab, index) => result.push({
-    id: `tab:${w}:${index}:${tab.path}`, title: `${tr("palette.tab")}: ${tab.path} (${w + 1} · ${index + 1})`, icon: "dir", shortcut: "", group: "tabs", enabled: () => true,
+    id: `tab:${w}:${index}:${tab.path}`, title: `${tr("palette.tab")}: ${isSearchPath(tab.path) ? searchLabel(state.searches[tab.path], tr) : tab.path} (${w + 1} · ${index + 1})`, icon: "dir", shortcut: "", group: "tabs", enabled: () => true,
     execute: () => { controller.setActive(w); controller.selectTab(w, index); },
   }));
   return result;

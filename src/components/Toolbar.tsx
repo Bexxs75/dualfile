@@ -6,7 +6,7 @@ import { SimilarDialog } from "./dialogs/SimilarDialog";
 import { UsageDialog, DupesDialog } from "./dialogs/SpaceDialogs";
 import { useAppState, useController, useT } from "../app/context";
 import { activeTabOf } from "../app/state";
-import { isArchivePath, parseRemotePath } from "../state/paths";
+import { isArchivePath, isSearchPath, parseRemotePath } from "../state/paths";
 import { Icon, type IconName } from "./Icon";
 import { TerminalShortcutHint } from "./ShortcutHint";
 import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
@@ -52,7 +52,7 @@ export function Toolbar() {
   const tool = (id: string): HeaderMenuItem => {
     const command = commands.find(c => c.id === id)!;
     return { label: command.title, icon: command.icon, hint: command.shortcut, action: command.execute,
-      disabled: !command.enabled(state), reason: tr((id === "search" && searchBlock(path)) || (isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select")) };
+      disabled: !command.enabled(state), reason: tr((id === "search" && searchBlock(path)) || (isSearchPath(path) ? "search.reasonReadonly" : isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select")) };
   };
   const tools: HeaderMenuItem[] = [
     tool("search"), { kind: "separator" },

@@ -1,5 +1,5 @@
 import type { TabState, WindowSession } from "../ipc/types";
-import { normalizePath, parentPath } from "./paths";
+import { isSearchPath, normalizePath, parentPath } from "./paths";
 import { createSelection, type SelectionState } from "./selection";
 
 /** Ein Tab: persistierbarer Teil (`TabState`) plus flüchtiger Zustand (Auswahl, Verlauf). */
@@ -63,7 +63,9 @@ export const findTab = (w: WindowState, path: string): number => {
 
 /** A fresh tab (no history, no lock) for `path`, right next to the active one, becomes active. */
 export function openFolderTab(w: WindowState, path: string): WindowState {
-  const tabs = [...w.tabs.slice(0, w.activeTab + 1), createTab(path, activeTab(w).sort), ...w.tabs.slice(w.activeTab + 1)];
+  // Die Spalten eines Suchergebnisses gibt es in einem Ordner nicht.
+  const sort = isSearchPath(activeTab(w).path) ? undefined : activeTab(w).sort;
+  const tabs = [...w.tabs.slice(0, w.activeTab + 1), createTab(path, sort), ...w.tabs.slice(w.activeTab + 1)];
   return { tabs, activeTab: w.activeTab + 1 };
 }
 
@@ -178,7 +180,7 @@ export const setSelection = (w: WindowState, selection: SelectionState): WindowS
 
 // Direct server addresses may carry user and host names and are refused by the core when
 // saving; saved connections (`conn:`) and local folders are kept.
-const UNSAVED_PATH = /^(ftp|sftp|smb|webdav|plugin|trash):/;
+const UNSAVED_PATH = /^(ftp|sftp|smb|webdav|plugin|trash|search):/;
 
 export function toSession(w: WindowState): WindowSession {
   const kept = w.tabs.filter((tab) => !UNSAVED_PATH.test(tab.path));

@@ -1,7 +1,10 @@
 import type { Settings } from "../ipc/types";
 import type { Entry } from "../ipc/types";
+import { entryLabel } from "./fileGroup";
 
-export type SortKey = "name" | "size" | "type" | "modified" | "permissions" | "uid" | "gid";
+export type SortKey = "name" | "size" | "type" | "modified" | "permissions" | "uid" | "gid"
+  /** Nur im Suchergebnis: Ordner und Fundstelle. */
+  | "folder" | "match";
 export type SortDirection = "asc" | "desc";
 export interface SortSpec {
   key: SortKey;
@@ -37,11 +40,15 @@ function compareNumbers(a: number | null, b: number | null): number {
 function compareByKey(a: Entry, b: Entry, key: SortKey): number {
   switch (key) {
     case "name":
-      return naturalCompare(a.name, b.name);
+      return naturalCompare(entryLabel(a), entryLabel(b));
+    case "folder":
+      return naturalCompare(a.hit?.dir ?? "", b.hit?.dir ?? "") || naturalCompare(entryLabel(a), entryLabel(b));
+    case "match":
+      return naturalCompare(a.hit?.excerpt?.trim() ?? "", b.hit?.excerpt?.trim() ?? "");
     case "size":
       return compareNumbers(a.size, b.size);
     case "type":
-      return naturalCompare(fileType(a.name), fileType(b.name));
+      return naturalCompare(fileType(entryLabel(a)), fileType(entryLabel(b)));
     case "permissions":
       return compareNumbers(a.mode === null ? null : a.mode & 0o7777, b.mode === null ? null : b.mode & 0o7777);
     case "uid":
@@ -72,7 +79,7 @@ export function sortEntries<T extends Entry>(
       if (group(a.entry) === 0) return a.index - b.index;
       const dirWithoutMeaning = group(a.entry) === 1 && (key === "size" || key === "type");
       const result = dirWithoutMeaning
-        ? naturalCompare(a.entry.name, b.entry.name)
+        ? naturalCompare(entryLabel(a.entry), entryLabel(b.entry))
         : sign * compareByKey(a.entry, b.entry, key);
       // Gleichstand: Eingabereihenfolge (stabil, unabhängig von der Engine).
       return result !== 0 ? result : a.index - b.index;
@@ -82,7 +89,7 @@ export function sortEntries<T extends Entry>(
 
 /** Sitzungsstring → Spezifikation; Ungültiges ergibt die Standardsortierung. */
 export function parseSort(value: string): SortSpec {
-  const match = /^(name|size|type|modified|permissions|uid|gid)(?::(asc|desc))?$/.exec(value);
+  const match = /^(name|size|type|modified|permissions|uid|gid|folder|match)(?::(asc|desc))?$/.exec(value);
   if (!match) return { ...DEFAULT_SORT };
   return { key: match[1] as SortKey, direction: (match[2] as SortDirection | undefined) ?? "asc" };
 }
