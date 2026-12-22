@@ -1012,3 +1012,7 @@ html.editor-window-root body { padding: 0; }
 .toolbar-dialog footer .own-new { margin-right: auto; }
 .own-removed { align-self: center; }
 .toasts.own-undo { position: fixed; bottom: 44px; }
+
+/* Leerzeichen gehören zum Dateinamen: nie zusammenziehen, auch nicht an der Kürzungsstelle zwischen .nm-start und .nm-end. */
+.row .nm, .row .lt, .list.hits .row > .fo, .tile .tn, .tab button, .crumb-path button, .quick-path, .search-what, .sidebar-entry .place-name, .drag-hint .drag-name, .job-name, .plan-row > [role="gridcell"] { white-space: pre; }
+.names li, .props dd, .dlg code, .dlg .body p, .plan-preview p, .tbl td.old, .tbl td.new, .job-errors li, .toast, .undo-toast > span, .undo-label, .undo-history li li, .space-path, .space-row > span, .space-dialog nav button, .space-dialog li, .dupe-entry span { white-space: pre-wrap; }

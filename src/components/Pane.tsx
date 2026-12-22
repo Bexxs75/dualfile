@@ -7,7 +7,7 @@ import { useAppState, useController, useLanguage, useRuntime, useT } from "../ap
 import { realFolder, searchLabel } from "../app/search";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } from "../app/state";
 import { formatBytes } from "../i18n";
-import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isSearchPath, isTrashPath, lockedCrumb, parseRemotePath } from "../state/paths";
+import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isSearchPath, isTrashPath, lockedCrumb, parseRemotePath, oneLine } from "../state/paths";
 import { historyTarget } from "../state/tabs";
 import { summary } from "../state/selection";
 import { SystemMountBanner } from "./SystemMountBanner";
@@ -66,7 +66,7 @@ function Tabs({ w }: { w: WinIdx }) {
               {searchTab ? <Icon name="search" className="tab-remote" /> : null}
               {trashTab ? <Icon name="trash" className="tab-remote" /> : null}
               {tab.lockRoot ? <Icon name="pin" className="tab-remote" /> : null}
-              {label}
+              {oneLine(label)}
             </button>
             {windowState.tabs.length > 1 ? (
               <button
@@ -258,7 +258,7 @@ function PathBar({ w }: { w: WinIdx }) {
                   event.stopPropagation();
                 }}
               >
-                {locked ? <><Icon name="pin" size={12} /><span className="crumb-name">{crumb.label}</span></> : crumb.label}
+                {locked ? <><Icon name="pin" size={12} /><span className="crumb-name">{oneLine(crumb.label)}</span></> : oneLine(crumb.label)}
               </button>
             </span>;
           })}

@@ -5,7 +5,7 @@ import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { activeTabOf, visibleEntries, type AppState, type WinIdx } from "../app/state";
 import { formatBytes, formatDate } from "../i18n";
 import type { Entry } from "../ipc/types";
-import { displayPath } from "../state/paths";
+import { displayPath, oneLine } from "../state/paths";
 import { menuShortcut } from "../state/keymap";
 import { summary } from "../state/selection";
 import { visibleSort, type SortKey } from "../state/sort";
@@ -89,8 +89,8 @@ function Row({ w, index, entry, root, content, selected, current }: { w: WinIdx;
   const date = formatDate(entry.modified, language);
   return <div id={rowId(w, index)} role="row" aria-rowindex={index + 2} aria-selected={selected}
     className={`row tv${entry.kind === "dir" ? " d" : ""}${selected ? " sel" : ""}${current ? " cur" : ""}`} {...interaction}>
-    <span role="gridcell" className="fo" title={dir}><bdi>{relativeDir(displayPath(root, connections), dir)}</bdi></span>
-    <span role="gridcell" className="n"><EntryIcon entry={{ ...entry, name: hit.label }} /><span className="nm" title={hit.label}><span className="nm-start">{hit.label}</span></span></span>
+    <span role="gridcell" className="fo" title={dir}><bdi>{oneLine(relativeDir(displayPath(root, connections), dir))}</bdi></span>
+    <span role="gridcell" className="n"><EntryIcon entry={{ ...entry, name: hit.label }} /><span className="nm" title={hit.label}><span className="nm-start">{oneLine(hit.label)}</span></span></span>
     <span role="gridcell" className="num c-size">{entry.kind === "dir" ? "" : formatBytes(entry.size, language)}</span>
     <span role="gridcell" className="dt c-date" title={date}><span className="long">{date}</span><span className="short">{date.split(/[ ,]/)[0]}</span></span>
     {content ? <span role="gridcell" className="mt" title={hit.excerpt?.trim()}><Match hit={hit} /></span> : null}

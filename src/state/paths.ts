@@ -212,3 +212,6 @@ export function extensionOnlyReason(path: string): "remote" | "archive" | "trash
   if (parseRemotePath(path)) return "remote";
   if (!path.startsWith("/")) return "unknown";
 }
+
+/** Name für eine einzeilige Anzeige: Leerzeichen bleiben, ein Zeilenumbruch im Namen wird zum Leerzeichen. */
+export const oneLine = (name: string): string => name.replace(/[\r\n]/g, " ");

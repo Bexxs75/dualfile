@@ -5,6 +5,7 @@ import { formatBytes, formatDate } from "../i18n";
 import type { TrashEntry } from "../ipc/types";
 import { ListBody } from "./ListBody";
 import { Icon } from "./Icon";
+import { oneLine } from "../state/paths";
 
 const COLUMNS = "minmax(0, 1.6fr) minmax(0, 1.6fr) 130px 80px";
 
@@ -109,7 +110,7 @@ export function TrashView({ w }: { w: WinIdx }) {
               style={{ "--df-cols": COLUMNS } as React.CSSProperties}
               onClick={event => pick(index, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "single")}
               onContextMenu={event => onContextMenu(event, index)}>
-              <span role="gridcell" className="n"><Icon name={entry.isDir ? "dir" : "file"} /><span className="nm" title={entry.name}>{entry.name}</span></span>
+              <span role="gridcell" className="n"><Icon name={entry.isDir ? "dir" : "file"} /><span className="nm" title={entry.name}>{oneLine(entry.name)}</span></span>
               <span role="gridcell" className="dt orig" title={entry.originalParent}><bdi>{entry.originalParent}</bdi></span>
               <span role="gridcell" className="dt tabular-nums">{formatDate(entry.deletedAt === null ? null : entry.deletedAt * 1000, language)}</span>
               <span role="gridcell" className="num tabular-nums">{entry.size === null ? "" : formatBytes(entry.size, language)}</span>
