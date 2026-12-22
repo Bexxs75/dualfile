@@ -123,6 +123,9 @@ pub struct SearchOptions {
     /// The text is a regular expression (otherwise a literal).
     pub text_regex: bool,
     pub text_case_sensitive: bool,
+    /// Text search: stop reading a file after its first match (one hit per file). Unlike
+    /// `max_hits_per_file` this is a choice, so the result stays complete.
+    pub first_match_only: bool,
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
     /// Files without a modification time never match a date filter.
@@ -149,6 +152,7 @@ impl Default for SearchOptions {
             text: None,
             text_regex: false,
             text_case_sensitive: false,
+            first_match_only: false,
             min_size: None,
             max_size: None,
             modified_after: None,
@@ -167,6 +171,7 @@ pub struct SearchHit {
     pub path: VPath,
     pub kind: EntryKind,
     pub size: u64,
+    pub modified: Option<SystemTime>,
     /// Text hits: 1-based line number and a shortened extract of the line (plain text,
     /// control characters replaced). `None` for name hits.
     pub line: Option<u64>,
@@ -498,6 +503,7 @@ impl Searcher<'_> {
             path,
             kind: entry.kind,
             size: entry.size,
+            modified: entry.modified,
             line: None,
             excerpt: None,
             match_start: 0,
@@ -862,6 +868,7 @@ impl Searcher<'_> {
             path: path.clone(),
             kind: EntryKind::File,
             size: entry.size,
+            modified: entry.modified,
             line: Some(number),
             excerpt: Some(shown),
             match_start: start,
@@ -870,7 +877,7 @@ impl Searcher<'_> {
             return false;
         }
         *hits_in_file += 1;
-        !self.should_stop()
+        !self.opts.first_match_only && !self.should_stop()
     }
 }
 

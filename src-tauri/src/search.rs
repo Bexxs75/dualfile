@@ -2,7 +2,7 @@
 //! store that keeps finished results on the Rust side. The UI only ever holds the number
 //! (job number = result id); the hits stay here and are fetched in pages.
 
-use crate::convert::{kind_name, vpath_text, UiError};
+use crate::convert::{kind_name, millis, vpath_text, UiError};
 use dualfile_core::search::{
     NameMode, SearchHit, SearchLimits, SearchOptions, SearchResult, StopReason, MAX_PATTERN_BYTES,
 };
@@ -40,6 +40,8 @@ pub struct SearchOptionsDto {
     pub text: Option<String>,
     pub text_regex: bool,
     pub text_case_sensitive: bool,
+    /// One hit per file: its first match.
+    pub first_match_only: bool,
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
     /// Milliseconds since 1970.
@@ -62,6 +64,7 @@ impl Default for SearchOptionsDto {
             text: None,
             text_regex: false,
             text_case_sensitive: false,
+            first_match_only: false,
             min_size: None,
             max_size: None,
             modified_after: None,
@@ -124,6 +127,7 @@ impl SearchOptionsDto {
             text: self.text.clone(),
             text_regex: self.text_regex,
             text_case_sensitive: self.text_case_sensitive,
+            first_match_only: self.first_match_only,
             min_size: self.min_size,
             max_size: self.max_size,
             modified_after: self.modified_after.map(time_of),
@@ -153,6 +157,8 @@ pub struct SearchHitDto {
     pub path: String,
     pub kind: &'static str,
     pub size: u64,
+    /// Milliseconds since 1970.
+    pub modified: Option<i64>,
     /// 1-based line number of a text hit; `None` for a name hit.
     pub line: Option<u64>,
     pub excerpt: Option<String>,
@@ -166,6 +172,7 @@ fn hit_dto(hit: &SearchHit) -> SearchHitDto {
         path: vpath_text(&hit.path),
         kind: kind_name(hit.kind),
         size: hit.size,
+        modified: hit.modified.map(millis),
         line: hit.line,
         excerpt: hit.excerpt.clone(),
         match_start: hit.match_start,
@@ -383,5 +390,25 @@ mod tests {
             serde_json::from_str(r#"{"text":"x","textRegex":true,"inArchives":true}"#).unwrap();
         assert!(parsed.text_regex && parsed.in_archives && parsed.recursive);
         assert_eq!(parsed.archive_depth, 1);
+        assert!(!parsed.to_core().unwrap().first_match_only);
+        let first: SearchOptionsDto =
+            serde_json::from_str(r#"{"text":"x","firstMatchOnly":true}"#).unwrap();
+        assert!(first.to_core().unwrap().first_match_only);
+    }
+
+    #[test]
+    fn hits_send_the_modification_time_in_milliseconds() {
+        let hit = SearchHit {
+            path: VPath::local("/a.txt").unwrap(),
+            kind: dualfile_core::vfs::EntryKind::File,
+            size: 1,
+            modified: Some(UNIX_EPOCH + Duration::from_millis(1500)),
+            line: None,
+            excerpt: None,
+            match_start: 0,
+            match_len: 0,
+        };
+        let json = serde_json::to_value(hit_dto(&hit)).unwrap();
+        assert_eq!(json["modified"], 1500);
     }
 }
