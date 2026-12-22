@@ -1310,3 +1310,27 @@ fn verified_resume_hashes_existing_prefix_and_detects_corruption() {
         }
     }
 }
+
+#[test]
+fn moving_checks_a_resumed_upload_even_without_a_verify_mode() {
+    let tmp = local_dir();
+    let data = payload(2_500_000);
+    let file = tmp.path().join("big.bin");
+    std::fs::write(&file, &data).unwrap();
+    let server = MemServer::new(Scheme::Sftp, "resume");
+    server.dir("/in");
+    server.state.lock().unwrap().fail_after = Some(1_000_000);
+    let local = crate::vfs::LocalVfs;
+    let job = JobHandle::silent();
+    let sources = [lp(&file)];
+    let run = || ops::move_(&local, &sources, &*server, &server.vp("/in"), None, &job);
+    assert_eq!(run().failed.len(), 1);
+    {
+        let mut state = server.state.lock().unwrap();
+        state.fail_after = None;
+        state.parts.values_mut().next().unwrap().1[0] ^= 1;
+    }
+    let report = run();
+    assert!(file.exists(), "the damaged upload must not cost the source");
+    assert!(matches!(report.failed[0].1, Error::VerifyFailed));
+}

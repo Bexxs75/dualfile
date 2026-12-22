@@ -5,6 +5,7 @@ use crate::names::{
 };
 use crate::poison::{CondvarExt, MutexExt};
 use crate::resume::SourceIdentity;
+use crate::safe_remove::{look, look_at, Id, Proof, Removal, Seen};
 use crate::vfs::{Entry, EntryKind, ReplaceMode, Scheme, VPath, Vfs, WriteFinish, WriteMode};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -84,6 +85,8 @@ pub struct JobHandle {
     error_resolver: Option<Arc<dyn ErrorResolver>>,
     reviewed: Option<NameProfile>,
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
+    /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
+    moving: bool,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -97,6 +100,7 @@ impl JobHandle {
             error_resolver: None,
             reviewed: None,
             checked_names: None,
+            moving: false,
         }
     }
     pub fn with_error_resolver(&self, resolver: Option<Arc<dyn ErrorResolver>>) -> Self {
@@ -296,7 +300,7 @@ fn retry_io<T>(job: &JobHandle, path: &VPath, mut attempt: impl FnMut() -> Resul
         }
         match attempt() {
             Ok(value) => return Ok(value),
-            Err(error @ Error::Exists(_)) => return Err(error),
+            Err(error @ (Error::Exists(_) | Error::SourceRetained(_))) => return Err(error),
             Err(error) => match job.error_resolver.as_ref().map(|r| r.resolve(path, &error)) {
                 Some(ErrorDecision::Retry) => continue,
                 Some(ErrorDecision::Abort) => {
@@ -333,6 +337,8 @@ pub struct OpReport {
     pub skipped: Vec<VPath>,
     pub warnings: Vec<(VPath, String)>,
     pub cancelled: bool,
+    /// Per copied source of a move: what has to be unchanged before it may be removed.
+    pub proofs: HashMap<VPath, Proof>,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -343,6 +349,20 @@ pub struct NameScan {
     pub incomplete: bool,
     lower_bound: bool,
     dirs: HashMap<VPath, Vec<SourceChild>>,
+}
+
+impl OpReport {
+    fn prove(&mut self, src: &VPath, source: Seen, target: &VPath, seen: Seen, settled: bool) {
+        self.proofs.insert(
+            src.clone(),
+            Proof {
+                source,
+                target: seen,
+                settled,
+                target_path: target.clone(),
+            },
+        );
+    }
 }
 
 impl NameScan {
@@ -674,9 +694,20 @@ fn origin_read_link(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Str
     }
 }
 
-fn origin_open_read(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Box<dyn Read + Send>> {
+/// A source reader and, for local sources, a second handle on the very same open file.
+type OpenSource = (Box<dyn Read + Send>, Option<std::fs::File>);
+
+fn origin_look(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Seen> {
     match origin {
-        Origin::Vfs(_) => sv.open_read(src),
+        Origin::Vfs(_) => look(sv, src),
+        #[cfg(target_os = "linux")]
+        Origin::Handle { dir, name } => look_at(dir, name, src),
+    }
+}
+
+fn origin_open_read(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<OpenSource> {
+    match origin {
+        Origin::Vfs(_) => Ok((sv.open_read(src)?, None)),
         #[cfg(target_os = "linux")]
         Origin::Handle { dir, name } => {
             use rustix::fs::{fstat, openat, FileType, Mode, OFlags};
@@ -690,7 +721,11 @@ fn origin_open_read(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Box
             .map_err(|error| errno_error("Datei öffnen", src, error))?;
             let stat = fstat(&fd).map_err(|error| errno_error("Datei öffnen", src, error))?;
             match FileType::from_raw_mode(stat.st_mode as _) {
-                FileType::RegularFile => Ok(Box::new(std::fs::File::from(fd))),
+                FileType::RegularFile => {
+                    let file = std::fs::File::from(fd);
+                    let handle = file.try_clone().ok();
+                    Ok((Box::new(file), handle))
+                }
                 FileType::Directory => Err(Error::IsADirectory(src.path().to_path_buf())),
                 _ => Err(Error::InvalidPath(
                     "Der Quelleneintrag wurde während des Kopierens ausgetauscht".into(),
@@ -706,21 +741,21 @@ fn origin_open_read_from(
     sv: &dyn Vfs,
     src: &VPath,
     offset: u64,
-) -> Result<Box<dyn Read + Send>> {
+) -> Result<OpenSource> {
     if offset == 0 {
         return origin_open_read(origin, sv, src);
     }
     match origin {
-        Origin::Vfs(_) => sv.open_read_from(src, offset),
+        Origin::Vfs(_) => Ok((sv.open_read_from(src, offset)?, None)),
         #[cfg(target_os = "linux")]
         Origin::Handle { .. } => {
-            let mut reader = origin_open_read(origin, sv, src)?;
+            let (mut reader, handle) = origin_open_read(origin, sv, src)?;
             let skipped = std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink())
                 .map_err(|e| crate::error::from_io("Datei lesen", src.path(), e))?;
             if skipped != offset {
                 return Err(Error::SizeMismatch(src.path().to_path_buf()));
             }
-            Ok(reader)
+            Ok((reader, handle))
         }
     }
 }
@@ -1430,6 +1465,18 @@ fn copy_dir(
     if created_dir {
         preserve_metadata(dv, target, source_mode, source_modified, report);
     }
+    if job.moving {
+        #[cfg(target_os = "linux")]
+        let source = match &handle {
+            Some(handle) => Id::of(handle).map(Seen::Local),
+            None => look(sv, src).ok(),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let source = look(sv, src).ok();
+        if let (Some(source), Ok(seen)) = (source, look(dv, target)) {
+            report.prove(src, source, target, seen, true);
+        }
+    }
     Ok(true)
 }
 
@@ -1466,8 +1513,18 @@ fn copy_symlink(
     if replace {
         return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
     }
+    let source = job
+        .moving
+        .then(|| origin_look(origin, sv, src).ok())
+        .flatten();
     if let Err(e) = dv.create_symlink(&link, target) {
         return Err((target.clone(), e));
+    }
+    // A link swapped after it was read shows another target here than on the copy.
+    if let Some((source, seen)) = source.zip(look(dv, target).ok()) {
+        if source.link_text() == seen.link_text() {
+            report.prove(src, source, target, seen, true);
+        }
     }
     Ok(true)
 }
@@ -1523,14 +1580,21 @@ fn copy_file(
             }
         },
     };
-    let hashing = job.verify == VerifyMode::Sha256;
+    let hashing = job.verify == VerifyMode::Sha256 || (job.moving && start > 0);
     let mut digest = Sha256::new();
-    let mut input = match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
-        Ok(v) => v,
-        Err(e) => {
-            return Err((src.clone(), e));
-        }
+    let (mut input, handle) =
+        match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
+            Ok(v) => v,
+            Err(e) => {
+                return Err((src.clone(), e));
+            }
+        };
+    let source_seen = || match &handle {
+        Some(file) => Id::of(file).map(Seen::Local),
+        None if sv.is_local() => None,
+        None => look(sv, src).ok(),
     };
+    let before = job.moving.then(source_seen).flatten();
     // A non-local source (a server or plugin) could advertise one size and then stream an
     // arbitrarily long body, filling the destination through the staging file before the
     // post-copy size check runs. Cap the reader at the advertised length plus one byte: the
@@ -1589,6 +1653,9 @@ fn copy_file(
     if !sv.is_local() && copied != entry_size {
         return Err((src.clone(), Error::SizeMismatch(src.path().to_path_buf())));
     }
+    let source = before.filter(|before| source_seen().as_ref() == Some(before));
+    let settled = !matches!(&source, Some(Seen::Local(id)) if !id.settled());
+    let written = output.handle().and_then(Id::of);
     if let Err(e) = output.commit() {
         drop(output);
         if matches!(e, Error::Exists(_)) && retries < 5 {
@@ -1659,7 +1726,25 @@ fn copy_file(
             return Ok(false);
         }
     }
+    let published = output.handle().and_then(Id::of);
     preserve_metadata(dv, target, source_mode, source_modified, report);
+    if let Some(source) = source {
+        let seen = match (written, published) {
+            (Some(written), Some(published)) if written.same_content(&published) => {
+                output.handle().and_then(Id::of).map(Seen::Local)
+            }
+            _ if dv.is_local() => None,
+            _ => look(dv, target).ok(),
+        };
+        let size = match &seen {
+            Some(Seen::Local(id)) => Some(id.size()),
+            Some(Seen::Remote { size, .. }) => Some(*size),
+            _ => None,
+        };
+        if let Some(target_seen) = seen.filter(|_| size == Some(copied)) {
+            report.prove(src, source, target, target_seen, settled);
+        }
+    }
 
     Ok(true)
 }
@@ -1699,6 +1784,9 @@ pub fn move_with_strategy(
     if sv.is_read_only() || dv.is_read_only() {
         return reject_read_only(sources, job);
     }
+    let mut job = job.clone();
+    job.moving = true;
+    let job = &job;
     let mut report = OpReport::default();
     for src in sources {
         if job.checkpoint() {
@@ -1777,18 +1865,21 @@ pub fn move_with_strategy(
             continue;
         }
         // Skipped paths need the same ancestor protection as failed copies.
-        if !complete_copy || skipped_copy || job.checked_names.is_some() {
-            remove_successful_parts(sv, &copied.done, &retained_paths, job, &mut report);
-        } else if !copied.done.is_empty() {
-            let mut removed = Vec::new();
-            if let Err(e) = remove_tree(sv, src, job, &mut report, &mut removed) {
-                report.done.extend(removed);
-                failed(&mut report, src, e, job);
-                report.cancelled |= job.is_cancelled();
-            } else {
-                report.removed_source_dirs.extend(copied.copied_dirs);
-                report.done.push(src.clone());
-            }
+        let parts = MovedParts {
+            root: src,
+            done: &copied.done,
+            bad_paths: &retained_paths,
+            proofs: &copied.proofs,
+        };
+        remove_successful_parts(sv, dv, &parts, job, &mut report);
+        // A completely moved source counts as one item.
+        if complete_copy
+            && !skipped_copy
+            && job.checked_names.is_none()
+            && report.done[done_start..].contains(src)
+        {
+            report.done.truncate(done_start);
+            report.done.push(src.clone());
         }
         report
             .created
@@ -1800,75 +1891,69 @@ pub fn move_with_strategy(
     }
     report
 }
+/// What copying one moved item left to remove.
+struct MovedParts<'a> {
+    root: &'a VPath,
+    done: &'a [VPath],
+    bad_paths: &'a [VPath],
+    proofs: &'a HashMap<VPath, Proof>,
+}
+/// Removes the copied sources, children before their folders. One mismatch before the first
+/// removal keeps everything; a later one keeps that entry and the folders above it.
 fn remove_successful_parts(
-    v: &dyn Vfs,
-    done: &[VPath],
-    bad_paths: &[VPath],
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    parts: &MovedParts<'_>,
     job: &JobHandle,
     report: &mut OpReport,
 ) {
-    for path in done {
+    let mut kept = parts.bad_paths.to_vec();
+    let holds = |kept: &[VPath], path: &VPath| {
+        kept.iter()
+            .any(|bad| bad != path && bad.path().starts_with(path.path()))
+    };
+    let items: Vec<_> = parts
+        .done
+        .iter()
+        .filter(|path| !holds(&kept, path))
+        .map(|path| (path, parts.proofs.get(path)))
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let removal = match Removal::prepare(sv, dv, parts.root, &items, job) {
+        Ok(removal) => removal,
+        Err((path, error)) => {
+            if matches!(error, Error::Cancelled) {
+                report.cancelled = true;
+            } else {
+                failed(report, &path, error, job);
+            }
+            return;
+        }
+    };
+    for (path, proof) in items {
         if job.checkpoint() {
             report.cancelled = true;
             return;
         }
-        let kind = match v.stat(path) {
-            Ok(entry) => entry.kind,
-            Err(_) => continue,
-        };
-        if kind == EntryKind::Dir
-            && bad_paths
-                .iter()
-                .any(|bad| bad.path().starts_with(path.path()))
-        {
+        if holds(&kept, path) {
             continue;
         }
-        if let Err(error) = retry_io(job, path, || v.remove_permanent(path)) {
+        if let Err(error) = retry_io(job, path, || removal.remove(path, proof, job)) {
+            if matches!(error, Error::Cancelled) {
+                report.cancelled = true;
+                return;
+            }
             failed(report, path, error, job);
-            report.cancelled |= job.is_cancelled();
+            kept.push(path.clone());
         } else {
-            if kind == EntryKind::Dir {
+            if proof.is_some_and(|proof| proof.source.is_dir()) {
                 report.removed_source_dirs.push(path.clone());
             }
             report.done.push(path.clone());
         }
     }
-}
-fn remove_tree(
-    v: &dyn Vfs,
-    p: &VPath,
-    j: &JobHandle,
-    r: &mut OpReport,
-    removed: &mut Vec<VPath>,
-) -> Result<()> {
-    if j.checkpoint() {
-        r.cancelled = true;
-        return Err(Error::Cancelled);
-    }
-    let e = retry_io(j, p, || v.stat(p))?;
-    if e.kind == EntryKind::Dir {
-        // A local directory is removed with the standard library's hardened remove_dir_all,
-        // which walks the tree through openat/unlinkat and never follows a directory symlink
-        // swapped in mid-walk (CVE-2022-21658). The manual path walk below follows such a swap
-        // via list(), so it is kept only for remote backends, where that local race cannot
-        // happen. The trade-off is no per-entry cancellation/progress during a local removal,
-        // acceptable for the final source cleanup of a move.
-        if p.scheme() == Scheme::Local {
-            retry_io(j, p, || {
-                std::fs::remove_dir_all(p.path())
-                    .map_err(|e| crate::error::from_io("Ordner löschen", p.path(), e))
-            })?;
-            removed.push(p.clone());
-            return Ok(());
-        }
-        for c in retry_io(j, p, || v.list(p))? {
-            let cp = join(p, &c.name)?;
-            remove_tree(v, &cp, j, r, removed)?;
-        }
-    }
-    retry_io(j, p, || v.remove_permanent(p))?;
-    removed.push(p.clone());
-    Ok(())
 }
 
 pub fn trash_items(v: &dyn Vfs, items: &[VPath], job: &JobHandle) -> OpReport {

@@ -335,6 +335,7 @@ impl Plan {
         job.reviewed = Some(self.profile);
         job.error_resolver = None;
         job.verify = verify;
+        job.moving = self.moving;
         // Wildcard markers require a listing. Keep that work out of the preview.
         let Some(parent) = self.rows.first().and_then(|row| row.source.parent()) else {
             return report;
@@ -456,24 +457,6 @@ impl Plan {
                 skip(&mut report, "noSpace");
                 continue;
             }
-            // Never remove a descendant that was replaced while a folder was copied.
-            let mut before = HashMap::new();
-            if self.moving {
-                for (dir, children) in &scan.dirs {
-                    for child in children {
-                        let Ok(path) = join(dir, &child.name) else {
-                            continue;
-                        };
-                        if let Some(id) = stamp(sv, &path) {
-                            before.insert(path, id);
-                        }
-                    }
-                }
-                if before.len() != scan.dirs.values().map(Vec::len).sum::<usize>() {
-                    skip(&mut report, "sourceChanged");
-                    continue;
-                }
-            }
             let mut part = OpReport::default();
             let checked = job.with_checked_names(scan);
             copy_one(sv, src, dv, &dst, None, &checked, &mut part);
@@ -483,26 +466,26 @@ impl Plan {
                 && part.skipped.is_empty()
                 && part.done.contains(src)
             {
-                if stamp(sv, src) != row.original
-                    || !self.parent_matches(dv)
-                    || before
-                        .iter()
-                        .any(|(path, id)| stamp(sv, path).as_ref() != Some(id))
-                    || part
-                        .created
-                        .iter()
-                        .any(|(_, target)| dv.stat(target).is_err())
-                {
-                    skip(&mut report, "sourceChanged");
+                if !self.parent_matches(dv) {
+                    skip(&mut report, "sourceRetained");
                     continue;
                 }
                 let copied = std::mem::take(&mut part.done);
-                remove_successful_parts(sv, &copied, &[], &checked, &mut part);
+                let proofs = std::mem::take(&mut part.proofs);
+                let parts = MovedParts {
+                    root: src,
+                    done: &copied,
+                    bad_paths: &[],
+                    proofs: &proofs,
+                };
+                remove_successful_parts(sv, dv, &parts, &checked, &mut part);
             }
             report.cancelled |= part.cancelled;
             if let Some((_, err)) = part.failed.into_iter().next() {
                 if matches!(err, Error::Exists(_)) {
                     skip(&mut report, "targetChanged")
+                } else if matches!(err, Error::SourceRetained(_)) {
+                    skip(&mut report, "sourceRetained")
                 } else {
                     report.failed.push((src.clone(), err))
                 }

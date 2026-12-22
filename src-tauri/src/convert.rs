@@ -208,6 +208,7 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::IsADirectory(_) => "isADirectory",
         Error::DirectoryNotEmpty(_) => "directoryNotEmpty",
         Error::ChangedSincePlan(_) => "changedSincePlan",
+        Error::SourceRetained(_) => "sourceRetained",
         Error::IncompletePlan => "incompletePlan",
         Error::RenameLeftover(_) => "renameLeftover",
         Error::Io { .. } => "io",

@@ -716,6 +716,7 @@ const en: Record<keyof typeof de, string> = {
   "itemError.permission": "Access denied.",
   "itemError.disconnected": "The connection to the server was lost.",
   "itemError.io": "The file could not be processed (for example, locked or disk full).",
+  "itemError.sourceRetained": "Copied. The source was kept because it is not certain that the source and the copy still match.",
   "itemError.verifyFailed": "The checksum does not match after transfer",
 
   "jobs.state.paused": "Paused",
@@ -1883,6 +1884,7 @@ const en: Record<keyof typeof de, string> = {
   "sort.reason.moveFailed": "Move failed",
   "sort.reason.cleanupFailed": "Could not remove a newly created folder",
   "plan.conflict.targetNotFolder": "Part of the destination is not a real folder",
+  "plan.conflict.sourceRetained": "Copied. The source was kept because it is not certain that the source and the copy still match.",
   "plan.conflict.targetUnverified": "Destination name could not be verified",
   "plan.conflict.differentDrive": "Source or destination mount could not be verified",
   "plan.conflict.unsupportedPlace": "Sorting is unavailable at this location",

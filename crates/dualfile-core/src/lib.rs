@@ -19,6 +19,7 @@ pub mod plugins;
 pub mod poison;
 pub mod resume;
 pub mod router;
+mod safe_remove;
 mod scan_fs;
 pub mod search;
 pub mod settings;

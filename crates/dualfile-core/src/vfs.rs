@@ -1,5 +1,6 @@
 use crate::error::{from_io, Error, Result};
 pub use crate::resume::{ResumableWrite, SourceIdentity};
+use crate::safe_remove::{names, remove_own};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -11,8 +12,11 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
-static FORCE_LINK_FALLBACK: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static FORCE_LINK_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs between linking the new name and removing the old one.
+    static AFTER_LINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Scheme {
@@ -472,6 +476,11 @@ pub enum ReplaceMode {
 
 pub trait WriteFinish: Write + Send {
     fn commit(&mut self) -> Result<()>;
+    /// The open local file behind this write, also after `commit`. Default: none, so a move
+    /// keeps its source for lack of proof.
+    fn handle(&self) -> Option<&File> {
+        None
+    }
 }
 
 /// What the lister needs to know about a file before reading it.
@@ -737,6 +746,7 @@ impl LocalVfs {
             target: p.path().to_path_buf(),
             file: Some(file),
             mode,
+            sealed: false,
             committed: false,
             finalized: false,
         })
@@ -823,13 +833,15 @@ pub(crate) struct LocalWrite {
     target: PathBuf,
     file: Option<File>,
     mode: WriteMode,
+    /// No more writes: the content is being published.
+    sealed: bool,
     committed: bool,
     finalized: bool,
 }
 
 impl Write for LocalWrite {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self.file.as_mut() {
+        match self.open_file() {
             Some(file) => file.write(buf),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
@@ -838,7 +850,7 @@ impl Write for LocalWrite {
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        match self.file.as_mut() {
+        match self.open_file() {
             Some(file) => file.flush(),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
@@ -850,7 +862,7 @@ impl Write for LocalWrite {
 
 impl std::io::Seek for LocalWrite {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        match self.file.as_mut() {
+        match self.open_file() {
             Some(file) => file.seek(pos),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
@@ -875,10 +887,12 @@ impl WriteFinish for LocalWrite {
         let result = self.commit_inner();
         if result.is_err() {
             self.finalized = true;
-            self.file.take();
-            let _ = fs::remove_file(&self.temp);
+            self.discard();
         }
         result
+    }
+    fn handle(&self) -> Option<&File> {
+        self.file.as_ref()
     }
 }
 
@@ -886,8 +900,18 @@ impl LocalWrite {
     pub(crate) fn file_ref(&self) -> Option<&File> {
         self.file.as_ref()
     }
-    fn commit_inner(&mut self) -> Result<()> {
+    fn open_file(&mut self) -> Option<&mut File> {
+        self.file.as_mut().filter(|_| !self.sealed)
+    }
+    /// The handle stays open until the end, so the inode of the helper file cannot be reused.
+    fn discard(&mut self) {
         if let Some(file) = self.file.take() {
+            let _ = remove_own(&self.temp, &file);
+        }
+    }
+    fn commit_inner(&mut self) -> Result<()> {
+        self.sealed = true;
+        if let Some(file) = &self.file {
             file.sync_all()
                 .map_err(|e| from_io("Datei sichern", &self.temp, e))?;
             #[cfg(unix)]
@@ -900,9 +924,13 @@ impl LocalWrite {
                 } else {
                     fs::Permissions::from_mode(0o644)
                 };
-                fs::set_permissions(&self.temp, permissions)
+                file.set_permissions(permissions)
                     .map_err(|e| from_io("Dateirechte setzen", &self.temp, e))?;
             }
+        }
+        let file = self.file.as_ref().ok_or(Error::Disconnected)?;
+        if !names(&self.temp, file) {
+            return Err(Error::ChangedSincePlan(self.temp.clone()));
         }
         if self.mode == WriteMode::Replace {
             fs::rename(&self.temp, &self.target)
@@ -914,7 +942,7 @@ impl LocalWrite {
                 let force_fallback = {
                     #[cfg(test)]
                     {
-                        FORCE_LINK_FALLBACK.load(Ordering::Relaxed)
+                        FORCE_LINK_FALLBACK.get()
                     }
                     #[cfg(not(test))]
                     {
@@ -947,7 +975,7 @@ impl LocalWrite {
                                 Error::NoReplaceUnsupported
                             }
                         })?;
-                        fs::remove_file(&self.temp)
+                        remove_own(&self.temp, file)
                             .map_err(|e| from_io("Hilfsdatei entfernen", &self.temp, e))?;
                         self.committed = true;
                         return Ok(());
@@ -970,7 +998,7 @@ impl LocalWrite {
                         Error::NoReplaceUnsupported
                     }
                 })?;
-                fs::remove_file(&self.temp)
+                remove_own(&self.temp, file)
                     .map_err(|e| from_io("Hilfsdatei entfernen", &self.temp, e))?;
             }
         }
@@ -982,9 +1010,8 @@ impl LocalWrite {
 
 impl Drop for LocalWrite {
     fn drop(&mut self) {
-        self.file.take();
         if !self.committed && !self.finalized {
-            let _ = fs::remove_file(&self.temp);
+            self.discard();
         }
     }
 }
@@ -1197,7 +1224,7 @@ impl Vfs for LocalVfs {
             let force_fallback = {
                 #[cfg(test)]
                 {
-                    FORCE_LINK_FALLBACK.load(Ordering::Relaxed)
+                    FORCE_LINK_FALLBACK.get()
                 }
                 #[cfg(not(test))]
                 {
@@ -1231,6 +1258,20 @@ impl Vfs for LocalVfs {
                             Error::NoReplaceUnsupported
                         }
                     })?;
+                    #[cfg(test)]
+                    if let Some(hook) = AFTER_LINK.get() {
+                        hook(from.path());
+                    }
+                    let same = {
+                        use std::os::unix::fs::MetadataExt;
+                        let inode = |path: &Path| {
+                            fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()))
+                        };
+                        matches!((inode(from.path()), inode(to.path())), (Ok(a), Ok(b)) if a == b)
+                    };
+                    if !same {
+                        return Err(Error::SourceRetained(from.path().to_path_buf()));
+                    }
                     fs::remove_file(from.path())
                         .map_err(|e| from_io("Quelle nach Umbenennen entfernen", from.path(), e))
                 }
@@ -1527,7 +1568,7 @@ mod tests {
         let rename_target = VPath::local(dir.path().join("rename-target")).unwrap();
         let rename_dir = VPath::local(dir.path().join("rename-dir")).unwrap();
         let rename_dir_target = VPath::local(dir.path().join("rename-dir-target")).unwrap();
-        FORCE_LINK_FALLBACK.store(true, Ordering::Relaxed);
+        FORCE_LINK_FALLBACK.set(true);
         let result = (|| {
             let mut writer = LocalVfs.create_write(&target, WriteMode::NoReplace)?;
             writer
@@ -1549,10 +1590,51 @@ mod tests {
             ));
             Ok::<(), Error>(())
         })();
-        FORCE_LINK_FALLBACK.store(false, Ordering::Relaxed);
+        FORCE_LINK_FALLBACK.set(false);
         result.unwrap();
         assert_eq!(fs::read(target.path()).unwrap(), b"first");
         assert!(!dir.path().join(".fallback.dualfile-part").exists());
+    }
+
+    #[test]
+    fn link_fallback_keeps_a_source_that_was_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = VPath::local(dir.path().join("from")).unwrap();
+        let to = VPath::local(dir.path().join("to")).unwrap();
+        fs::write(from.path(), "old").unwrap();
+        FORCE_LINK_FALLBACK.set(true);
+        AFTER_LINK.set(Some(|path| {
+            fs::remove_file(path).unwrap();
+            fs::write(path, "new").unwrap();
+        }));
+        let result = LocalVfs.rename(&from, &to, ReplaceMode::NoReplace);
+        FORCE_LINK_FALLBACK.set(false);
+        AFTER_LINK.set(None);
+        assert!(matches!(result, Err(Error::SourceRetained(_))));
+        assert_eq!(fs::read(from.path()).unwrap(), b"new");
+        assert_eq!(fs::read(to.path()).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_failed_commit_keeps_a_foreign_file_under_the_temporary_name() {
+        for fallback in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = VPath::local(dir.path().join("x")).unwrap();
+            let temp = dir.path().join(".x.dualfile-part");
+            let mut writer = LocalVfs
+                .create_write(&target, WriteMode::NoReplace)
+                .unwrap();
+            writer.write_all(b"own").unwrap();
+            fs::remove_file(&temp).unwrap();
+            fs::write(&temp, "foreign").unwrap();
+            FORCE_LINK_FALLBACK.set(fallback);
+            let result = writer.commit();
+            FORCE_LINK_FALLBACK.set(false);
+            assert!(matches!(result, Err(Error::ChangedSincePlan(_))));
+            drop(writer);
+            assert_eq!(fs::read(&temp).unwrap(), b"foreign");
+            assert!(!target.path().exists());
+        }
     }
 
     #[test]

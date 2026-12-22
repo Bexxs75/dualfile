@@ -12,16 +12,10 @@ fn local_tree_removal_unlinks_a_symlink_without_deleting_its_target() {
     std::fs::create_dir(&src).unwrap();
     std::os::unix::fs::symlink(&victim, src.join("link")).unwrap();
     std::fs::write(src.join("own.txt"), b"x").unwrap();
-    let mut removed = Vec::new();
-    let mut report = OpReport::default();
-    remove_tree(
-        &LocalVfs,
-        &VPath::local(&src).unwrap(),
-        &JobHandle::silent(),
-        &mut report,
-        &mut removed,
-    )
-    .unwrap();
+    let out = tmp.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let report = force_move(&src, &out, &JobHandle::silent());
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(!src.exists(), "the source tree is gone");
     assert!(
         victim.join("keep.txt").exists(),
@@ -2233,4 +2227,117 @@ fn verified_move_skip_does_not_prevent_later_source_from_moving() {
     assert!(!b.path().exists());
     assert_eq!(fs::read(dst.path().join("a")).unwrap(), b"existing");
     assert_eq!(fs::read(dst.path().join("b")).unwrap(), b"b");
+}
+
+/// Runs a closure on every progress event, inside the copying thread.
+struct OnEvent<F>(F);
+impl<F: Fn(&ProgressEvent) + Send + Sync> ProgressSink for OnEvent<F> {
+    fn event(&self, event: ProgressEvent) {
+        (self.0)(&event)
+    }
+}
+fn watching(on: impl Fn(&ProgressEvent) + Send + Sync + 'static) -> JobHandle {
+    JobHandle::new(Arc::new(OnEvent(on)))
+}
+fn lp(path: impl AsRef<std::path::Path>) -> VPath {
+    VPath::local(path.as_ref()).unwrap()
+}
+/// `in/tree/{a,b}` and an empty `out`.
+fn move_tree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tree, out) = (tmp.path().join("in/tree"), tmp.path().join("out"));
+    fs::create_dir_all(&tree).unwrap();
+    fs::create_dir(&out).unwrap();
+    fs::write(tree.join("a"), "alpha").unwrap();
+    fs::write(tree.join("b"), "bravo").unwrap();
+    (tmp, tree, out)
+}
+fn force_move(source: &std::path::Path, out: &std::path::Path, job: &JobHandle) -> OpReport {
+    move_with_strategy(
+        &LocalVfs,
+        &[lp(source)],
+        &LocalVfs,
+        &lp(out),
+        None,
+        job,
+        MoveStrategy::ForceCopy,
+    )
+}
+
+#[test]
+fn moving_a_folder_keeps_a_file_that_arrives_during_the_copy() {
+    let (_tmp, tree, out) = move_tree();
+    let (late, last) = (tree.join("late"), tree.join("b"));
+    let job = watching(move |event| {
+        if matches!(event, ProgressEvent::ItemDone(path) if path.path() == last) {
+            fs::write(&late, "new").unwrap();
+        }
+    });
+    let report = force_move(&tree, &out, &job);
+    assert_eq!(fs::read_to_string(tree.join("late")).unwrap(), "new");
+    assert!(!report.failed.is_empty());
+    assert!(!report.done.contains(&lp(&tree)));
+    assert_eq!(fs::read_to_string(out.join("tree/a")).unwrap(), "alpha");
+}
+
+#[test]
+fn moving_keeps_a_source_that_is_written_after_its_copy() {
+    let (_tmp, tree, out) = move_tree();
+    let first = tree.join("a");
+    // Older than one timestamp tick, so the write below gets a new ctime.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let job = watching(move |event| {
+        if matches!(event, ProgressEvent::ItemDone(path) if path.path() == first) {
+            fs::write(&first, "omega").unwrap(); // same size
+        }
+    });
+    let report = force_move(&tree, &out, &job);
+    assert_eq!(fs::read_to_string(tree.join("a")).unwrap(), "omega");
+    assert!(tree.join("b").exists(), "one mismatch keeps the whole tree");
+    assert_eq!(report.failed.len(), 1);
+}
+
+#[test]
+fn cancelled_copy_keeps_a_foreign_file_under_the_temporary_name() {
+    let (_tmp, tree, out) = move_tree();
+    let temp = out.join(".a.dualfile-part");
+    let swapped = temp.clone();
+    let job = Arc::new(Mutex::new(None::<JobHandle>));
+    let cancel = job.clone();
+    let handle = watching(move |event| {
+        if matches!(event, ProgressEvent::BytesCopied { .. }) {
+            fs::remove_file(&swapped).unwrap();
+            fs::write(&swapped, "foreign").unwrap();
+            cancel.lock().unwrap().as_ref().unwrap().cancel();
+        }
+    });
+    *job.lock().unwrap() = Some(handle.clone());
+    copy(
+        &LocalVfs,
+        &[lp(tree.join("a"))],
+        &LocalVfs,
+        &lp(&out),
+        None,
+        &handle,
+    );
+    assert_eq!(fs::read_to_string(temp).unwrap(), "foreign");
+    assert!(!out.join("a").exists());
+}
+
+#[test]
+fn a_swapped_temporary_file_is_never_published() {
+    let (_tmp, tree, out) = move_tree();
+    let temp = out.join(".a.dualfile-part");
+    let swapped = temp.clone();
+    let job = watching(move |event| {
+        if matches!(event, ProgressEvent::BytesCopied { .. }) {
+            fs::remove_file(&swapped).unwrap();
+            fs::write(&swapped, "wrong").unwrap();
+        }
+    });
+    let report = force_move(&tree.join("a"), &out, &job);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(fs::read_to_string(tree.join("a")).unwrap(), "alpha");
+    assert_eq!(fs::read_to_string(temp).unwrap(), "wrong");
+    assert!(!out.join("a").exists());
 }

@@ -1,6 +1,6 @@
 export const PLAN_ROW_LIMIT = 20_000;
 
-export type PlanConflictCode = "samePath" | "insideSource" | "excluded" | "noSpace" | "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "unsupportedPlace";
+export type PlanConflictCode = "samePath" | "insideSource" | "excluded" | "noSpace" | "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "sourceRetained" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "unsupportedPlace";
 /** Bytes the selection needs at the destination and whether they fit. Unknown sizes count as zero. */
 export function transferSpace(preview: import("../ipc/types").TransferPreview, deselected?: PlanSelection) {
   const size = preview.rows.reduce((sum, row, i) =>
