@@ -69,6 +69,16 @@ test("create by right click: search, own text, icon; saved and shown", async () 
   await waitFor(() => expect(app.run).toHaveBeenCalledWith(TOOL, expect.anything()));
 });
 
+test("choosing the first command by mouse keeps typed text and the focus in the text field", async () => {
+  const app = await setup([]);
+  await app.menu(free(app), "Neuer Knopf …");
+  const input = () => screen.getByLabelText("Text", { selector: "input" });
+  await app.user.type(input(), "Bauen");
+  await app.user.click(screen.getByRole("option", { name: "make" }));
+  expect(input()).toHaveValue("Bauen");
+  expect(input()).toHaveFocus();
+});
+
 test("the picker offers every group of the catalog except session entries", async () => {
   const app = await setup([], { settings: { bookmarks: [{ name: "Arbeit", path: "/tmp/a\nb", color: "#ffffff", order: 0 }, { name: "Lang", path: `/${"ä".repeat(2200)}`, color: "#ffffff", order: 1 }] } });
   await app.menu(free(app), "Neuer Knopf …");

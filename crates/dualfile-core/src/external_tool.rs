@@ -586,6 +586,10 @@ mod tests {
         }
         c.left.files = vec!["relative".into()];
         assert_eq!(run(&["%fl"], &c), Err(ToolError::NotLocal(Side::Left)));
+        // A search tab names real files, but its folder is not one: hits never reach a tool.
+        c.left = pane("/l", &["a"], &[]);
+        c.left.dir = "search:1".into();
+        assert_eq!(run(&["%fl"], &c), Err(ToolError::NotLocal(Side::Left)));
     }
 
     #[test]
