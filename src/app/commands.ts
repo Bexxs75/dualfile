@@ -2,22 +2,28 @@ import type { Controller } from "./controller";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
-import { menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
-import { isArchivePath, isTrashPath } from "../state/paths";
+import { localizeSpec, menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
+import { isTrashPath, parseRemotePath } from "../state/paths";
+import { lockedFolder, transferBlock, writeBlock } from "../state/availability";
 import { historyTarget } from "../state/tabs";
 
+/** Order of the groups in the palette and in the button dialog. */
+export const COMMAND_GROUPS = ["tools", "actions", "bookmarks", "filters", "connections", "tabs"] as const;
 export type ToolKind = "usage" | "dupes" | "similar";
 export interface PaletteCommand {
   id: string;
   title: string;
   icon: IconName;
   shortcut: string;
-  group: "actions" | "bookmarks" | "connections" | "tabs" | "filters";
+  group: typeof COMMAND_GROUPS[number];
   enabled: (state: AppState) => boolean;
   execute: () => void;
 }
 const ready = (s: AppState) => !s.listings[s.active].loading && !s.listings[s.active].error;
-const writable = (s: AppState) => ready(s) && !isArchivePath(activeTabOf(s, s.active).path);
+const writable = (s: AppState) => ready(s) && !writeBlock(s, activeTabOf(s, s.active).path);
+const inList = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
+const transferable = (s: AppState, kind: "copy" | "move") => selected(s) && !transferBlock(s, kind, activeTabOf(s, s.active).path, activeTabOf(s, s.active === 0 ? 1 : 0).path);
+const focusedFile = (s: AppState) => { const entry = ready(s) ? focusedEntry(s, s.active) : undefined; return !!entry && entry.name !== ".." && entry.kind !== "dir"; };
 const selected = (s: AppState) => {
   const selection = activeTabOf(s, s.active).selection;
   return ready(s) && visibleEntries(s, s.active).some((e, i) => e.name !== ".." && (selection.selected.size ? selection.selected.has(e.name) : i === selection.focus));
@@ -39,14 +45,23 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   command("quickView", "menu.view.quickView", "preview");
   command("newTab", "action.newTab", "plus");
   command("closeTab", "action.closeTab", "close", s => s.windows[s.active].tabs.length > 1);
-  command("copy", "action.copy", "copy", s => selected(s) && !isArchivePath(activeTabOf(s, s.active === 0 ? 1 : 0).path));
-  command("move", "action.move", "swap", s => selected(s) && writable(s) && !isArchivePath(activeTabOf(s, s.active === 0 ? 1 : 0).path));
-  command("trash", "action.trash", "close", s => selected(s) && writable(s));
+  command("copy", "action.copy", "copy", s => transferable(s, "copy"));
+  command("move", "action.move", "swap", s => transferable(s, "move"));
+  command("trash", "action.trash", "trash", s => selected(s) && writable(s) && !parseRemotePath(activeTabOf(s, s.active).path));
   command("rename", "action.rename", "edit", s => writable(s) && !!focusedEntry(s, s.active) && focusedEntry(s, s.active)?.name !== "..");
   command("makeDir", "action.newFolder", "dir", writable);
   command("makeFile", "action.newFile", "file", writable);
   command("sortRules", "action.sortRules", "dir", s => controller.canSort(s.active));
   command("multiRename", "action.multiRename", "rename", s => selected(s) && writable(s));
+  command("open", "context.open", "right", s => ready(s) && inList(s) && !!focusedEntry(s, s.active));
+  command("goUp", "action.up", "up", s => activeTabOf(s, s.active).path !== "/" && inList(s));
+  command("view", "keys.cmd.view", "text", focusedFile);
+  command("edit", "keys.cmd.edit", "edit", s => !lockedFolder(activeTabOf(s, s.active).path) && focusedFile(s));
+  command("pack", "context.pack", "archive", s => transferable(s, "copy") && !parseRemotePath(activeTabOf(s, s.active === 0 ? 1 : 0).path));
+  command("selectAll", "keys.cmd.selectAll", "check", s => ready(s) && inList(s));
+  // Only opens the confirmation dialog; nothing is deleted without its token.
+  command("deletePermanent", "action.deletePermanent", "close", s => selected(s) && writable(s));
+  command("compareFiles", "context.compareFiles", "compare", s => ready(s) && !!controller.diffTargets());
   command("compareDirs", "action.compareDirs", "compare");
   add("usage", "space.button", "disk", "", () => openTool("usage"));
   add("dupes", "dupes.title", "copy", "", () => openTool("dupes"));
@@ -60,8 +75,8 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   for (const [action, key] of [["import", "ssh.import"], ["system", "system.import"]] as const) {
     add(action, key, "import", "", () => controller.openDialog({ kind: "connections", entry: { action } }));
   }
+  add("customizeToolbar", "toolbar.customize", "settings", "", () => { document.dispatchEvent(new Event("dualfile:toolbar")); });
   // Ansicht (#43): gilt für das aktive Fenster.
-  const inList = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
   const view = (id: string, key: TranslationKey, icon: IconName, kind: ViewKey | null, execute: () => void) =>
     add(id, key, icon, kind ? viewShortcut(kind, state.settings.language) : "", execute, inList);
   view("view:thumbs", "view.cmd.thumbs", "grid", "thumbs", () => controller.setViewMode(state.active, "thumbs"));
@@ -75,6 +90,11 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
     add(`theme:${theme}`, `settings.theme.${theme}`, "settings", "", () => controller.updateSettings(s => ({ ...s, theme })));
     result[result.length - 1]!.title = `${tr("palette.theme")}: ${tr(`settings.theme.${theme}`)}`;
   }
+  // Immer wählbar: Die Palette übergeht gesperrte Befehle stumm, der Start nennt dagegen den Grund.
+  for (const tool of state.settings.externalTools ?? []) result.push({
+    id: `tool:${tool.id}`, title: tool.name, icon: "app", shortcut: localizeSpec(tool.shortcut, state.settings.language), group: "tools", enabled: () => true,
+    execute: () => { void controller.runExternalTool(tool.id); },
+  });
   for (const filter of state.settings.savedFilters ?? []) result.push({
     id: `filter:${filter.id}`, title: `${tr("palette.filter")}: ${filter.name}`, icon: "search", shortcut: "", group: "filters", enabled: () => true,
     execute: () => controller.applySavedFilter(filter.id),

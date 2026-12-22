@@ -2325,3 +2325,80 @@ fn transfer_review_is_single_use_and_reports_only_selected_rows() {
     assert_eq!(f.read("out/new"), "a");
     assert!(!Path::new(&f.p("out/b")).exists());
 }
+
+#[test]
+fn external_tools_start_from_the_accepted_list_not_from_the_file() {
+    use dualfile_core::external_tool::{ExternalTool, PaneContext, ToolContext};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let record = dir.path().join("record");
+    fs::write(
+        &record,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.path().join("a %fr.txt"), "").unwrap();
+    let tool = |out: &str| ExternalTool {
+        id: "t1".into(),
+        name: "Record".into(),
+        program: "~/record".into(),
+        args: vec![dir.path().join(out).to_string_lossy().into(), "%fl".into()],
+        shortcut: String::new(),
+    };
+    let (tx, _rx) = channel();
+    let state = AppState::new(
+        Arc::new(ChannelSink(Mutex::new(tx))),
+        dir.path().into(),
+        config.clone(),
+    );
+    let home = dir.path().to_string_lossy().into_owned();
+    let mut context = ToolContext {
+        left: PaneContext {
+            files: vec![format!("{home}/a %fr.txt")],
+            dir: home.clone(),
+            dirs: vec![],
+        },
+        ..ToolContext::default()
+    };
+    assert_eq!(
+        state.external_tool_run("t1", &context).unwrap_err().kind,
+        "toolUnknown"
+    );
+
+    let mut settings = SettingsDto::from(&settings::Settings::default());
+    settings.external_tools = vec![tool("accepted")];
+    state.save_settings(&settings).unwrap();
+    // Changed behind the UI: must not be what starts.
+    let mut foreign = settings::load(&config).0;
+    foreign.external_tools = vec![tool("foreign")];
+    settings::save(&config, &foreign, false).unwrap();
+    // Opening the terminal reads the file, too.
+    assert_eq!(state.terminal_shell(), foreign.terminal_shell);
+
+    state.external_tool_run("t1", &context).unwrap();
+    let out = dir.path().join("accepted");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() {
+        assert!(std::time::Instant::now() < end, "tool did not run");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        format!("{}\n{home}/a %fr.txt\n", out.display())
+    );
+    assert!(!dir.path().join("foreign").exists());
+
+    context.left.dir = "sftp:1!/srv".into();
+    let error = state.external_tool_run("t1", &context).unwrap_err();
+    assert_eq!(
+        (error.kind.as_str(), error.label.as_deref()),
+        ("toolNotLocal", Some("l"))
+    );
+    // Loading accepts the file again, exactly like the UI does.
+    assert_eq!(
+        state.load_settings().settings.external_tools,
+        vec![tool("foreign")]
+    );
+}

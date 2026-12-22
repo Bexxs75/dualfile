@@ -200,7 +200,7 @@ impl SettingsRelay {
     }
 }
 
-const SETTINGS_TABS: [&str; 12] = [
+const SETTINGS_TABS: [&str; 13] = [
     "allgemein",
     "darstellung",
     "dateiliste",
@@ -208,6 +208,7 @@ const SETTINGS_TABS: [&str; 12] = [
     "terminal",
     "kopieren",
     "ausschluss",
+    "werkzeuge",
     "tastatur",
     "info",
     "appearance",
@@ -302,6 +303,8 @@ struct SettingsProjection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exclusions: Option<crate::exclusions::ExclusionSettingsDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_tools: Option<Vec<dualfile_core::external_tool::ExternalTool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_width: Option<u16>,
@@ -389,6 +392,8 @@ pub struct SettingsPatch {
     keybindings: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exclusions: Option<crate::exclusions::ExclusionSettingsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_tools: Option<Vec<dualfile_core::external_tool::ExternalTool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sidebar_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -530,6 +535,9 @@ impl SettingsPatch {
         }
         if let Some(value) = &self.exclusions {
             settings.exclusions = value.clone();
+        }
+        if let Some(value) = &self.external_tools {
+            settings.external_tools = value.clone();
         }
         crate::validate::validate_settings(&settings)
     }
@@ -725,7 +733,7 @@ fn validate_projection(value: &Value) -> Result<(), UiError> {
     let _: SettingsProjection = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
     Ok(())
 }
-/// Keep the existing limit for ordinary settings. Each rule list has its own budget
+/// Keep the existing limit for ordinary settings. Rule and tool lists have their own budgets
 /// for bounded fields at their worst JSON escaping, including the startup baseline.
 /// The combined snapshot can exceed 256 KiB when the separately bounded lists are present.
 fn validate_snapshot(snapshot: &mut Value) -> Result<(), UiError> {
@@ -743,16 +751,24 @@ fn validate_snapshot(snapshot: &mut Value) -> Result<(), UiError> {
                 if !dualfile_core::exclude::ExclusionSettings::from(rules).valid() {
                     return Err(invalid());
                 }
-                list.push((pointer, value));
+                list.push((pointer, "exclusions", value));
+            }
+            if let Some(value) = fields.remove("externalTools") {
+                let tools: Vec<dualfile_core::external_tool::ExternalTool> =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+                if !dualfile_core::external_tool::valid_tools(&tools) {
+                    return Err(invalid());
+                }
+                list.push((pointer, "externalTools", value));
             }
         }
     }
     if serde_json::to_vec(snapshot).map_err(|_| invalid())?.len() > BASE_LIMIT {
         return Err(invalid());
     }
-    for (pointer, value) in list {
+    for (pointer, key, value) in list {
         if let Some(fields) = snapshot.pointer_mut(pointer).and_then(Value::as_object_mut) {
-            fields.insert("exclusions".into(), value);
+            fields.insert(key.into(), value);
         }
     }
     validate_projection(&snapshot["settings"])
@@ -929,6 +945,7 @@ mod tests {
             "seitenleiste",
             "terminal",
             "kopieren",
+            "werkzeuge",
             "tastatur",
             "info",
             "appearance",
@@ -1099,6 +1116,31 @@ mod tests {
         snapshot["settings"]["exclusions"] = exclusions("🧪");
         snapshot["padding"] = json!("x".repeat(256 * 1024));
         assert!(validate_snapshot(&mut snapshot).is_err());
+    }
+
+    #[test]
+    fn external_tools_have_their_own_snapshot_budget_and_are_validated() {
+        let tools = |size: usize| json!([{"id": "a", "name": "A", "program": "x", "args": ["y".repeat(size)], "shortcut": ""}]);
+        let mut settings = serde_json::to_value(SettingsProjection::default()).unwrap();
+        settings["sidebarHidden"] = json!(vec!["x".repeat(400); 500]);
+        settings["externalTools"] = tools(65_000);
+        let mut snapshot = json!({"settings": settings, "base": {"changed": {}}});
+        assert!(serde_json::to_vec(&snapshot).unwrap().len() > 256 * 1024);
+        let before = snapshot.clone();
+        assert!(validate_snapshot(&mut snapshot).is_ok());
+        assert_eq!(snapshot, before);
+        snapshot["settings"]["externalTools"] = tools(66_000);
+        assert!(validate_snapshot(&mut snapshot).is_err());
+
+        let patch = |value: Value| {
+            serde_json::from_value::<SettingsPatch>(json!({"externalTools": value}))
+                .unwrap()
+                .validate()
+        };
+        assert!(patch(tools(10)).is_ok());
+        let mut bad = tools(10);
+        bad[0]["program"] = json!("-x");
+        assert!(patch(bad).is_err());
     }
 
     #[test]
@@ -1335,6 +1377,7 @@ mod tests {
             "settingsWindowSize",
             "keybindings",
             "exclusions",
+            "externalTools",
         ];
         let mut projection = json!({});
         for key in keys {

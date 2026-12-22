@@ -1,3 +1,5 @@
+import * as availability from "../state/availability";
+import { isToolError, trimContext } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
 import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
@@ -252,15 +254,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const s = get();
     return buildPlaces(s.places, s.connections, s.settings, s.home, true).flatMap(section => section.entries).find(e => e.key === key);
   }
-  function readOnlyPlace(path: string) {
-    if (isTrashPath(path)) return true;
-    return get().places?.drives.filter(d => inside(path, d.path)).sort((a, b) => b.path.length - a.path.length)[0]?.readOnly === true;
-  }
-  function unmountedPlace(path: string) {
-    if (parseRemotePath(path) || isArchivePath(path)) return false;
-    const drive = get().places?.drives.filter(d => inside(path, d.path)).sort((a, b) => b.path.length - a.path.length)[0];
-    return drive?.mounted === false && !drive.fstab?.automount;
-  }
+  const readOnlyPlace = (path: string) => availability.readOnlyPlace(get(), path);
+  const unmountedPlace = (path: string) => availability.unmountedPlace(get(), path);
   function placeFailure(error: unknown) {
     const code = error instanceof CoreError ? error.kind : "notPermitted";
     const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout" } as const;
@@ -457,10 +452,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  function toast(text: string, kind: "info" | "error" = "info"): void {
+  function toast(text: string, kind: "info" | "error" = "info", log = kind === "error"): void {
     const id = get().nextToastId;
     dispatch({ type: "toastAdd", text, kind });
-    if (kind === "error") logToFile(text);
+    if (log) logToFile(text);
     later(() => dispatch({ type: "toastRemove", id }), kind === "error" ? Math.max(6000, toastMs * 2) : toastMs);
   }
   const fail = (error: unknown, context?: { path?: string; name?: string }): void =>
@@ -567,13 +562,42 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return targetNames(w).map((name) => joinPath(dir, name));
   };
 
-  /** Liegt der aktuelle Ordner des Fensters in einem Archiv? Dann ist es schreibgeschützt. */
-  const inArchive = (w: WinIdx): boolean => isArchivePath(activeTabOf(get(), w).path) || isTrashPath(activeTabOf(get(), w).path);
+  /** Einziger Einstieg für eigene Werkzeuge (Menü, Palette, Taste). Rust kennt das Programm, hier entstehen nur die Pfade. */
+  async function runExternalTool(id: string): Promise<void> {
+    const find = () => get().settings.externalTools?.find(t => t.id === id);
+    const tool = find();
+    // Nicht ins Log: Programm- und Dateinamen gehen dort niemanden etwas an, Rust vermerkt Kennung und Fehlerart.
+    const refuse = (kind: string, side = "c", reason = "") => toast(tr(isToolError(kind) ? `tools.run.${kind}` : "tools.run.toolStart", {
+      name: tool?.name ?? "", side: tr(`tools.in.${side === "l" || side === "r" ? side : "c"}`), program: tool?.program ?? "", reason,
+    }), "error", false);
+    if (!tool) return refuse("toolUnknown");
+    if (get().outcome.kind === "newerVersion") return refuse("toolUnsaved");
+    // Vor jedem `await` festhalten: Gestartet wird, was beim Auslösen markiert war.
+    const pane = (w: WinIdx) => {
+      const dir = activeTabOf(get(), w).path, names = new Set(targetNames(w));
+      const chosen = entriesOf(w).filter(e => names.has(e.name));
+      const paths = (dirs: boolean) => chosen.filter(e => (e.kind === "dir" || e.kind === "symlink" && e.targetKind === "dir") === dirs).map(e => joinPath(dir, e.name));
+      return { dir, files: paths(false), dirs: paths(true) };
+    };
+    const context = trimContext(tool.args, { active: get().active === 0 ? "l" : "r", left: pane(0), right: pane(1) });
+    // Rust startet nur gespeicherte Werkzeuge. Einen Speicherfehler meldet `saveNow` selbst.
+    try { await saveNow(true); } catch { return; }
+    if (JSON.stringify(find()) !== JSON.stringify(tool)) return refuse("toolChanged");
+    try { await api.externalToolRun(id, context); }
+    catch (error) {
+      if (error instanceof CoreError) refuse(error.kind, error.label, error.message);
+      else fail(error);
+    }
+  }
 
-  /** Meldet „Archiv ist schreibgeschützt“ und liefert true, wenn das Fenster in einem Archiv steht. */
-  function refuseInArchive(w: WinIdx): boolean {
-    if (!inArchive(w)) return false;
-    toast(tr("error.readOnly"), "error");
+  /** Liegt der aktuelle Ordner des Fensters in einem Archiv? Dann ist es schreibgeschützt. */
+  const inArchive = (w: WinIdx): boolean => availability.lockedFolder(activeTabOf(get(), w).path);
+
+  /** Meldet den Grund und liefert true, wenn im Ordner des Fensters nichts geändert werden kann (Archiv, Papierkorb, schreibgeschützt, ausgehängt). */
+  function refuseWrite(w: WinIdx): boolean {
+    const block = availability.writeBlock(get(), activeTabOf(get(), w).path);
+    if (!block) return false;
+    toast(tr(block), "error");
     return true;
   }
 
@@ -801,9 +825,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Meldung, mit der ein Transfer in dieses Ziel abgelehnt wird; null, wenn er geöffnet werden kann. */
   function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
-    // Archive sind schreibgeschützt: nicht hinein kopieren, nicht daraus verschieben (das würde die Quelle löschen).
-    if (isArchivePath(destination) || readOnlyPlace(destination) || (kind === "move" && inArchive(from))) return "error.readOnly";
-    return unmountedPlace(destination) ? "sidebar.dropMount" : null;
+    return availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination);
   }
   function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path, force = false): void {
     const block = transferBlock(kind, from, destination);
@@ -851,7 +873,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
   async function duplicate(w: WinIdx = get().active): Promise<void> {
-    if (refuseInArchive(w) || readOnlyPlace(activeTabOf(get(), w).path)) { toast(tr("error.readOnly"), "error"); return; }
+    if (refuseWrite(w)) return;
     const paths = targetPaths(w);
     if (paths.length > 0) await duplicatePaths(paths);
   }
@@ -1003,7 +1025,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   async function trashSelection(): Promise<void> {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     const paths = targetPaths(w);
     if (paths.length === 0) return;
     // Immer nachfragen (nicht abschaltbar); trashPaths läuft erst nach confirmTrash.
@@ -1152,7 +1174,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function openRename(): void {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
     const raw = get().listings[w].entries;
@@ -1218,7 +1240,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   function openMultiRename(w: WinIdx = get().active): void {
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     if (!canMultiRename(w)) return;
     const names = new Set(targetNames(w));
     const sources = entriesOf(w)
@@ -1304,7 +1326,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function openMakeDir(): void {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     dispatch({
       type: "dialog",
       dialog: { kind: "makeDir", w, parent: activeTabOf(get(), w).path, existing: get().listings[w].entries.map((e) => e.name) },
@@ -1329,7 +1351,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function openMakeFile(): void {
     const w = get().active;
-    if (refuseInArchive(w)) return;
+    if (refuseWrite(w)) return;
     dispatch({
       type: "dialog",
       dialog: { kind: "makeFile", w, parent: activeTabOf(get(), w).path, existing: get().listings[w].entries.map((e) => e.name) },
@@ -1371,11 +1393,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const targetListing = get().listings[other];
     const sources = names.map(name => joinPath(dir, name));
     openTargetConfirmation({
-      kind: "pack", w, sources, sourceNames: names, destination,
+      kind: "pack", w, sources, sourceNames: names, destination, drive: driveKey(destination),
       existing: targetListing.path === destination ? targetListing.entries.map(entry => entry.name) : [],
       suggestion: suggestPackBase(first?.name ?? tr("pack.defaultName"), first?.kind === "dir"),
     }, captureTargets(w, sources));
   }
+
+  /** Laufwerk, auf dem ein Pfad gerade liegt; ändert sich beim Aushängen, auch wenn der Ordner darunter weiter existiert. */
+  const driveKey = (path: string): string => { const drive = availability.driveOf(get(), path); return JSON.stringify([drive?.path, drive?.device]); };
 
   /** Startet den Packauftrag; liefert einen Fehlertext für den Dialog (z. B. der Name ist vergeben) oder null. */
   async function submitPack(format: PackFormat, name: string): Promise<string | null> {
@@ -1383,6 +1408,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (dialog?.kind !== "pack" || !confirmTargets(dialog)) return null;
     const invalid = nameError(name, dialog.existing);
     if (invalid) return tr(invalid);
+    await refreshPlaces();
+    if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
+    if (unmountedPlace(dialog.destination) || driveKey(dialog.destination) !== dialog.drive) return tr("sidebar.dropMount");
     try {
       const id = await api.packArchive([...dialog.sources], dialog.destination, name, format);
       dispatch({ type: "jobKind", id, kind: "pack" });
@@ -1626,7 +1654,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "trash":
         return void trashSelection();
       case "deletePermanent": {
-        if (refuseInArchive(w)) return;
+        if (refuseWrite(w)) return;
         const paths = targetPaths(w);
         if (paths.length === 0) return toast(tr("ui.dialog.delete.nothing"));
         return void planPermanentDelete(captureTargets(w, paths), "permanent");
@@ -2040,7 +2068,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const size = settingsWindowSizeMode !== "never" && settingsWindowSize && settingsWindowSize.width > 0 && settingsWindowSize.height > 0 ? settingsWindowSize : null;
     try {
       const result = await api.settingsWindowOpen(tab ?? null, tr("settings.title"), { theme, accent, accentAutomatic: accentAutomatic ?? false, density, fontSize, fontWeight, lang: language() }, size);
-      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" || tab === "ausschluss" ? { tab } : {}) } });
+      if (result === "inline") dispatch({ type: "dialog", dialog: { kind: "settings", ...(tab === "info" || tab === "dateiliste" || tab === "ausschluss" || tab === "werkzeuge" ? { tab } : {}) } });
     } catch (error) { fail(error); }
   }
 
@@ -2421,6 +2449,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     openTool(kind: "usage" | "dupes" | "similar", root = activeTabOf(get(), get().active).path) {
       document.dispatchEvent(new CustomEvent("dualfile:tool", { detail: { kind, root } }));
     },
+    runExternalTool,
     applyPattern,
     undo,
     dismissUndoToast: (): void => dispatch({ type: "undoState", patch: { undoToast: null } }),

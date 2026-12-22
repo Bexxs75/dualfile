@@ -447,6 +447,12 @@ export interface FilterChips {
   modified?: "today" | "week" | "month" | "year";
   extensions?: string[];
 }
+/** Eigenes Programm mit Platzhaltern in `args` (`%fl`, `%dc` …); Befehls-ID ist `tool:<id>`. */
+export interface ExternalTool { id: string; name: string; program: string; args: string[]; shortcut: string }
+export interface ToolPane { dir: string; files: string[]; dirs: string[] }
+export interface ToolContext { active: "l" | "r"; left: ToolPane; right: ToolPane }
+/** Own toolbar button: array order is the position; `text` "" shows the translated command title. */
+export interface ToolbarButton { command: string; text: string; icon: string }
 export interface SavedFilter { id: string; name: string; text: string; chips: FilterChips }
 
 export interface TabState {
@@ -506,6 +512,8 @@ export interface ExclusionSummary extends ExclusionStatus {
 export interface Settings {
   exclusions: ExclusionSettings;
   savedFilters?: SavedFilter[];
+  externalTools?: ExternalTool[];
+  toolbarButtons?: ToolbarButton[];
   sort?: SortSettings;
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
@@ -847,8 +855,8 @@ export interface SystemPlace {
   mountedAt: string | null;
 }
 
-export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "werkzeuge" | "info" | "appearance" | "system" | "keyboard";
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "externalTools" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */

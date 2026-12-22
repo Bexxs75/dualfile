@@ -13,7 +13,7 @@ test("exclusion section manages preset and place-scoped rules in one list", asyn
   const tabs = dialog.getAllByRole("tab");
   const exclusion = tabs.findIndex(tab => tab.textContent === "Ausschlussregeln");
   expect(tabs[exclusion - 1]).toHaveTextContent("Kopieren");
-  expect(tabs[exclusion + 1]).toHaveTextContent("Tastatur");
+  expect(tabs[exclusion + 1]).toHaveTextContent("Werkzeuge");
   const preset = within(dialog.getByRole("checkbox", { name: "Regel aktivieren: .git" }).closest("li")!);
   expect(preset.getByText("Voreinstellung")).toBeVisible();
   expect(preset.queryByRole("button", { name: "Löschen" })).toBeNull();

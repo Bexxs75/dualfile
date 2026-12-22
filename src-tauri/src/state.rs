@@ -679,6 +679,9 @@ pub struct AppState {
     submit_lock: Mutex<()>,
     watcher: Option<WatchService>,
     router: Arc<VfsRouter>,
+    /// External tools as the UI last loaded or saved them. Starts use this list, never the
+    /// file: a file changed behind the UI must not start something the UI does not show.
+    tools: Mutex<Vec<dualfile_core::external_tool::ExternalTool>>,
     /// Server connections: profiles, secrets, trust (see `state/connection_impl.rs`).
     connections: ConnectionState,
     /// Plugins: runtime and the ones switched on (see `state/plugin_impl.rs`).
@@ -745,6 +748,7 @@ impl AppState {
             undo_dirs: Arc::default(),
             home,
             config_dir,
+            tools: Mutex::default(),
             jobs,
             shared,
             transfers: Default::default(),
@@ -2106,11 +2110,17 @@ impl AppState {
 
     pub fn load_settings(&self) -> LoadedSettingsDto {
         let (loaded, outcome) = self.load_core_settings();
+        *lock(&self.tools) = loaded.external_tools.clone();
         LoadedSettingsDto {
             interrupted_moves: dualfile_core::sort::interrupted_moves(),
             settings: SettingsDto::from(&loaded),
             outcome: outcome.into(),
         }
+    }
+
+    /// Leaves the accepted tools alone: only what the UI shows may be started.
+    pub fn terminal_shell(&self) -> String {
+        self.load_core_settings().0.terminal_shell
     }
 
     /// The profile list is not part of what the UI saves: the stored profiles (with their
@@ -2128,9 +2138,39 @@ impl AppState {
         updated.plugins = current.plugins;
         updated.version = settings::SETTINGS_VERSION;
         settings::save(&self.config_dir, &updated, false)?;
+        *lock(&self.tools) = updated.external_tools;
         self.discovery
             .set_enabled(updated.sidebar_discovery, self.shared.sink.as_ref());
         Ok(())
+    }
+
+    /// Starts a user-defined program. The UI names only the tool and the paths.
+    pub fn external_tool_run(
+        &self,
+        id: &str,
+        context: &dualfile_core::external_tool::ToolContext,
+    ) -> Result<(), UiError> {
+        use dualfile_core::external_tool::{start, ToolError};
+        let tool = lock(&self.tools)
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .ok_or_else(|| UiError::new("toolUnknown", ""))?;
+        // The sandbox sees other files under the same paths, so nothing is started from there.
+        if dualfile_core::packaging::packaging() == dualfile_core::packaging::Packaging::Flatpak {
+            return Err(UiError::new("toolFlatpak", ""));
+        }
+        start(&tool, context, &self.home).map_err(|error| {
+            log::warn!("External tool {id}: {}", error.kind());
+            UiError {
+                kind: error.kind().into(),
+                message: match &error {
+                    ToolError::Start(reason) => reason.clone(),
+                    _ => tool.program.clone(),
+                },
+                label: error.side().map(|side| side.as_str().into()),
+            }
+        })
     }
 
     /// Replaces the set of watched folders. An empty list stops watching.

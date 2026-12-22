@@ -63,13 +63,13 @@ export type Dialog =
   | { kind: "sort"; w: WinIdx; dir: string; names: readonly string[] | null; other: string | null }
   | { kind: "multiRename"; w: WinIdx; dir: string; sources: readonly RenameSource[]; existing: readonly string[] }
   /** Packen (Strg+Umschalt+P): Quellen des Fensters `w`, Ziel ist der Ordner des Gegenfensters. */
-  | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
+  | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; drive: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
   | { kind: "xdgMissing"; path: string }
   | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
-  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
+  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" | "werkzeuge" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
   | { kind: "thumbCacheClear"; busy?: boolean }
   | { kind: "log"; fromSettings?: boolean }
@@ -182,7 +182,7 @@ export interface AppState {
 export const defaultSettings: Settings = {
   sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
-  version: 9,
+  version: 10,
   exclusions: { rules: [], builtin: [], useGitignore: false },
   transferReview: "conflicts",
   verifyPolicy: "auto",
@@ -222,6 +222,8 @@ export const defaultSettings: Settings = {
   fontWeight: "normal",
   language: "auto",
   savedFilters: [],
+  externalTools: [],
+  toolbarButtons: [],
   sort: { rules: [] },
   bookmarks: [],
   paneColorLeft: "",

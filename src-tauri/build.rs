@@ -128,6 +128,7 @@ const COMMANDS: &[&str] = &[
     "plan_sync",
     "sync_plan_page",
     "run_sync",
+    "external_tool_run",
     "sort_plan",
     "sort_plan_page",
     "sort_run",

@@ -6,6 +6,7 @@ pub mod connections;
 pub mod dupes;
 pub mod error;
 pub mod exclude;
+pub mod external_tool;
 pub mod file_digest;
 pub mod filekind;
 pub mod helpers;
