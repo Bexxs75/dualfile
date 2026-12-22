@@ -4,6 +4,7 @@ import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
 import { menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
 import { isArchivePath, isTrashPath } from "../state/paths";
+import { historyTarget } from "../state/tabs";
 
 export type ToolKind = "usage" | "dupes" | "similar";
 export interface PaletteCommand {
@@ -30,8 +31,8 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   command("toggleSidebar", "sidebar.toggle", "sidebar");
   command("toggleSidebarIcons", "sidebar.toggleIcons", "sidebar");
   command("focusSidebar", "sidebar.focus", "sidebar");
-  command("goBack", "action.back", "back", s => activeTabOf(s, s.active).back.length > 0);
-  command("goForward", "action.forward", "forward", s => activeTabOf(s, s.active).forward.length > 0);
+  command("goBack", "action.back", "back", s => historyTarget(activeTabOf(s, s.active), "back") !== undefined);
+  command("goForward", "action.forward", "forward", s => historyTarget(activeTabOf(s, s.active), "forward") !== undefined);
   command("swapPanes", "menu.view.swapPanes", "swap");
   command("toggleHidden", "menu.view.hidden", "hidden");
   command("terminal", "menu.view.terminal", "terminal");

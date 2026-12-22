@@ -1,5 +1,5 @@
 import type { TabState, WindowSession } from "../ipc/types";
-import { normalizePath, parentPath } from "./paths";
+import { normalizePath, parentPath, parseRemotePath } from "./paths";
 import { createSelection, type SelectionState } from "./selection";
 
 /** Ein Tab: persistierbarer Teil (`TabState`) plus flüchtiger Zustand (Auswahl, Verlauf). */
@@ -133,9 +133,15 @@ export function goUp(w: WindowState): WindowState {
   return navigate(w, parentPath(activeTab(w).path));
 }
 
+/** Next history step, or undefined if there is none or the lock forbids it. Entries outside the lock stay in the history for after unlocking. */
+export function historyTarget(tab: Tab, direction: "back" | "forward"): string | undefined {
+  const target = tab[direction].at(-1);
+  return target !== undefined && withinLock(tab, target) ? target : undefined;
+}
+
 export function back(w: WindowState): WindowState {
   return replaceActive(w, (tab) => {
-    const previous = tab.back[tab.back.length - 1];
+    const previous = historyTarget(tab, "back");
     if (previous === undefined) return tab;
     return {
       ...tab,
@@ -150,7 +156,7 @@ export function back(w: WindowState): WindowState {
 
 export function forward(w: WindowState): WindowState {
   return replaceActive(w, (tab) => {
-    const next = tab.forward[tab.forward.length - 1];
+    const next = historyTarget(tab, "forward");
     if (next === undefined) return tab;
     return {
       ...tab,
@@ -165,8 +171,17 @@ export function forward(w: WindowState): WindowState {
 
 /** Resolve a history target to its current connection ID without adding a navigation step. */
 export function resolveHistory(w: WindowState, direction: "back" | "forward", path: string): WindowState {
-  const moved = direction === "back" ? back(w) : forward(w);
-  return replaceActive(moved, tab => ({ ...tab, path: normalizePath(path) }));
+  const entry = historyTarget(activeTab(w), direction);
+  if (entry === undefined) return w;
+  const target = normalizePath(path);
+  // A reconnected server has a new ID: lock and history must follow, or the lock would refuse the live server.
+  const from = parseRemotePath(entry)?.root, to = parseRemotePath(target)?.root;
+  const rebase = (p: string): string => (from && to && p.startsWith(from) ? to + p.slice(from.length) : p);
+  const moved = replaceActive(direction === "back" ? back(w) : forward(w), (tab) => ({
+    ...tab, path: target, back: tab.back.map(rebase), forward: tab.forward.map(rebase),
+    ...(tab.lockRoot ? { lockRoot: rebase(tab.lockRoot) } : {}),
+  }));
+  return withinLock(activeTab(moved), target) ? moved : w;
 }
 
 export const setSort = (w: WindowState, sort: string): WindowState => replaceActive(w, (tab) => ({ ...tab, sort }));

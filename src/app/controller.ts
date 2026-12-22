@@ -785,7 +785,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function goHistory(w: WinIdx, direction: "back" | "forward"): Promise<boolean> {
-    const path = activeTabOf(get(), w)[direction].at(-1);
+    const path = tabs.historyTarget(activeTabOf(get(), w), direction);
     return path === undefined ? false : navigatePlace(w, path, direction);
   }
   const goBack = (w: WinIdx) => goHistory(w, "back");

@@ -7,6 +7,7 @@ import { useAppState, useController, useLanguage, useRuntime, useT } from "../ap
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries, type WinIdx } from "../app/state";
 import { formatBytes } from "../i18n";
 import { baseName, crumbsOf, displayPath, joinPath, isArchivePath, isTrashPath, lockedCrumb, parseRemotePath } from "../state/paths";
+import { historyTarget } from "../state/tabs";
 import { summary } from "../state/selection";
 import { SystemMountBanner } from "./SystemMountBanner";
 import { FileList } from "./FileList";
@@ -134,7 +135,7 @@ function PathBar({ w }: { w: WinIdx }) {
   const path = useAppState((state) => activeTabOf(state, w).path);
   const chips = useAppState(state => activeTabOf(state, w).chips);
   const filter = useAppState((state) => activeTabOf(state, w).filter);
-  const backPaths = useAppState((state) => activeTabOf(state, w).back);
+  const canGoBack = useAppState((state) => historyTarget(activeTabOf(state, w), "back") !== undefined);
   const editing = useAppState((state) => state.pathEditing === w);
   const bookmarks = useAppState(state => state.settings.bookmarks);
   const pinned = isPinned(bookmarks, path);
@@ -152,8 +153,17 @@ function PathBar({ w }: { w: WinIdx }) {
   const listRef = useRef<HTMLInputElement>(null);
   const crumbNav = useRef<HTMLElement>(null);
   // Lange Pfade: das Ende (aktueller Ordner) bleibt sichtbar; nach einem Ortswechsel keine alte Scrollposition behalten.
-  useLayoutEffect(() => { const el = crumbNav.current; if (el) el.scrollLeft = el.scrollWidth; }, [path, editing, lockRoot]);
-  const forwardPaths = useAppState(state => activeTabOf(state, w).forward);
+  useLayoutEffect(() => {
+    const el = crumbNav.current;
+    if (!el) return;
+    const alignEnd = () => { el.scrollLeft = el.scrollWidth; };
+    alignEnd();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(alignEnd);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [path, editing, lockRoot]);
+  const canGoForward = useAppState(state => historyTarget(activeTabOf(state, w), "forward") !== undefined);
   const profiles = useAppState(state => state.connections);
   const home = useAppState(state => state.home);
   const placeName = remote ? `${connection?.profile.name ?? remote.protocol} · ${(connection?.profile.protocol ?? remote.protocol).toUpperCase()}` : tr("places.computer");
@@ -189,8 +199,8 @@ function PathBar({ w }: { w: WinIdx }) {
 
   return (
     <><div className="crumbs">
-      <button type="button" className="header-icon" aria-label={tr("action.back")} title={`${tr("action.back")} (Alt+←)`} disabled={!backPaths.length} onClick={() => void controller.goBack(w)}><Icon name="back" /></button>
-      <button type="button" className="header-icon" aria-label={tr("action.forward")} title={`${tr("action.forward")} (Alt+→)`} disabled={!forwardPaths.length} onClick={() => void controller.goForward(w)}><Icon name="forward" /></button>
+      <button type="button" className="header-icon" aria-label={tr("action.back")} title={`${tr("action.back")} (Alt+←)`} disabled={!canGoBack} onClick={() => void controller.goBack(w)}><Icon name="back" /></button>
+      <button type="button" className="header-icon" aria-label={tr("action.forward")} title={`${tr("action.forward")} (Alt+→)`} disabled={!canGoForward} onClick={() => void controller.goForward(w)}><Icon name="forward" /></button>
       <button type="button" className="header-icon" aria-label={tr("action.up")} title={tr("tip.up")} disabled={path === "/"} onClick={() => void controller.goUp(w)}><Icon name="up" /></button>
       <button type="button" className="header-icon" aria-label={tr("action.reload")} title={tr("tip.reload")} onClick={() => void controller.reload(w)}><Icon name="reload" /></button>
       <HeaderMenu label={`${tr("places.choose")}: ${placeName}`} title={connection ? `${placeName} · ${connection.endpoint}` : placeName} className="place-menu" portal items={items}>
@@ -228,7 +238,7 @@ function PathBar({ w }: { w: WinIdx }) {
                 aria-label={lockLabel}
                 aria-current={index === crumbs.length - 1 ? "location" : undefined}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void controller.navigateTo(w, crumb.path)}
+                onClick={() => { controller.setActive(w); void controller.navigateTo(w, crumb.path); }}
                 className={[dropCrumb === crumb.path ? "drop-into" : "", springCrumb === crumb.path ? "spring-loading" : ""].filter(Boolean).join(" ") || undefined}
                 onDragEnter={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
                 onDragOver={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
