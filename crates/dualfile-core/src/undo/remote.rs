@@ -1,4 +1,5 @@
 use super::*;
+use crate::safe_remove::whole_seconds;
 use std::collections::HashSet;
 
 /// The profile identifies the place. The runtime root prevents a changed profile
@@ -13,7 +14,8 @@ pub struct RemoteLocation {
 pub enum RemoteOperation<'a> {
     Rename(&'a [(VPath, VPath)]),
     Move(&'a [(VPath, VPath)]),
-    Copy(&'a [(VPath, EntryKind, u64)]),
+    /// Kind, size and the modification time set by Dualfile itself.
+    Copy(&'a [(VPath, EntryKind, u64, Option<SystemTime>)]),
     MakeDir(&'a VPath),
     MakeFile(&'a VPath),
     Unavailable(UndoKind, &'a [VPath], UndoError),
@@ -39,7 +41,7 @@ fn inspect(vfs: &dyn Vfs, path: &VPath) -> Result<Fingerprint> {
         } else {
             entry.size
         },
-        modified: None,
+        modified: entry.modified.and_then(whole_seconds),
     })
 }
 
@@ -76,43 +78,60 @@ impl UndoJournal {
         let owned = |p: &VPath| {
             p.scheme() == root.scheme() && p.conn_id() == root.conn_id() && p.parent().is_some()
         };
-        let mut add =
-            |target: &VPath, original: Option<&VPath>, expected: Option<(EntryKind, u64)>| {
-                paths.push(original.unwrap_or(target).clone());
-                if reason.is_some() {
-                    return;
+        type Expected = Option<(EntryKind, u64, Option<SystemTime>)>;
+        let mut add = |target: &VPath, original: Option<&VPath>, expected: Expected| {
+            paths.push(original.unwrap_or(target).clone());
+            if reason.is_some() {
+                return;
+            }
+            let checked = (|| {
+                if !owned(target)
+                    || vfs.remote_endpoint() != root.conn_id().map(|id| (root.scheme(), id))
+                    || original.is_some_and(|p| !owned(p) || !originals.insert(p.clone()))
+                    || !targets.insert(target.clone())
+                {
+                    return Err(UndoError::Unsupported);
                 }
-                let checked = (|| {
-                    if !owned(target)
-                        || vfs.remote_endpoint() != root.conn_id().map(|id| (root.scheme(), id))
-                        || original.is_some_and(|p| !owned(p) || !originals.insert(p.clone()))
-                        || !targets.insert(target.clone())
+                // Removing a file needs proof from its upload. Without content there is
+                // nothing to lose, but WebDAV could meet a folder and delete all of it.
+                let modified = match expected {
+                    Some((EntryKind::File, size, modified))
+                        if size > 0 || target.scheme() == Scheme::Webdav =>
                     {
-                        return Err(UndoError::Unsupported);
+                        let own = modified
+                            .filter(|_| matches!(target.scheme(), Scheme::Sftp | Scheme::Smb));
+                        Some(own.and_then(whole_seconds).ok_or(UndoError::NoRevision)?)
                     }
-                    let fingerprint = inspect(vfs, target)?;
-                    if expected.is_some_and(|(k, s)| {
-                        k != fingerprint.kind || (k == EntryKind::File && s != fingerprint.size)
-                    }) {
-                        return Err(UndoError::Changed);
-                    }
-                    if original.is_none()
-                        && fingerprint.kind == EntryKind::Dir
-                        && target.scheme() == Scheme::Webdav
-                    {
-                        return Err(UndoError::UnsafeFolder);
-                    }
-                    items.push(Item {
-                        target: target.clone(),
-                        original: original.cloned(),
-                        fingerprint,
-                        done: false,
-                        verified: None,
-                    });
-                    Ok(())
-                })();
-                reason = checked.err();
-            };
+                    _ => None,
+                };
+                let mut fingerprint = inspect(vfs, target)?;
+                if modified.is_none() {
+                    fingerprint.modified = None;
+                }
+                if expected.is_some_and(|(k, s, _)| {
+                    k != fingerprint.kind
+                        || (k == EntryKind::File
+                            && (s, modified) != (fingerprint.size, fingerprint.modified))
+                }) {
+                    return Err(UndoError::Changed);
+                }
+                if original.is_none()
+                    && fingerprint.kind == EntryKind::Dir
+                    && target.scheme() == Scheme::Webdav
+                {
+                    return Err(UndoError::UnsafeFolder);
+                }
+                items.push(Item {
+                    target: target.clone(),
+                    original: original.cloned(),
+                    fingerprint,
+                    done: false,
+                    verified: None,
+                });
+                Ok(())
+            })();
+            reason = checked.err();
+        };
         match op {
             Rename(pairs) | Move(pairs) => {
                 for (a, b) in pairs {
@@ -120,12 +139,12 @@ impl UndoJournal {
                 }
             }
             Copy(created) => {
-                for (p, k, s) in created {
-                    add(p, None, Some((*k, *s)));
+                for (p, k, s, modified) in created {
+                    add(p, None, Some((*k, *s, *modified)));
                 }
             }
-            MakeDir(p) => add(p, None, Some((EntryKind::Dir, 0))),
-            MakeFile(p) => add(p, None, Some((EntryKind::File, 0))),
+            MakeDir(p) => add(p, None, Some((EntryKind::Dir, 0, None))),
+            MakeFile(p) => add(p, None, Some((EntryKind::File, 0, None))),
             Unavailable(_, entries, error) => {
                 paths.extend_from_slice(entries);
                 reason = Some(error);
@@ -175,7 +194,11 @@ fn check_parents(vfs: &dyn Vfs, path: &VPath) -> Result<()> {
 
 fn check(vfs: &dyn Vfs, item: &Item, planned: &HashSet<&VPath>) -> Result<()> {
     check_parents(vfs, &item.target)?;
-    if inspect(vfs, &item.target)? != item.fingerprint {
+    let mut now = inspect(vfs, &item.target)?;
+    if item.fingerprint.modified.is_none() {
+        now.modified = None;
+    }
+    if now != item.fingerprint {
         return Err(UndoError::Changed);
     }
     if let Some(original) = &item.original {

@@ -989,6 +989,10 @@ impl<T: FtpTransport> Vfs for FtpVfs<T> {
         self.require(p, false)
     }
 
+    fn stat_fresh(&self, p: &VPath) -> Result<Entry> {
+        self.require(p, true)
+    }
+
     fn stat_file(&self, p: &VPath) -> Result<FileStat> {
         let entry = self.usable_file(p)?;
         Ok(FileStat {

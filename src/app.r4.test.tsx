@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { formatBytes } from "./i18n";
 import { HOME, setupApp } from "./test-utils";
+import type { CoreEvent } from "./ipc/types";
 
 for (const language of ["de", "en"] as const) {
   test(`free space is localized and refreshes after a directory change (${language})`, async () => {
@@ -65,4 +66,15 @@ test("a completed copy refreshes destination space; rejected probes stay silent"
   await act(async () => { await app.runtime.controller.reload(1); });
   await waitFor(() => expect(status).not.toHaveTextContent("frei"));
   expect(screen.queryByText("private transport details")).not.toBeInTheDocument();
+});
+
+test("a move from WebDAV says that the folders stay on the server", async () => {
+  let send: ((event: CoreEvent) => void) | undefined;
+  await setupApp({ language: "de", wrap: api => ({ ...api, onEvent: handler => { send = handler; return api.onEvent(handler); } }) });
+  act(() => send!({ type: "job", status: {
+    id: 43, name: "tree", state: "done", filesDone: 1, bytesDone: 1,
+    bytesTotal: 1, bytesPerSecond: 0, etaSeconds: null, queuePosition: null, lane: null,
+    failed: [], skipped: [], warnings: [{ path: "webdav:c!/tree", message: "webdavFoldersKept" }],
+  } }));
+  expect(await screen.findByText(/Die Ordner bleiben auf dem Server/)).toBeVisible();
 });

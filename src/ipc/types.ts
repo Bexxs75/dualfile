@@ -768,7 +768,7 @@ export const MAX_PLUGIN_DIAGNOSTIC_CHARS = 512;
 export const MAX_PLUGIN_CELL_CHARS = 256;
 export const MAX_PLUGIN_PREVIEW_TEXT_CHARS = 256 * 1024;
 
-export type UndoErrorKind = "serverCheck" | "disconnected" | "uncertain" | "unsafeFolder" | "noTrash" | "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
+export type UndoErrorKind = "serverCheck" | "disconnected" | "uncertain" | "unsafeFolder" | "noRevision" | "noTrash" | "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
 export type UndoKind = "delete" | "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
 export interface UndoEntry { location?: string; blocked?: UndoErrorKind; first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
 export type NameProfile = "standard" | "compatible";
@@ -939,7 +939,7 @@ export interface SortRule {
   target: string;
 }
 export interface SortSettings { rules: SortRule[] }
-export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "excluded" | "journalFailed" | "cancelled" |
+export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "sourceReadOnly" | "excluded" | "journalFailed" | "cancelled" |
   "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
   "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
   "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |
@@ -977,10 +977,14 @@ export interface SortPlan {
 
 export interface TransferPreview {
   token: string;
+  /** Free bytes at the destination, if known. */
+  available?: number | null;
   rows: {
     name: string;
     kind: "file" | "dir" | "symlink";
     size: number | null;
+    /** False if the row is certain to be renamed in place. */
+    needsSpace: boolean;
     conflict: import("../state/planReview").PlanConflictCode | null;
   }[];
 }

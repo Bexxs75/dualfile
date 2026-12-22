@@ -3,6 +3,7 @@ use super::{journal::Intent, run::linux::open_directory, Reason};
 use crate::{
     filekind::{Location, MountTable},
     ops::{JobHandle, ProgressEvent},
+    safe_remove::{names, remove_own},
     scan_fs::Meta,
     vfs::VPath,
 };
@@ -204,16 +205,36 @@ pub(crate) fn move_verified(
         Ok(())
     };
     stage(Stage::BeforeCopy)?;
-    let intent = Intent::begin(src, dst, stamp(&meta)).map_err(|_| Reason::JournalFailed)?;
-    let temp = pinned(&b, intent.temp.as_ref());
-    let mut owned = None;
+    let temp_name = super::journal::new_temp().map_err(|_| Reason::JournalFailed)?;
+    let temp = pinned(&b, temp_name.as_ref());
+    // Stays open to the end, so the inode of the temporary file cannot be reused.
+    let own = if meta.is_symlink() {
+        let link = fs::read_link(&s).map_err(failure)?;
+        symlink(&link, &temp).map_err(failure)?;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(&temp)
+    } else {
+        OpenOptions::new()
+            .create_new(true)
+            .mode(0o600)
+            .read(true)
+            .write(true)
+            .open(&temp)
+    }
+    .map_err(failure)?;
+    // The entry is written once, with the identity of the still empty file.
+    let intent = Intent::begin(src, dst, stamp(&meta), temp_name.clone(), &own).map_err(|_| {
+        let _ = remove_own(&temp, &own);
+        Reason::JournalFailed
+    })?;
+    let mut owned = own.metadata().map_err(failure)?;
     let mut published = false;
     let result = (|| {
         let mut files = None;
         let hash: Hash = if meta.is_symlink() {
             let link = fs::read_link(&s).map_err(failure)?;
-            symlink(&link, &temp).map_err(failure)?;
-            owned = Some(fs::symlink_metadata(&temp).map_err(failure)?);
             stage(Stage::Verify)?;
             if fs::read_link(&temp).map_err(failure)? != link
                 || fs::read_link(&s).map_err(failure)? != link
@@ -226,15 +247,8 @@ pub(crate) fn move_verified(
             if stamp(&input.metadata().map_err(failure)?) != stamp(&meta) {
                 return Err(Reason::SourceChanged);
             }
-            let mut output = OpenOptions::new()
-                .create_new(true)
-                .mode(0o600)
-                .read(true)
-                .write(true)
-                .open(&temp)
-                .map_err(failure)?;
-            owned = Some(output.metadata().map_err(failure)?);
-            if owned.as_ref().unwrap().mode() & 0o777 != 0o600 {
+            let mut output = own.try_clone().map_err(failure)?;
+            if owned.mode() & 0o777 != 0o600 {
                 return Err(Reason::ProtectedObject);
             }
             let mut buf = [0; 65536];
@@ -268,7 +282,7 @@ pub(crate) fn move_verified(
             if !unchanged(&temp, &written) {
                 return Err(Reason::VerificationFailed);
             }
-            owned = Some(written);
+            owned = written;
             files = Some((input, output));
             hash
         };
@@ -279,12 +293,12 @@ pub(crate) fn move_verified(
         if !unchanged(&s, &meta) || !still_named(from, &a) {
             return Err(Reason::SourceChanged);
         }
-        if !unchanged(&temp, owned.as_ref().unwrap()) || !still_named(to, &b) {
+        if !unchanged(&temp, &owned) || !still_named(to, &b) {
             return Err(Reason::TargetUnverified);
         }
         sys::renameat_with(
             &b,
-            intent.temp.as_str(),
+            temp_name.as_str(),
             &b,
             dst.file_name().unwrap(),
             RenameFlags::NOREPLACE,
@@ -314,13 +328,12 @@ pub(crate) fn move_verified(
         }
         b.sync_all().map_err(failure)?;
         let final_meta = fs::symlink_metadata(&d).map_err(failure)?;
-        let own = owned.as_ref().unwrap();
         if (
             final_meta.dev(),
             final_meta.ino(),
             final_meta.len(),
             final_meta.nlink(),
-        ) != (own.dev(), own.ino(), meta.len(), 1)
+        ) != (owned.dev(), owned.ino(), meta.len(), 1)
         {
             return Err(Reason::VerificationFailed);
         }
@@ -353,13 +366,7 @@ pub(crate) fn move_verified(
     if published && result.is_err() {
         return Err(Reason::SourceRetained);
     }
-    if !published
-        && owned.as_ref().is_some_and(|m| {
-            fs::symlink_metadata(&temp)
-                .is_ok_and(|cur| (cur.dev(), cur.ino()) == (m.dev(), m.ino()))
-        })
-        && fs::remove_file(&temp).is_err()
-    {
+    if !published && names(&temp, &own) && remove_own(&temp, &own).is_err() {
         return Err(Reason::CleanupFailed);
     }
     if (!published && b.sync_all().is_ok()) || (published && a.sync_all().is_ok()) {

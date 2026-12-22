@@ -2402,3 +2402,27 @@ fn external_tools_start_from_the_accepted_list_not_from_the_file() {
         vec![tool("foreign")]
     );
 }
+
+#[test]
+fn transfer_keeps_the_verify_mode_of_its_preview() {
+    use std::os::unix::fs::MetadataExt;
+    let f = fixture();
+    let source = f.file("in/a", "a");
+    let inode = std::fs::metadata(&source).unwrap().ino();
+    let mut settings = f.state.load_settings().settings;
+    settings.verify_policy = dualfile_core::ops::VerifyPolicy::Never;
+    f.state.save_settings(&settings).unwrap();
+    let dto = f
+        .state
+        .plan_transfer(&[source], &f.dir("out"), true)
+        .unwrap();
+    assert_eq!(dto["rows"][0]["needsSpace"], false);
+    settings.verify_policy = dualfile_core::ops::VerifyPolicy::Always;
+    f.state.save_settings(&settings).unwrap();
+    let id = f
+        .state
+        .run_transfer(dto["token"].as_str().unwrap(), &[0])
+        .unwrap();
+    f.finish(id);
+    assert_eq!(std::fs::metadata(f.p("out/a")).unwrap().ino(), inode);
+}

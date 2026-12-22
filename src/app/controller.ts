@@ -1,6 +1,7 @@
 import * as availability from "../state/availability";
 import { isToolError, trimContext } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
+import { transferSpace } from "../state/planReview";
 import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
 import { systemPlaceExists } from "../ipc/systemPlaces";
@@ -1026,7 +1027,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         const review = await api.planTransfer(final.sources, final.destination, final.kind === "move");
         await flushExclusions();
         if (get().dialog !== checking || !confirmTargets(checking)) return;
-        if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict)) {
+        if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict) || !transferSpace(review).fits) {
           openTargetConfirmation({ ...dialog, plan: final, review }, captured);
           return;
         }
@@ -2094,6 +2095,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         const status = event.status;
         if (["done", "failed", "cancelled"].includes(status.state)) rememberedErrors.delete(status.id);
         if (status.state === "done") { void refreshPlaces(); trashChanged(); }
+        if (isFinished(status.state) && status.warnings.some(w => w.message === "webdavFoldersKept")) toast(tr("toast.webdavFoldersKept"));
         if (status.state === "done" && status.failed.length === 0) {
           later(() => dispatch({ type: "closeJob", id: status.id }), jobDismissMs);
         }
@@ -2541,8 +2543,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dismissNotice: (): void => dispatch({ type: "dismissNotice" }),
     async discardInterruptedMove(id: string, toastId: number) {
       try {
-        await api.discardInterruptedMove(id);
+        const kept = await api.discardInterruptedMove(id);
         dispatch({ type: "toastRemove", id: toastId });
+        if (kept) toast(tr("sort.discardKept", { path: kept }));
       } catch {
         toast(tr("sort.discardFailed"), "error");
       }

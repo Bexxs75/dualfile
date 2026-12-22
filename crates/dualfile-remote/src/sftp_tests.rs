@@ -11,7 +11,7 @@ use crate::sftp_fake::{FakeSftpConnector, FakeSftpServer, FakeSftpTransport, Hos
 use crate::sftpvfs::{SftpConfig, SftpVfs};
 use crate::trust::*;
 use dualfile_core::ops::{self, Conflict, ConflictResolver, JobHandle, Resolution};
-use dualfile_core::vfs::{EntryKind, ReplaceMode, VPath, Vfs, WriteMode};
+use dualfile_core::vfs::{EntryKind, LocalVfs, ReplaceMode, VPath, Vfs, WriteMode};
 use dualfile_core::{Error, VfsRouter};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -1688,6 +1688,10 @@ fn an_error_that_echoes_the_secret_is_scrubbed() {
 }
 
 use dualfile_core::undo::{RemoteLocation, RemoteOperation, UndoError, UndoJournal};
+/// The modification time `FakeSftpServer::put` gives a file.
+fn put_time() -> Option<std::time::SystemTime> {
+    Some(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+}
 fn location(root: VPath) -> RemoteLocation {
     RemoteLocation {
         profile_id: "saved".into(),
@@ -1753,9 +1757,9 @@ fn undo_copy_preflights_every_item_and_never_replays_a_lost_reply() {
             location(p("/")),
             &*v,
             RemoteOperation::Copy(&[
-                (p("/d/a"), EntryKind::File, 1),
-                (p("/d/b"), EntryKind::File, 1),
-                (p("/d"), EntryKind::Dir, 0),
+                (p("/d/a"), EntryKind::File, 1, put_time()),
+                (p("/d/b"), EntryKind::File, 1, put_time()),
+                (p("/d"), EntryKind::Dir, 0, None),
             ]),
         )
         .unwrap()
@@ -1804,8 +1808,8 @@ fn undo_copy_removes_only_new_children_of_a_merged_directory() {
             location(p("/")),
             &*v,
             RemoteOperation::Copy(&[
-                (p("/existing/new"), EntryKind::Dir, 0),
-                (p("/existing/new/file"), EntryKind::File, 4),
+                (p("/existing/new"), EntryKind::Dir, 0, None),
+                (p("/existing/new/file"), EntryKind::File, 4, put_time()),
             ]),
         )
         .unwrap()
@@ -1830,7 +1834,7 @@ fn undo_stops_on_timeout_or_permission_denial_during_preflight() {
             .record_remote(
                 location(p("/")),
                 &*v,
-                RemoteOperation::Copy(&[(p("/file"), EntryKind::File, 4)]),
+                RemoteOperation::Copy(&[(p("/file"), EntryKind::File, 4, put_time())]),
             )
             .unwrap()
             .unwrap();
@@ -1850,5 +1854,73 @@ fn undo_stops_on_timeout_or_permission_denial_during_preflight() {
         );
         assert!(report.done.is_empty() && !journal.list()[0].undone);
         assert!(server.exists("/file"));
+    }
+}
+
+#[test]
+fn undo_keeps_a_foreign_upload_of_the_same_size() {
+    for before_recording in [true, false] {
+        let (server, v) = setup();
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("up");
+        std::fs::write(&source, "mine").unwrap();
+        let report = ops::copy(
+            &LocalVfs,
+            &[VPath::local(&source).unwrap()],
+            &*v,
+            &p("/"),
+            None,
+            &JobHandle::silent(),
+        );
+        assert_eq!(report.done.len(), 1, "{:?}", report.failed);
+        let swap = || server.put_with_mtime("/up", b"else", 900);
+        if before_recording {
+            swap();
+        }
+        let journal = UndoJournal::new();
+        let id = journal
+            .record_remote(
+                location(p("/")),
+                &*v,
+                RemoteOperation::Copy(&report.remote_created),
+            )
+            .unwrap()
+            .unwrap();
+        if before_recording {
+            assert_eq!(journal.list()[0].blocked, Some(UndoError::Changed));
+        } else {
+            swap();
+            let undone = journal.undo(id, &*v, &JobHandle::silent()).unwrap();
+            assert_eq!(undone.failed[0].1, UndoError::Changed);
+        }
+        assert_eq!(server.get("/up").unwrap(), b"else");
+    }
+}
+
+#[test]
+fn a_file_that_replaces_the_upload_is_never_taken_for_it() {
+    for moving in [true, false] {
+        let (server, v) = setup();
+        server.state().inject_after_rename = Some(("/up".into(), b"else".to_vec()));
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("up");
+        std::fs::write(&source, "mine").unwrap();
+        // Old enough that its content is not compared anyway.
+        std::thread::sleep(Duration::from_millis(30));
+        let sources = [VPath::local(&source).unwrap()];
+        let job = JobHandle::silent();
+        if moving {
+            let report = ops::move_(&LocalVfs, &sources, &*v, &p("/"), None, &job);
+            assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+            assert_eq!(std::fs::read(&source).unwrap(), b"mine");
+            continue;
+        }
+        let report = ops::copy(&LocalVfs, &sources, &*v, &p("/"), None, &job);
+        let journal = UndoJournal::new();
+        let created = RemoteOperation::Copy(&report.remote_created);
+        journal
+            .record_remote(location(p("/")), &*v, created)
+            .unwrap();
+        assert_eq!(journal.list()[0].blocked, Some(UndoError::Changed));
     }
 }

@@ -1223,8 +1223,13 @@ impl AppState {
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
         let config_dir = self.config_dir.clone();
-        let policy = self.load_core_settings().0.verify_policy;
-        let verify = crate::verification::mode(&destination, policy);
+        let verify = match &reviewed {
+            Some(stored) => stored.plan.verify,
+            None => {
+                let policy = self.load_core_settings().0.verify_policy;
+                crate::verification::mode(&destination, policy)
+            }
+        };
         #[cfg(test)]
         let scan_limits = self.name_scan_limits;
         #[cfg(not(test))]
@@ -1321,7 +1326,6 @@ impl AppState {
                             &*dest_vfs,
                             &settings::load(&config_dir).0.exclusions,
                             &job,
-                            verify,
                         )
                     } else if moving {
                         ops::move_verified(
@@ -1348,15 +1352,9 @@ impl AppState {
                     if let Some(location) = remote {
                         if moving {
                             let roots = undo_impl::roots(&report.created);
-                            let safe = !report.replaced
-                                && roots.iter().all(|(p, _)| sources.contains(p))
-                                && report.removed_source_dirs.iter().all(|dir| {
-                                    roots
-                                        .iter()
-                                        .any(|(source, _)| dir.path().starts_with(source.path()))
-                                })
+                            let safe = undo_impl::can_move_back(&report, &roots, &sources)
                                 && remote_dir.is_none();
-                            let op = if safe && !roots.is_empty() {
+                            let op = if safe {
                                 RemoteOperation::Move(&roots)
                             } else {
                                 RemoteOperation::Unavailable(
@@ -1378,7 +1376,9 @@ impl AppState {
                             );
                         } else {
                             if let Some(folder) = remote_dir {
-                                report.remote_created.push((folder, EntryKind::Dir, 0));
+                                report
+                                    .remote_created
+                                    .push((folder, EntryKind::Dir, 0, None));
                             }
                             recorder.remote(
                                 location,
@@ -1390,10 +1390,10 @@ impl AppState {
                         let pairs = undo_impl::roots(&report.created);
                         let mut report_dirs = report.created_dirs.clone();
                         if pairs.iter().all(|(source, _)| sources.contains(source))
-                            && report.removed_source_dirs.iter().all(|path| {
+                            && report.removed_source_dirs.iter().all(|dir| {
                                 pairs
                                     .iter()
-                                    .any(|(source, _)| path.path().starts_with(source.path()))
+                                    .any(|(source, _)| dir.path.path().starts_with(source.path()))
                             })
                         {
                             report_dirs.retain(|dir| {
@@ -1407,10 +1407,8 @@ impl AppState {
                                 report_dirs,
                                 Vec::new(),
                             ));
-                        } else if report.failed.is_empty()
-                            && report.skipped.is_empty()
-                            && !report.cancelled
-                        {
+                        } else {
+                            // `created` lists only what left its source, also after a failure.
                             let directories: std::collections::HashSet<_> =
                                 report_dirs.iter().map(|dir| &dir.path).collect();
                             let files = report

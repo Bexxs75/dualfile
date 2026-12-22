@@ -161,7 +161,7 @@ test("all state badges and fixed checksum failure text are displayed", async () 
   act(() => {
     for (const [id, state] of (["queued", "running", "paused", "done", "failed", "cancelled"] as const).entries()) {
       rt.store.dispatch({ type: "job", event: { type: "job", status: status({ id, state,
-        failed: state === "failed" ? [{ path: "x", kind: "verifyFailed", message: "backend detail" }] : [],
+        failed: state === "failed" ? [{ path: "x", kind: "verifyFailed", message: "backend detail" }, { path: "y", kind: "sourceRetained", message: "backend detail" }] : [],
       }) } });
     }
   });
@@ -169,6 +169,7 @@ test("all state badges and fixed checksum failure text are displayed", async () 
     expect(document.querySelector(`[data-state="${state}"] .job-state`)).toHaveTextContent(label);
   }
   expect(screen.getByText(/Die Prüfsumme stimmt nach dem Übertragen nicht überein/)).toBeVisible();
+  expect(screen.getByText(/Kopie angelegt. Die Quelle bleibt/)).toBeVisible();
   expect(screen.queryByText(/backend detail/)).toBeNull();
 });
 

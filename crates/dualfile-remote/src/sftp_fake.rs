@@ -80,6 +80,8 @@ pub struct SftpServerState {
     pub host_key: HostKey,
     /// Entries created by "another client" right before the next rename.
     pub inject_before_rename: Option<(String, Vec<u8>)>,
+    /// The same right after the next rename.
+    pub inject_after_rename: Option<(String, Vec<u8>)>,
     /// The next request fails with this status.
     pub fail_next: Option<(SftpStatus, String)>,
     /// Bytes received by writes so far.
@@ -114,6 +116,7 @@ impl FakeSftpServer {
             echo_in_errors: None,
             host_key: HostKey::ed25519(1),
             inject_before_rename: None,
+            inject_after_rename: None,
             fail_next: None,
             written: 0,
             open_handles: 0,
@@ -874,6 +877,10 @@ fn rename_nodes(state: &mut SftpServerState, from: &str, to: &str, replace: bool
     }
     for (key, node) in taken {
         state.nodes.insert(key, node);
+    }
+    if let Some((path, data)) = state.inject_after_rename.take() {
+        let (mtime, mode) = (1_600_000_000, 0o644);
+        state.nodes.insert(path, SNode::File { data, mtime, mode });
     }
     Ok(())
 }

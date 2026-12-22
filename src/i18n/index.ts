@@ -51,6 +51,7 @@ export function errorKey(kind: string): TranslationKey {
     case "helperMissing": return "sidebar.errorHelper";
     case "notPermitted": return "sidebar.errorPermission";
     case "trashPurgeFailed": return "sidebar.errorTrash";
+    case "noSpace": return "error.noSpace";
     case "smbSecurity": return "error.smbSecurity";
     case "smbUnreachable": return "error.smbUnreachable";
     case "smbShareMissing": return "error.smbShareMissing";

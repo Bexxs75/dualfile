@@ -348,10 +348,15 @@ pub async fn jobs(state: Shared<'_>) -> Result<Vec<JobStatusDto>, UiError> {
     run(state, |s| Ok(s.jobs())).await
 }
 
+/// Returns the path of a temporary file that stays because it may not be ours.
 #[tauri::command]
-pub async fn discard_interrupted_move(state: Shared<'_>, id: String) -> Result<(), UiError> {
+pub async fn discard_interrupted_move(
+    state: Shared<'_>,
+    id: String,
+) -> Result<Option<String>, UiError> {
     run(state, move |_| {
         dualfile_core::sort::discard_interrupted_move(&id)
+            .map(|kept| kept.map(|path| path.to_string_lossy().into_owned()))
             .map_err(|_| UiError::new("cleanupFailed", "Could not discard interrupted move"))
     })
     .await
