@@ -1,4 +1,5 @@
 import { KindSniffer } from "./kindSniffer";
+import { transferSpace } from "../state/planReview";
 import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
 import { systemPlaceExists } from "../ipc/systemPlaces";
@@ -968,7 +969,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         const review = await api.planTransfer(final.sources, final.destination, final.kind === "move");
         await flushExclusions();
         if (get().dialog !== checking || !confirmTargets(checking)) return;
-        if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict)) {
+        if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict) || !transferSpace(review).fits) {
           openTargetConfirmation({ ...dialog, plan: final, review }, captured);
           return;
         }

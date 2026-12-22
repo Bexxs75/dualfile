@@ -1,15 +1,17 @@
 import { useState } from "react";
-import { useAppState, useController, useT } from "../../app/context";
+import { useAppState, useController, useLanguage, useT } from "../../app/context";
+import { formatBytes } from "../../i18n";
 import type { TransferPreview } from "../../ipc/types";
 import type { OperationPlan } from "../../state/operations";
 import { joinPath } from "../../state/paths";
-import type { PlanRow } from "../../state/planReview";
+import { transferSpace, type PlanRow } from "../../state/planReview";
 import { PlanReviewDialog } from "../plan/PlanReviewDialog";
 import { jobResults } from "../plan/PlanReport";
 
 export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; initial?: TransferPreview }) {
   const controller = useController();
   const tr = useT();
+  const language = useLanguage();
   const always = useAppState(s => s.settings.transferReview === "always");
   const [preview, setPreview] = useState<TransferPreview>(initial ?? { token: "", rows: [] });
   const [off, setOff] = useState(new Set<string>());
@@ -28,6 +30,10 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
     };
   });
 
+  const { size, fits } = transferSpace(preview, off);
+  const space = preview.available == null ? ""
+    : tr("sort.space", { size: formatBytes(size, language), free: formatBytes(preview.available, language) });
+
   async function edit(id: string, value: string) {
     if (editing || error) return;
     setEditing(true);
@@ -42,8 +48,8 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
   }
 
   return <PlanReviewDialog kind={plan.kind} rows={rows} deselected={off} onSelection={setOff}
-    loading={!initial || editing ? tr("plan.conflict.pending") : undefined} error={error}
-    notice={initial ? tr("plan.transfer.notice") : undefined} limit={!!initial && rows.length < plan.sources.length}
+    loading={!initial || editing ? tr("plan.conflict.pending") : undefined} error={error ?? (fits ? undefined : tr("error.noSpace"))}
+    notice={initial ? [tr("plan.transfer.notice"), space].filter(Boolean).join(" · ") : undefined} limit={!!initial && rows.length < plan.sources.length}
     onClose={() => controller.closeDialog()} onEdit={edit} onReset={id => void edit(id, plan.sourceNames[Number(id)]!)}
     onRun={async (selected, attempt) => {
       if (!attempt.beginJob()) return null;

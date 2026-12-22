@@ -1778,7 +1778,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       : path === target ? "samePath" : dir && (destination === path || destination.startsWith(path + "/")) ? "insideSource"
       : rules.entry(path, basename(path), dir) || rules.entry(target, name, dir) || rules.entry(destination, basename(destination), true) ? "excluded"
       : find(target) ? "targetExists" : null;
-    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, conflict };
+    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, needsSpace: true, conflict };
   }
   function excludedTree(item: Observation, destination: string) {
     const source = parentOf(item.path);

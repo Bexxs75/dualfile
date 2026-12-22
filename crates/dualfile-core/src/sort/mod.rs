@@ -7,7 +7,7 @@ mod rules;
 mod run;
 pub(crate) mod transfer;
 pub(crate) use plan::Review;
-pub(crate) use run::ReviewedMove;
+pub(crate) use run::{entry_mount_id, mount_id, ReviewedMove};
 
 pub use plan::{
     plan, Outcome, PlanError, SortPlan, SortRequest, SortRow, SortSkipped, Truncated,

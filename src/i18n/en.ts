@@ -1091,6 +1091,7 @@ const en: Record<keyof typeof de, string> = {
   "error.readOnly": "Archives are read-only. Use \"Pack\" to create a new archive.",
   "error.archive": "The archive cannot be used: {reason}",
   "error.cancelled": "The operation was cancelled.",
+  "error.noSpace": "The selection does not fit on the destination. Select less or free up space.",
   "error.io": "The operation failed: {reason}",
   "error.disconnected": "The connection is closed or no longer exists. Please connect again.",
   "error.auth": "Signing in to the server failed. Please check the user name and password.",

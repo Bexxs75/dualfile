@@ -1219,8 +1219,13 @@ impl AppState {
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
         let config_dir = self.config_dir.clone();
-        let policy = self.load_core_settings().0.verify_policy;
-        let verify = crate::verification::mode(&destination, policy);
+        let verify = match &reviewed {
+            Some(stored) => stored.plan.verify,
+            None => {
+                let policy = self.load_core_settings().0.verify_policy;
+                crate::verification::mode(&destination, policy)
+            }
+        };
         #[cfg(test)]
         let scan_limits = self.name_scan_limits;
         #[cfg(not(test))]
@@ -1317,7 +1322,6 @@ impl AppState {
                             &*dest_vfs,
                             &settings::load(&config_dir).0.exclusions,
                             &job,
-                            verify,
                         )
                     } else if moving {
                         ops::move_verified(

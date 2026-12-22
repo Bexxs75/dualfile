@@ -1087,6 +1087,7 @@ const de = {
   "error.cancelled": "Der Vorgang wurde abgebrochen.",
   "error.readOnly": "Archive sind schreibgeschützt. Mit „Packen“ lässt sich ein neues Archiv erstellen.",
   "error.archive": "Das Archiv lässt sich nicht verwenden: {reason}",
+  "error.noSpace": "Die Auswahl passt nicht auf das Ziel. Wähle weniger aus oder schaffe Platz.",
   "error.io": "Der Vorgang ist fehlgeschlagen: {reason}",
   "error.disconnected": "Die Verbindung ist getrennt oder nicht mehr vorhanden. Bitte erneut verbinden.",
   "error.auth": "Die Anmeldung am Server ist fehlgeschlagen. Bitte Benutzer und Passwort prüfen.",

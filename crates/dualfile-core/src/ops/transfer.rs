@@ -70,26 +70,43 @@ pub struct Row {
     pub size: Option<u64>,
     pub kind: &'static str,
     pub conflict: Option<&'static str>,
+    /// False only if this row is certain to be renamed in place.
+    #[serde(rename = "needsSpace")]
+    pub needs_space: bool,
+}
+
+#[cfg(test)]
+thread_local! {static SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };}
+fn free_space(vfs: &dyn Vfs, path: &VPath) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(bytes) = SPACE.get() {
+        return Some(bytes);
+    }
+    vfs.space_free(path).map(|s| s.available)
 }
 
 pub struct Plan {
     pub rows: Vec<Row>,
     pub destination: VPath,
     pub moving: bool,
+    /// Fixed with the preview: a later settings change must not turn renames into copies.
+    pub verify: VerifyMode,
+    pub available: Option<u64>,
     parent: Option<Stamp>,
     profile: NameProfile,
-    available: Option<u64>,
     roots: [ScanRoot; 2],
 }
 
 impl Plan {
     // All sources belong to one pane. The caller validates this before constructing the roots.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         sv: &dyn Vfs,
         dv: &dyn Vfs,
         sources: &[VPath],
         destination: VPath,
         moving: bool,
+        verify: VerifyMode,
         profile: NameProfile,
         rules: (&ExclusionSettings, [ScanRoot; 2]),
     ) -> Self {
@@ -97,12 +114,21 @@ impl Plan {
         let mut plan = Self {
             rows: Vec::new(),
             parent: stamp(dv, &destination),
-            available: dv.space_free(&destination).map(|s| s.available),
+            available: free_space(dv, &destination),
             destination,
             moving,
+            verify,
             profile,
             roots,
         };
+        let renames = moving && verify == VerifyMode::Off && sv.is_local() && dv.is_local();
+        let mounts = renames.then(|| {
+            // Links above the entries are legitimate; the mount lookup itself follows none.
+            let parent = std::fs::canonicalize(sources.first()?.parent()?.path()).ok()?;
+            let target = std::fs::canonicalize(plan.destination.path()).ok()?;
+            Some((parent, crate::sort::mount_id(&target)?))
+        });
+        let mounts = mounts.flatten();
         let set = ExclusionSet::compile(settings, &plan.roots).0;
         let protected =
             sources
@@ -131,7 +157,19 @@ impl Plan {
                 .as_ref()
                 .filter(|s| s.kind != EntryKind::Dir)
                 .map(|s| s.size);
+            let same_drive = kind != "dir"
+                && mounts.as_ref().is_some_and(|(parent, mount)| {
+                    let device = |s: &Option<Stamp>| s.as_ref()?.local.map(|l| l.0);
+                    device(&original).is_some()
+                        && device(&original) == device(&plan.parent)
+                        && source
+                            .path()
+                            .file_name()
+                            .and_then(|name| crate::sort::entry_mount_id(&parent.join(name)))
+                            == Some(*mount)
+                });
             let mut row = Row {
+                needs_space: !same_drive,
                 source: source.clone(),
                 protected: protected
                     || (kind == "dir"
@@ -172,19 +210,29 @@ impl Plan {
 
     fn summarize(&mut self) {
         let names = self.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-        let mut free = self.available;
         for (row, issue) in self.rows.iter_mut().zip(check_batch(&names, self.profile)) {
             row.conflict = row.observed.or(issue.map(|_| "duplicateTarget"));
-            if row.conflict.is_none() {
-                if let (Some(left), Some(size)) = (&mut free, row.size) {
-                    if size > *left {
-                        row.conflict = Some("noSpace")
-                    } else {
-                        *left -= size
-                    }
-                }
+            // The selection decides about the sum; a row is blocked only if it can never fit.
+            if row.conflict.is_none()
+                && row.needs_space
+                && self
+                    .available
+                    .zip(row.size)
+                    .is_some_and(|(free, size)| size > free)
+            {
+                row.conflict = Some("noSpace");
             }
         }
+    }
+
+    /// Whether everything still selected fits. Folder sizes are unknown before the copy.
+    pub fn fits(&self, dv: &dyn Vfs) -> bool {
+        let required = self
+            .rows
+            .iter()
+            .filter(|row| row.needs_space)
+            .fold(0u64, |sum, row| sum.saturating_add(row.size.unwrap_or(0)));
+        free_space(dv, &self.destination).is_none_or(|free| required <= free)
     }
 
     fn check(&self, row: &Row, dv: &dyn Vfs, set: &ExclusionSet) -> Option<&'static str> {
@@ -276,8 +324,8 @@ impl Plan {
         dv: &dyn Vfs,
         settings: &ExclusionSettings,
         job: &JobHandle,
-        verify: VerifyMode,
     ) -> OpReport {
+        let verify = self.verify;
         let mut report = OpReport {
             reviewed_transfer: true,
             ..Default::default()
@@ -375,13 +423,6 @@ impl Plan {
                 skip(&mut report, "targetChanged");
                 continue;
             }
-            if row.size.is_some_and(|size| {
-                dv.space_free(&self.destination)
-                    .is_some_and(|s| size > s.available)
-            }) {
-                skip(&mut report, "noSpace");
-                continue;
-            }
             // Preserve local file identity and permissions on a same-device move.
             if self.moving
                 && verify == VerifyMode::Off
@@ -408,6 +449,12 @@ impl Plan {
                         continue;
                     }
                 }
+            }
+            if row.size.is_some_and(|size| {
+                free_space(dv, &self.destination).is_some_and(|free| size > free)
+            }) {
+                skip(&mut report, "noSpace");
+                continue;
             }
             // Never remove a descendant that was replaced while a folder was copied.
             let mut before = HashMap::new();
@@ -593,6 +640,7 @@ mod tests {
             &sources,
             dst,
             moving,
+            VerifyMode::Off,
             NameProfile::Standard,
             (&Default::default(), roots),
         )
@@ -603,7 +651,6 @@ mod tests {
             &LocalVfs,
             &Default::default(),
             &JobHandle::silent(),
-            VerifyMode::Off,
         )
     }
     #[test]
@@ -625,13 +672,7 @@ mod tests {
             use_gitignore: true,
             ..Default::default()
         };
-        let r = p.run(
-            &LocalVfs,
-            &LocalVfs,
-            &settings,
-            &JobHandle::silent(),
-            VerifyMode::Off,
-        );
+        let r = p.run(&LocalVfs, &LocalVfs, &settings, &JobHandle::silent());
         assert_eq!(r.warnings[0].1, "excluded");
         assert!(root.join("a").exists());
         assert!(!root.join("out/a").exists());
@@ -650,6 +691,7 @@ mod tests {
             &[server.vp("/remote")],
             root.clone(),
             false,
+            VerifyMode::Off,
             NameProfile::Standard,
             (&Default::default(), roots.clone()),
         );
@@ -659,7 +701,6 @@ mod tests {
             &LocalVfs,
             &Default::default(),
             &JobHandle::silent(),
-            VerifyMode::Off,
         );
         assert_eq!(r.warnings[0].1, "sourceChanged");
         assert!(!temp.path().join("remote").exists());
@@ -670,6 +711,7 @@ mod tests {
             &[root.join("upload").unwrap()],
             server.vp("/"),
             true,
+            VerifyMode::Off,
             NameProfile::Standard,
             (&Default::default(), [roots[1].clone(), ScanRoot::Other]),
         );
@@ -679,7 +721,6 @@ mod tests {
             &*server,
             &Default::default(),
             &JobHandle::silent(),
-            VerifyMode::Off,
         );
         assert_eq!(r.warnings[0].1, "targetChanged");
         assert!(temp.path().join("upload").exists());
@@ -696,6 +737,7 @@ mod tests {
             &[VPath::local(temp.path().join("up")).unwrap()],
             server.vp("/"),
             false,
+            VerifyMode::Off,
             NameProfile::Standard,
             (
                 &Default::default(),
@@ -707,10 +749,56 @@ mod tests {
             &*server,
             &Default::default(),
             &JobHandle::silent(),
-            VerifyMode::Off,
         );
         assert_eq!(r.done.len(), 1);
         assert_eq!(r.remote_created.len(), 1);
+    }
+    #[test]
+    fn space_counts_only_the_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "abc").unwrap();
+        fs::write(root.join("b"), "abc").unwrap();
+        SPACE.set(Some(4));
+        let mut both = plan(root, &["a", "b"], "out", false);
+        assert!(both.rows.iter().all(|row| row.conflict.is_none()));
+        assert!(!both.fits(&LocalVfs));
+        assert!(both.select(&[1]));
+        assert!(both.fits(&LocalVfs));
+        let report = run(&both);
+        SPACE.set(None);
+        assert_eq!(report.done.len(), 1);
+        assert!(!root.join("out/a").exists());
+    }
+    #[test]
+    fn renaming_on_one_drive_needs_no_space() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "abc").unwrap();
+        SPACE.set(Some(0));
+        let p = plan(root, &["a"], "out", true);
+        assert!(!p.rows[0].needs_space);
+        assert_eq!(p.rows[0].conflict, None);
+        assert!(p.fits(&LocalVfs));
+        // A checksum move copies, even on the same drive.
+        let dst = VPath::local(root.join("out")).unwrap();
+        let roots = [ScanRoot::local(root), ScanRoot::local(dst.path())];
+        let checked = Plan::new(
+            &LocalVfs,
+            &LocalVfs,
+            &[VPath::local(root.join("a")).unwrap()],
+            dst,
+            true,
+            VerifyMode::Sha256,
+            NameProfile::Standard,
+            (&Default::default(), roots),
+        );
+        assert_eq!(checked.rows[0].conflict, Some("noSpace"));
+        let report = run(&p);
+        SPACE.set(None);
+        assert!(report.renamed_in_place, "{:?}", report.warnings);
     }
     #[test]
     fn metadata_conflicts_and_edits() {

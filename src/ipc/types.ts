@@ -963,10 +963,14 @@ export interface SortPlan {
 
 export interface TransferPreview {
   token: string;
+  /** Free bytes at the destination, if known. */
+  available?: number | null;
   rows: {
     name: string;
     kind: "file" | "dir" | "symlink";
     size: number | null;
+    /** False if the row is certain to be renamed in place. */
+    needsSpace: boolean;
     conflict: import("../state/planReview").PlanConflictCode | null;
   }[];
 }

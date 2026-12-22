@@ -212,7 +212,7 @@ pub(super) fn run_with_hook(
     Ok(report)
 }
 
-pub(super) fn mount_id(#[allow(unused_variables)] path: &std::path::Path) -> Option<u64> {
+pub(crate) fn mount_id(#[allow(unused_variables)] path: &std::path::Path) -> Option<u64> {
     #[cfg(target_os = "linux")]
     return linux::open_directory(path)
         .ok()
@@ -221,7 +221,7 @@ pub(super) fn mount_id(#[allow(unused_variables)] path: &std::path::Path) -> Opt
     None
 }
 
-pub(super) fn entry_mount_id(#[allow(unused_variables)] path: &std::path::Path) -> Option<u64> {
+pub(crate) fn entry_mount_id(#[allow(unused_variables)] path: &std::path::Path) -> Option<u64> {
     #[cfg(target_os = "linux")]
     return linux::entry_mount(path);
     #[cfg(not(target_os = "linux"))]
