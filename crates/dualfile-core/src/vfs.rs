@@ -502,6 +502,13 @@ pub struct SpaceFree {
     pub total: u64,
 }
 
+/// A directory a move removed; undo creates it again with the same permissions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemovedDir {
+    pub path: VPath,
+    pub mode: Option<u32>,
+}
+
 /// Identity observed immediately after creating a directory.
 #[derive(Clone, Debug)]
 pub struct CreatedDir {

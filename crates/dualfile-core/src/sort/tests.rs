@@ -1833,6 +1833,49 @@ mod cross_drive {
         );
     }
 
+    fn mode(path: PathBuf) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+    fn chmod(path: PathBuf, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn folders_keep_their_mode_when_sorted_and_when_undone() {
+        let tree = setup();
+        fs::create_dir_all(tree.source.join("album/day")).unwrap();
+        tree.put("album/day/a.jpg", b"photo");
+        chmod(tree.source.join("album"), 0o700);
+        chmod(tree.source.join("album/day"), 0o750);
+        let plan = reviewed(&tree, Some(vec!["album".into()]));
+        let report = run(&plan, &["album/day/a.jpg".into()], &JobHandle::silent()).unwrap();
+        assert_eq!(report.operations.done.len(), 1, "{:?}", report.reasons);
+        assert_eq!(mode(tree.target.join("sorted/album")), 0o700);
+        assert_eq!(mode(tree.target.join("sorted/album/day")), 0o750);
+        assert!(!tree.source.join("album").exists());
+        let history = crate::undo::UndoJournal::new();
+        let id = report.record_undo(&history).0.unwrap().unwrap();
+        history
+            .undo(id, &crate::vfs::LocalVfs, &JobHandle::silent())
+            .unwrap();
+        assert_eq!(mode(tree.source.join("album")), 0o700);
+        assert_eq!(mode(tree.source.join("album/day")), 0o750);
+    }
+
+    #[test]
+    fn write_protected_source_folder_is_refused_before_copying() {
+        let tree = setup();
+        fs::create_dir(tree.source.join("album")).unwrap();
+        tree.put("album/a.jpg", b"photo");
+        chmod(tree.source.join("album"), 0o500);
+        let plan = reviewed(&tree, Some(vec!["album".into()]));
+        let report = run(&plan, &["album/a.jpg".into()], &JobHandle::silent()).unwrap();
+        chmod(tree.source.join("album"), 0o700);
+        assert_eq!(report.reasons[0].1, Reason::SourceReadOnly);
+        assert!(!tree.target.join("sorted").exists());
+        assert!(tree.source.join("album/a.jpg").exists());
+    }
+
     #[test]
     fn preflight_counts_all_selected_bytes_and_reserve() {
         let tree = setup();

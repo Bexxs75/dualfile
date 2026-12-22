@@ -1351,9 +1351,9 @@ impl AppState {
                             let safe = !report.replaced
                                 && roots.iter().all(|(p, _)| sources.contains(p))
                                 && report.removed_source_dirs.iter().all(|dir| {
-                                    roots
-                                        .iter()
-                                        .any(|(source, _)| dir.path().starts_with(source.path()))
+                                    roots.iter().any(|(source, _)| {
+                                        dir.path.path().starts_with(source.path())
+                                    })
                                 })
                                 && remote_dir.is_none();
                             let op = if safe && !roots.is_empty() {
@@ -1390,10 +1390,10 @@ impl AppState {
                         let pairs = undo_impl::roots(&report.created);
                         let mut report_dirs = report.created_dirs.clone();
                         if pairs.iter().all(|(source, _)| sources.contains(source))
-                            && report.removed_source_dirs.iter().all(|path| {
+                            && report.removed_source_dirs.iter().all(|dir| {
                                 pairs
                                     .iter()
-                                    .any(|(source, _)| path.path().starts_with(source.path()))
+                                    .any(|(source, _)| dir.path.path().starts_with(source.path()))
                             })
                         {
                             report_dirs.retain(|dir| {

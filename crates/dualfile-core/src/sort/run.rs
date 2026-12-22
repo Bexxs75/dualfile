@@ -5,7 +5,7 @@ use crate::{
     ops::{JobHandle, OpReport, ProgressEvent},
     scan_fs::{self, Meta},
     undo::{UndoError, UndoId, UndoJournal},
-    vfs::VPath,
+    vfs::{RemovedDir, VPath},
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -23,7 +23,7 @@ pub struct SortReport {
     pub operations: OpReport,
     pub reasons: Vec<(VPath, Reason)>,
     undo_evidence: Vec<ReviewedMove>,
-    removed_dirs: Vec<VPath>,
+    removed_dirs: Vec<RemovedDir>,
 }
 
 impl SortReport {
@@ -204,8 +204,14 @@ pub(super) fn run_with_hook(
             }
         }
         for (dir, id) in plan.folders.iter().rev() {
-            if completed.contains(dir.as_path()) && linux::remove_empty_source(dir, *id) {
-                report.removed_dirs.push(VPath::local(dir)?);
+            if !completed.contains(dir.as_path()) {
+                continue;
+            }
+            if let Some(mode) = linux::remove_empty_source(dir, *id) {
+                report.removed_dirs.push(RemovedDir {
+                    path: VPath::local(dir)?,
+                    mode: Some(mode),
+                });
             }
         }
     }
@@ -295,18 +301,27 @@ pub(super) mod linux {
         Some((stat.st_dev as u64, stat.st_ino as u64))
     }
 
-    pub(super) fn remove_empty_source(path: &Path, expected: (u64, u64)) -> bool {
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            return false;
-        };
-        let Ok(parent) = open_directory(parent) else {
-            return false;
-        };
-        let Ok(child) = openat(&parent, name, directory_flags(), Mode::empty()) else {
-            return false;
-        };
+    fn mode(fd: &OwnedFd) -> Option<u32> {
+        Some(rustix::fs::fstat(fd).ok()?.st_mode & 0o7777)
+    }
+
+    /// The permissions of the removed folder, for undo.
+    pub(super) fn remove_empty_source(path: &Path, expected: (u64, u64)) -> Option<u32> {
+        let parent = open_directory(path.parent()?).ok()?;
+        let name = path.file_name()?;
+        let child = openat(&parent, name, directory_flags(), Mode::empty()).ok()?;
+        let mode = mode(&child)?;
         // REMOVEDIR checks emptiness in the kernel, including late arrivals.
-        identity(&child) == Some(expected) && unlinkat(&parent, name, AtFlags::REMOVEDIR).is_ok()
+        (identity(&child) == Some(expected) && unlinkat(&parent, name, AtFlags::REMOVEDIR).is_ok())
+            .then_some(mode)
+    }
+
+    /// Gives a new target folder the permissions of the source folder it mirrors. Special bits
+    /// come from its own parent, as in every other copy.
+    fn mirror_mode(source: &Path, target: &OwnedFd) -> Option<()> {
+        let wanted = mode(&open_directory(source).ok()?)? & 0o777;
+        let mode = Mode::from_raw_mode(wanted | (mode(target)? & 0o7000));
+        rustix::fs::fchmod(target, mode).ok()
     }
 
     fn same_mount(source: &OwnedFd, target: &OwnedFd) -> bool {
@@ -361,7 +376,11 @@ pub(super) mod linux {
         if plan.target_identity.is_none() || identity(&fd) != plan.target_identity {
             return Err(Reason::TargetUnverified);
         }
-        for name in row.target_dir.as_deref().unwrap().split('/') {
+        let target_dir = row.target_dir.as_deref().unwrap();
+        // The last components repeat the folders below the source directory.
+        let mirrored = row.name.split('/').count() - 1;
+        let own = (target_dir.split('/').count()).saturating_sub(mirrored);
+        for (index, name) in target_dir.split('/').enumerate() {
             crate::names::validate_name_for(name, plan.profile)
                 .map_err(|_| Reason::TemplateInvalid)?;
             path.push(name);
@@ -385,6 +404,15 @@ pub(super) mod linux {
                             )
                             .metadata()
                             .map_err(|_| Reason::TargetUnverified)?;
+                            let mirrors = (index >= own).then(|| {
+                                let folders = row.name.split('/').take(index - own + 1);
+                                folders.fold(
+                                    plan.resolved_source.path().to_path_buf(),
+                                    |path, name| path.join(name),
+                                )
+                            });
+                            let failed = mirrors
+                                .is_some_and(|source| mirror_mode(&source, &child).is_none());
                             created.push(NewDir {
                                 parent: fd,
                                 name: name.into(),
@@ -397,6 +425,9 @@ pub(super) mod linux {
                                     )),
                                 },
                             });
+                            if failed {
+                                return Err(Reason::MoveFailed);
+                            }
                             child
                         }
                         Err(Errno::EXIST) => open_target_child(&fd, name)?,
@@ -534,6 +565,10 @@ pub(super) mod linux {
                 || scan_fs::metadata(original.path()).ok().as_ref() != Some(&row.snapshot)
             {
                 return Err(Reason::SourceChanged);
+            }
+            // Nothing can be removed from such a folder; the copy would only be a duplicate.
+            if !original.path().parent().is_some_and(writable_directory) {
+                return Err(Reason::SourceReadOnly);
             }
         } else {
             validate_source()?;

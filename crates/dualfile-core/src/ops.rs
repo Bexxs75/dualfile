@@ -324,7 +324,7 @@ pub struct OpReport {
     /// Source directories copied successfully (including merges).
     pub copied_dirs: Vec<VPath>,
     /// Source directories removed during a move.
-    pub removed_source_dirs: Vec<VPath>,
+    pub removed_source_dirs: Vec<crate::vfs::RemovedDir>,
     pub name_problem_count: usize,
     pub name_check_incomplete: bool,
     pub name_count_is_lower_bound: bool,
@@ -684,12 +684,12 @@ fn origin_stat(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<SrcMeta>
     }
 }
 
-fn origin_read_link(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<String> {
+fn origin_read_link(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<std::ffi::OsString> {
     match origin {
-        Origin::Vfs(_) => sv.read_link(src),
+        Origin::Vfs(_) => sv.read_link(src).map(Into::into),
         #[cfg(target_os = "linux")]
         Origin::Handle { dir, name } => rustix::fs::readlinkat(dir, name, Vec::new())
-            .map(|target| target.to_string_lossy().into_owned())
+            .map(|target| std::os::unix::ffi::OsStringExt::from_vec(target.into_bytes()))
             .map_err(|error| errno_error("Linkziel lesen", src, error)),
     }
 }
@@ -1500,7 +1500,7 @@ fn copy_symlink(
             return Err((src.clone(), e));
         }
     };
-    if !sv.is_local() && !archive_link_is_safe(&link) {
+    if !sv.is_local() && !link.to_str().is_some_and(archive_link_is_safe) {
         // Never create a link from an archive that could point out of the copied tree.
         report.skipped.push(src.clone());
         report.warnings.push((
@@ -1517,7 +1517,16 @@ fn copy_symlink(
         .moving
         .then(|| origin_look(origin, sv, src).ok())
         .flatten();
-    if let Err(e) = dv.create_symlink(&link, target) {
+    let created = if dv.is_local() {
+        // Link targets are bytes, not necessarily text.
+        std::os::unix::fs::symlink(&link, target.path())
+            .map_err(|e| crate::error::from_io("Link anlegen", target.path(), e))
+    } else {
+        link.to_str()
+            .ok_or_else(|| Error::LinkTargetUnsupported(src.path().to_path_buf()))
+            .and_then(|link| dv.create_symlink(link, target))
+    };
+    if let Err(e) = created {
         return Err((target.clone(), e));
     }
     // A link swapped after it was read shows another target here than on the copy.
@@ -1948,8 +1957,11 @@ fn remove_successful_parts(
             failed(report, path, error, job);
             kept.push(path.clone());
         } else {
-            if proof.is_some_and(|proof| proof.source.is_dir()) {
-                report.removed_source_dirs.push(path.clone());
+            if let Some(proof) = proof.filter(|proof| proof.source.is_dir()) {
+                report.removed_source_dirs.push(crate::vfs::RemovedDir {
+                    path: path.clone(),
+                    mode: proof.source.mode(),
+                });
             }
             report.done.push(path.clone());
         }

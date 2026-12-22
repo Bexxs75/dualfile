@@ -716,6 +716,7 @@ const en: Record<keyof typeof de, string> = {
   "itemError.permission": "Access denied.",
   "itemError.disconnected": "The connection to the server was lost.",
   "itemError.io": "The file could not be processed (for example, locked or disk full).",
+  "itemError.linkTarget": "The link target contains characters that cannot be represented at this location. The link was not transferred.",
   "itemError.sourceRetained": "Copied. The source was kept because it is not certain that the source and the copy still match.",
   "itemError.verifyFailed": "The checksum does not match after transfer",
 
@@ -1863,6 +1864,7 @@ const en: Record<keyof typeof de, string> = {
   "sort.moved": "Moved",
   "sort.reason.noSpace": "Insufficient or unknown free space at destination (16 MiB reserve).",
   "sort.reason.sourceRetained": "Copied, but the source could not be removed.",
+  "sort.reason.sourceReadOnly": "The source folder is write-protected, nothing can be moved out of it",
   "sort.reason.protectedObject": "Protected file, hard link or special file",
   "sort.reason.journalFailed": "Could not save the move journal.",
   "sort.reason.excluded": "Excluded by rules or could not verify exclusions",

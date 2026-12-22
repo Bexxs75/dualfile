@@ -19,6 +19,8 @@ pub enum Error {
     ChangedSincePlan(PathBuf),
     #[error("Kopie angelegt. Die Quelle bleibt, weil nicht sicher ist, dass Quelle und Kopie noch übereinstimmen: {0}")]
     SourceRetained(PathBuf),
+    #[error("Das Ziel der Verknüpfung lässt sich auf diesem Speicherort nicht darstellen: {0}")]
+    LinkTargetUnsupported(PathBuf),
     #[error("Der Löschplan ist unvollständig (zu tief, zu viele Einträge, nicht lesbar oder abgebrochen); es wurde nichts gelöscht")]
     IncompletePlan,
     #[error("Der Name ist ungültig: {0}")]

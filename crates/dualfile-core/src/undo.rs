@@ -5,7 +5,7 @@
 //! Verified sort moves also retain a content hash and the reviewed roots.
 //! VFS checks and mutations are separate calls, not an atomic filesystem transaction.
 use crate::ops::{restore_from_trash, JobHandle};
-use crate::vfs::{CreatedDir, EntryKind, LocalVfs, ReplaceMode, Scheme, VPath, Vfs};
+use crate::vfs::{CreatedDir, EntryKind, LocalVfs, RemovedDir, ReplaceMode, Scheme, VPath, Vfs};
 use crate::Error;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -126,11 +126,15 @@ struct Item {
     fingerprint: Fingerprint,
     done: bool,
 }
+struct RestoreDir {
+    mode: Option<u32>,
+    created: Option<CreatedDir>,
+}
 struct Record {
     entry: UndoEntry,
     items: Vec<Item>,
     created_dirs: Vec<CreatedDir>,
-    restore_dirs: HashMap<VPath, Option<CreatedDir>>,
+    restore_dirs: HashMap<VPath, RestoreDir>,
 }
 fn present_record(record: &Record) -> UndoEntry {
     let mut entry = record.entry.clone();
@@ -183,7 +187,7 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
         dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         self.record_pairs_with_dirs(UndoKind::Move, pairs, replaced, dirs, restore_dirs)
     }
@@ -193,7 +197,7 @@ impl UndoJournal {
         &self,
         moves: Vec<crate::sort::ReviewedMove>,
         dirs: Vec<CreatedDir>,
-        restore: Vec<VPath>,
+        restore: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         if moves.is_empty() {
             return Ok(None);
@@ -253,7 +257,7 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
         dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         self.record_pairs_with_stat(kind, pairs, replaced, dirs, restore_dirs, |path| {
             LocalVfs.stat(path)
@@ -266,13 +270,13 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
         dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
         stat: impl Fn(&VPath) -> crate::error::Result<crate::vfs::Entry>,
     ) -> Result<Option<UndoId>> {
         if replaced
             || restore_dirs
                 .iter()
-                .any(|path| path.scheme() != Scheme::Local)
+                .any(|dir| dir.path.scheme() != Scheme::Local)
             || pairs
                 .iter()
                 .any(|(a, b)| a.scheme() != Scheme::Local || b.scheme() != Scheme::Local)
@@ -384,7 +388,7 @@ impl UndoJournal {
         kind: UndoKind,
         items: Vec<Item>,
         mut created_dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         created_dirs.retain(|dir| dir.path.scheme() == Scheme::Local);
         created_dirs.sort_by(|a, b| {
@@ -419,7 +423,7 @@ impl UndoJournal {
         kind: UndoKind,
         items: Vec<Item>,
         created_dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
         remote: Option<RemoteLocation>,
         blocked: Option<(UndoError, String, usize)>,
     ) -> Result<Option<UndoId>> {
@@ -450,7 +454,13 @@ impl UndoJournal {
             },
             items,
             created_dirs,
-            restore_dirs: restore_dirs.into_iter().map(|path| (path, None)).collect(),
+            restore_dirs: restore_dirs
+                .into_iter()
+                .map(|RemovedDir { path, mode }| {
+                    let created = None;
+                    (path, RestoreDir { mode, created })
+                })
+                .collect(),
         });
         if state.records.len() > 200 {
             state.records.pop_front();
@@ -589,7 +599,7 @@ impl UndoJournal {
             let mut pending: Vec<_> = record
                 .restore_dirs
                 .iter()
-                .filter(|(_, stamp)| stamp.is_none())
+                .filter(|(_, dir)| dir.created.is_none())
                 .map(|(path, _)| path.clone())
                 .collect();
             pending.sort_by_key(|path| path.path().components().count());
@@ -631,7 +641,7 @@ fn vacant(vfs: &dyn Vfs, path: &VPath) -> Result<()> {
 fn restore_parent(
     vfs: &dyn Vfs,
     parent: &VPath,
-    dirs: &mut HashMap<VPath, Option<CreatedDir>>,
+    dirs: &mut HashMap<VPath, RestoreDir>,
 ) -> Result<()> {
     let mut missing = Vec::new();
     let mut path = parent.clone();
@@ -643,21 +653,29 @@ fn restore_parent(
                 }
                 break;
             }
-            Some(Some(created)) => {
+            Some(RestoreDir {
+                created: Some(created),
+                ..
+            }) => {
                 if !created.matches_current() {
                     return Err(UndoError::Conflict);
                 }
             }
-            Some(None) => {
+            Some(RestoreDir { mode, .. }) => {
                 vacant(vfs, &path)?;
-                missing.push(path.clone());
+                missing.push((path.clone(), *mode));
             }
         }
         path = path.parent().ok_or(UndoError::Io)?;
     }
-    for path in missing.into_iter().rev() {
+    for (path, mode) in missing.into_iter().rev() {
         vfs.mkdir(&path)?;
-        dirs.insert(path.clone(), Some(CreatedDir::capture(path)));
+        let created = Some(CreatedDir::capture(path.clone()));
+        dirs.insert(path.clone(), RestoreDir { mode, created });
+        // A private folder must not come back readable for everyone.
+        if mode.is_some() {
+            vfs.set_metadata(&path, mode, None)?;
+        }
     }
     Ok(())
 }
@@ -668,7 +686,7 @@ fn revert(
     item: &Item,
     vfs: &dyn Vfs,
     trust_mtime: bool,
-    dirs: &mut HashMap<VPath, Option<CreatedDir>>,
+    dirs: &mut HashMap<VPath, RestoreDir>,
 ) -> Result<()> {
     if let Some((meta, hash, review)) = &item.verified {
         use crate::sort::{transfer, Reason};
@@ -998,7 +1016,12 @@ mod tests {
                 &pairs,
                 false,
                 Vec::new(),
-                vec![parent.clone(), empty.clone()],
+                [&parent, &empty]
+                    .map(|path| RemovedDir {
+                        path: path.clone(),
+                        mode: Some(0o700),
+                    })
+                    .to_vec(),
             )
             .unwrap()
             .unwrap();
@@ -1008,7 +1031,13 @@ mod tests {
         identity.identity.as_mut().unwrap().2 = None;
         journal.state.lock().unwrap().records[0]
             .restore_dirs
-            .insert(parent, Some(identity));
+            .insert(
+                parent,
+                RestoreDir {
+                    mode: None,
+                    created: Some(identity),
+                },
+            );
         let result = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
         assert!(result.failed.is_empty());
         assert_eq!(result.done.len(), 2);
@@ -1016,6 +1045,8 @@ mod tests {
             assert_eq!(fs::read(original.path()).unwrap(), b"payload");
         }
         assert!(empty.path().is_dir());
+        let mode = LocalVfs.stat(&empty).unwrap().mode.unwrap();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     fn moved(dir: &Path, name: &str) -> (VPath, VPath) {

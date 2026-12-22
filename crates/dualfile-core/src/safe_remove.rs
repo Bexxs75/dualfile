@@ -36,6 +36,7 @@ pub(crate) struct Id {
     modified: (i64, i64),
     changed: (i64, i64),
     links: u64,
+    mode: u32,
 }
 impl Id {
     #[allow(clippy::unnecessary_cast)] // The field types differ between x86-64 and arm64.
@@ -52,6 +53,7 @@ impl Id {
             modified: (stat.st_mtime as i64, stat.st_mtime_nsec as i64),
             changed: (stat.st_ctime as i64, stat.st_ctime_nsec as i64),
             links: stat.st_nlink as u64,
+            mode: stat.st_mode as u32 & 0o7777,
         }
     }
     pub(crate) fn of(handle: impl AsFd) -> Option<Self> {
@@ -105,6 +107,12 @@ impl Seen {
                 ..
             }
         )
+    }
+    pub(crate) fn mode(&self) -> Option<u32> {
+        match self {
+            Self::Local(id) => Some(id.mode),
+            _ => None,
+        }
     }
     pub(crate) fn link_text(&self) -> Option<&std::ffi::OsStr> {
         match self {

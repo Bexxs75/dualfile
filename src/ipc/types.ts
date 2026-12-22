@@ -925,7 +925,7 @@ export interface SortRule {
   target: string;
 }
 export interface SortSettings { rules: SortRule[] }
-export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "excluded" | "journalFailed" | "cancelled" |
+export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "sourceReadOnly" | "excluded" | "journalFailed" | "cancelled" |
   "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
   "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
   "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |

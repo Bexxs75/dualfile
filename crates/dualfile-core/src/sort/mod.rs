@@ -37,6 +37,7 @@ pub enum Reason {
     TargetUnverified,
     DifferentDrive,
     ProtectedObject,
+    SourceReadOnly,
     NoSpace,
     VerificationFailed,
     SourceRetained,

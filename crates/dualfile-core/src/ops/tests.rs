@@ -2341,3 +2341,15 @@ fn a_swapped_temporary_file_is_never_published() {
     assert_eq!(fs::read_to_string(temp).unwrap(), "wrong");
     assert!(!out.join("a").exists());
 }
+
+#[test]
+fn moving_a_link_keeps_the_exact_bytes_of_its_target() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_tmp, tree, out) = move_tree();
+    let raw = std::ffi::OsStr::from_bytes(b"ziel-\xff");
+    std::os::unix::fs::symlink(raw, tree.join("link")).unwrap();
+    let report = force_move(&tree, &out, &JobHandle::silent());
+    assert_eq!(fs::read_link(out.join("tree/link")).unwrap(), raw);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!tree.exists());
+}

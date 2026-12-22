@@ -1334,3 +1334,27 @@ fn moving_checks_a_resumed_upload_even_without_a_verify_mode() {
     assert!(file.exists(), "the damaged upload must not cost the source");
     assert!(matches!(report.failed[0].1, Error::VerifyFailed));
 }
+
+#[test]
+fn a_link_target_that_is_no_text_stays_local() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = local_dir();
+    let link = tmp.path().join("link");
+    let raw = std::ffi::OsStr::from_bytes(b"ziel-\xff");
+    std::os::unix::fs::symlink(raw, &link).unwrap();
+    let server = MemServer::new(Scheme::Sftp, "s");
+    let report = ops::move_(
+        &crate::vfs::LocalVfs,
+        &[lp(&link)],
+        &*server,
+        &server.vp("/"),
+        None,
+        &JobHandle::silent(),
+    );
+    assert!(matches!(
+        report.failed[0].1,
+        Error::LinkTargetUnsupported(_)
+    ));
+    assert_eq!(std::fs::read_link(&link).unwrap(), raw);
+    assert!(!server.has("/link"));
+}

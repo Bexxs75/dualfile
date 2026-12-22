@@ -259,6 +259,8 @@ export function failureReason(failure: { path: string; message: string; kind?: s
       return tr("itemError.permission");
     case "verifyFailed":
       return tr("itemError.verifyFailed");
+    case "linkTarget":
+      return tr("itemError.linkTarget");
     case "sourceRetained":
       return tr("itemError.sourceRetained");
     case "notFound":
