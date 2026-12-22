@@ -1,4 +1,5 @@
 import type { Entry } from "../ipc/types";
+import { entryLabel } from "./fileGroup";
 
 export const TYPEAHEAD_WINDOW_MS = 800;
 
@@ -48,7 +49,7 @@ export function typeahead(
   for (let step = 0; step < count; step++) {
     const index = (((start + step) % count) + count) % count;
     const entry = entries[index];
-    if (entry && entry.name !== ".." && entry.name.toLowerCase().startsWith(needle)) {
+    if (entry && entry.name !== ".." && entryLabel(entry).toLowerCase().startsWith(needle)) {
       return { state: next, focus: index, matched: true };
     }
   }

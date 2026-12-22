@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { formatBytes, type TranslationKey } from "../i18n";
-import { isArchiveName, isArchivePath, parseRemotePath } from "../state/paths";
+import { SEARCH_COMMANDS } from "../app/search";
+import { entryLabel } from "../state/fileGroup";
+import { isArchiveName, isArchivePath, isSearchPath, parseRemotePath } from "../state/paths";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries } from "../app/state";
 
 import { menuShortcut, viewShortcut, type Command } from "../state/keymap";
@@ -57,21 +59,26 @@ export function ContextMenu() {
   const entry = focusedEntry(state, menu.w);
   const parent = entry?.name === "..";
   const count = visibleEntries(state, menu.w).filter(e => e.name !== ".." && activeTabOf(state, menu.w).selection.selected.has(e.name)).length;
-  const archiveReason = readOnly ? "menu.reason.archive" : undefined;
+  const inSearch = isSearchPath(path);
+  const archiveReason = readOnly || (entry?.hit && isArchivePath(entry.name)) ? "menu.reason.archive" : undefined;
   const singleReason = multiple ? "menu.reason.single" : undefined;
-  const destinationReason: TranslationKey | undefined = !packable ? "menu.reason.destination" : undefined;
-  type Item = { text: TranslationKey; action: () => void; reason?: TranslationKey; command?: Command | "pin"; shortcut?: string; danger?: boolean; checked?: boolean; radio?: boolean };
+  const destinationReason: TranslationKey | undefined = isSearchPath(activeTabOf(state, otherWindow(menu.w)).path) ? "search.noTarget" : !packable ? "menu.reason.destination" : undefined;
+  type Item = { text: TranslationKey; action: () => void; reason?: TranslationKey; command?: Command | "pin"; shortcut?: string; danger?: boolean; checked?: boolean; radio?: boolean; search?: boolean };
   const cmd = (text: TranslationKey, command: Command, reason?: TranslationKey): Item => ({ text, command, reason, action: () => controller.command(command) });
   const sortItem: Item[] = controller.canSort(menu.w)
     ? [{ text: "action.sortRules", command: "sortRules", action: () => controller.openSort(menu.w) }]
     : [];
-  const groups: Item[][] = menu.tab !== undefined ? [[
-    { text: tabLocked ? "action.unlockTab" : "action.lockTab", action: () => controller.toggleTabLock(menu.w, menu.tab!) },
+  // `search`: auch im Suchergebnis erlaubt; Einträge mit Befehl entscheidet die zentrale Erlaubnisliste.
+  const items: Item[][] = menu.tab !== undefined ? [[
+    { text: tabLocked ? "action.unlockTab" : "action.lockTab", action: () => controller.toggleTabLock(menu.w, menu.tab!), reason: isSearchPath(state.windows[menu.w].tabs[menu.tab]?.path ?? "") ? "search.reasonReadonly" : undefined },
     { text: "action.newTab", command: "newTab", action: () => controller.newTab(menu.w) },
     { text: "action.moveTab", action: () => controller.moveTab(menu.w, menu.tab!), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
     { text: "action.closeTab", command: "closeTab", action: () => controller.closeTab(menu.w, menu.tab), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
     { text: "action.closeOtherTabs", action: () => controller.closeOtherTabs(menu.w, menu.tab!), reason: tabCount <= 1 ? "menu.reason.lastTab" : undefined },
-  ]] : menu.background ? [
+  ]] : menu.background && inSearch ? [
+    [cmd("keys.cmd.selectAll", "selectAll")],
+    [cmd("search.again", "refresh"), cmd("search.change", "search")],
+  ] : menu.background ? [
     [{ text: "view.showDetails", radio: true, checked: state.view[menu.w].mode === "details", shortcut: viewShortcut("details", state.settings.language), action: () => controller.setViewMode(menu.w, "details") },
       { text: "view.showThumbs", radio: true, checked: state.view[menu.w].mode === "thumbs", shortcut: viewShortcut("thumbs", state.settings.language), action: () => controller.setViewMode(menu.w, "thumbs") }],
     [cmd("action.newFolder", "makeDir", archiveReason), cmd("action.newFile", "makeFile", archiveReason)],
@@ -79,25 +86,27 @@ export function ContextMenu() {
     [cmd("keys.cmd.selectAll", "selectAll"), ...sortItem, cmd("action.compareDirs", "compareDirs")],
     [{ text: "space.button", action: () => controller.openTool("usage", path) }, { text: "dupes.title", action: () => controller.openTool("dupes", path) }],
   ] : parent ? [[cmd("context.open", "open")]] : [
-    [cmd("context.open", "open", singleReason)],
+    [cmd("context.open", "open", singleReason), ...(inSearch ? [{ ...cmd("search.showInFolder", "goUp", singleReason), shortcut: tr("search.backspace") }] : [])],
     !multiple && entry?.kind !== "dir" ? [cmd("fkey.f3", "view"), cmd("fkey.f4", "edit", archiveReason)] : [],
     [cmd("action.copy", "copy", destinationReason), cmd("action.move", "move", archiveReason ?? destinationReason),
       ...(packable ? [{ text: "context.pack" as const, command: "pack" as const, action: () => controller.openPack(menu.w) }] : []),
       ...(!readOnly ? [{ text: "context.duplicate" as const, action: () => void controller.duplicate(menu.w) }] : []),
       ...(readOnly ? [{ text: "context.extract" as const, action: () => controller.openTransfer("copy", menu.w), reason: destinationReason }] : []),
-      ...(!readOnly && !multiple && entry?.kind === "file" && isArchiveName(entry.name) ? [{ text: "context.extract" as const, action: () => void controller.extractArchiveFile(menu.w), reason: destinationReason },
+      ...(!readOnly && !multiple && entry?.kind === "file" && isArchiveName(entryLabel(entry)) ? [{ text: "context.extract" as const, action: () => void controller.extractArchiveFile(menu.w), reason: destinationReason },
         { text: "context.extractHere" as const, action: () => void controller.extractArchiveFile(menu.w, true) }] : [])],
     [cmd("action.rename", "rename", archiveReason ?? (multiple ? "menu.reason.multiRename" : undefined)),
       ...sortItem,
       ...(controller.canMultiRename(menu.w) ? [cmd("action.multiRename", "multiRename")] : []),
       ...(controller.diffTargets() ? [cmd("context.compareFiles", "compareFiles")] : [])],
-    [{ text: "context.copyPath", action: () => void controller.copyPath(menu.w) },
+    [{ text: "context.copyPath", action: () => void controller.copyPath(menu.w), search: true },
       ...(pinTarget ? [{ text: bookmarks.some(b => b.path === pinTarget) ? "context.unpinPlace" as const : "context.pinPlace" as const, command: "pin" as const,
         action: () => { if (bookmarks.some(b => b.path === pinTarget)) controller.unpinBookmark(pinTarget); else controller.pinBookmarkPath(pinTarget); } }] : []),
-      { text: "context.properties", action: () => controller.openProperties(menu.w), reason: singleReason }],
+      { text: "context.properties", action: () => controller.openProperties(menu.w), reason: singleReason, search: true }],
     [cmd("action.trash", "trash", archiveReason ?? (parseRemotePath(path) ? "menu.reason.serverTrash" : undefined))],
     [{ ...cmd("action.deletePermanent", "deletePermanent", archiveReason), danger: true }],
   ];
+  const groups = !inSearch || menu.tab !== undefined ? items
+    : items.map(group => group.map((item): Item => item.search || SEARCH_COMMANDS.has(item.command ?? "") ? item : { ...item, reason: "search.reasonReadonly" }));
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     const buttons = [...(ref.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
@@ -132,7 +141,7 @@ export function ContextMenu() {
         onKeyDown={onKeyDown}
       >
         {menu.tab === undefined && !menu.background && entry && <div className="ctx-heading">
-          <strong>{multiple ? tr("menu.targets", { count }) : entry.name}</strong>
+          <strong>{multiple ? tr("menu.targets", { count }) : entryLabel(entry)}</strong>
           <small>{multiple ? tr("menu.selection") : `${tr(entry.kind === "dir" ? "type.folder" : "type.file")} · ${formatBytes(entry.size, language)}`}</small>
         </div>}
         {groups.filter(group => group.length).map((group, index) => <div className="ctx-group" key={index}>

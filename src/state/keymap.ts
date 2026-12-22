@@ -30,6 +30,7 @@ export type Command =
   | "pack"
   | "compareDirs"
   | "compareFiles"
+  | "search"
   | "view"
   | "terminal"
   | "quickView"
@@ -116,13 +117,14 @@ export const REBINDABLE: Record<RebindableCommand, string> = {
   pack: "Ctrl+Shift+P",
   compareDirs: "Ctrl+Shift+D",
   compareFiles: "Ctrl+Shift+F",
+  search: "Ctrl+Shift+S",
 };
 
 export type RebindableCommand =
   | "toggleSidebar" | "toggleSidebarIcons" | "focusSidebar"
   | "rename" | "view" | "edit" | "copy" | "move" | "makeDir" | "makeFile" | "trash" | "deletePermanent"
   | "selectAll" | "pathInput" | "refresh" | "toggleHidden" | "swapPanes" | "newTab" | "closeTab"
-  | "undo" | "multiRename" | "terminal" | "quickView" | "pack" | "compareDirs" | "compareFiles";
+  | "undo" | "multiRename" | "terminal" | "quickView" | "pack" | "compareDirs" | "compareFiles" | "search";
 
 export const REBINDABLE_COMMANDS = Object.keys(REBINDABLE) as RebindableCommand[];
 
@@ -257,7 +259,7 @@ export function mapDiffKey(event: KeyboardEventLike): DiffKeyCommand | null {
 export function effectiveBindings(bindings?: Record<string, string>): Record<RebindableCommand, string> {
   const effective = { ...REBINDABLE };
   for (const command of REBINDABLE_COMMANDS) if (typeof bindings?.[command] === "string") effective[command] = bindings[command]!;
-  for (const command of ["toggleSidebar", "toggleSidebarIcons"] as const) {
+  for (const command of ["toggleSidebar", "toggleSidebarIcons", "search"] as const) {
     if (bindings?.[command] === undefined && Object.entries(bindings ?? {}).some(([other, key]) => other !== command && key === REBINDABLE[command])) effective[command] = "";
   }
   return effective;

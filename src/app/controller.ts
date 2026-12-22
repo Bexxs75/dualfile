@@ -28,15 +28,17 @@ import {
   type OperationPlan,
   type PaneSnapshot,
 } from "../state/operations";
-import { currentRemotePath, displayPath, parseRemotePath, archiveHostFolder, archiveRootOf, archiveBaseName, baseName, isArchiveName, isArchivePath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
+import { currentRemotePath, displayPath, parseRemotePath, archiveHostFolder, archiveRootOf, archiveBaseName, baseName, isArchiveName, isArchivePath, isSearchPath, isTrashPath, joinPath, normalizePath, parentPath } from "../state/paths";
 import { suggestPackBase } from "../state/pack";
 import * as sel from "../state/selection";
+import { entryLabel } from "../state/fileGroup";
 import { formatSort, toggleSort, visibleSort, type SortKey } from "../state/sort";
 import * as tabs from "../state/tabs";
 import { forgetView, rememberView, rememberedView, stepSize, viewKey, type ViewMode } from "../state/viewModes";
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
 import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
+import { createSearchFeature, realFolder, SEARCH_COMMANDS } from "./search";
 import { createTrashFeature } from "./trash";
 import type { Store } from "./store";
 import {
@@ -465,6 +467,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   async function reload(w: WinIdx, then?: { focusName?: string }): Promise<void> {
     const startPath = activeTabOf(get(), w).path;
+    if (isSearchPath(startPath)) {
+      reqSeq[w]++; // eine noch laufende Auflistung darf den Such-Tab nicht wegführen
+      return dispatch({ type: "listing", w, path: startPath, entries: get().searches[startPath]?.entries ?? [] });
+    }
     if (isTrashPath(startPath)) { dispatch({ type: "listing", w, path: startPath, entries: [] }); return; }
     const removing = () => [...unmounting].some(root => pathInPlace(startPath, root));
     if (removing()) return;
@@ -514,7 +520,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       dispatch({
         type: "window",
         w,
-        update: (win) => history ? tabs.resolveHistory(win, history, listing.path) : tabs.navigate(win, listing.path),
+        // Aus einem Such-Tab geht es immer in einem neuen Tab weiter; die Trefferliste bleibt.
+        update: (win) => history ? tabs.resolveHistory(win, history, listing.path)
+          : isSearchPath(tabs.activeTab(win).path) ? tabs.openFolderTab(win, listing.path) : tabs.navigate(win, listing.path),
         listing: { path: listing.path, entries: listing.entries },
         focusName: focusName ?? null,
       });
@@ -571,6 +579,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       name: tool?.name ?? "", side: tr(`tools.in.${side === "l" || side === "r" ? side : "c"}`), program: tool?.program ?? "", reason,
     }), "error", false);
     if (!tool) return refuse("toolUnknown");
+    if (refuseInSearch(get().active)) return; // ein Werkzeug darf die Treffer ändern
     if (get().outcome.kind === "newerVersion") return refuse("toolUnsaved");
     // Vor jedem `await` festhalten: Gestartet wird, was beim Auslösen markiert war.
     const pane = (w: WinIdx) => {
@@ -590,11 +599,21 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  /** Liegt der aktuelle Ordner des Fensters in einem Archiv? Dann ist es schreibgeschützt. */
+  const inSearch = (w: WinIdx): boolean => isSearchPath(activeTabOf(get(), w).path);
+  /** Ist das Fenster schreibgeschützt (Ordner in einem Archiv, Papierkorb, Suchergebnis)? */
   const inArchive = (w: WinIdx): boolean => availability.lockedFolder(activeTabOf(get(), w).path);
 
-  /** Meldet den Grund und liefert true, wenn im Ordner des Fensters nichts geändert werden kann (Archiv, Papierkorb, schreibgeschützt, ausgehängt). */
+  /** Meldet, dass das im Suchergebnis nicht geht, und liefert dann true. */
+  function refuseInSearch(w: WinIdx): boolean {
+    if (!inSearch(w)) return false;
+    toast(tr("search.reasonReadonly"));
+    return true;
+  }
+  const readOnlyTarget = (path: string): TranslationKey | null => availability.readOnlyTarget(get(), path);
+
+  /** Meldet den Grund und liefert true, wenn im Ordner des Fensters nichts geändert werden kann (Archiv, Papierkorb, Suchergebnis, schreibgeschützt, ausgehängt). */
   function refuseWrite(w: WinIdx): boolean {
+    if (refuseInSearch(w)) return true;
     const block = availability.writeBlock(get(), activeTabOf(get(), w).path);
     if (!block) return false;
     toast(tr(block), "error");
@@ -612,7 +631,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Spalten des Kachelrasters je Fenster; die Ansicht meldet sie, damit Pfeil auf/ab eine Reihe springt. */
   const gridColumns: [number, number] = [1, 1];
-  const thumbsOn = (w: WinIdx): boolean => get().view[w].mode === "thumbs";
+  const thumbsOn = (w: WinIdx): boolean => !inSearch(w) && get().view[w].mode === "thumbs";
   const defaultThumbSize = (): ThumbSize => get().settings.thumbSize ?? "m";
   const thumbSizeOf = (w: WinIdx): ThumbSize => get().view[w].size ?? defaultThumbSize();
   const viewKeys: [string | null, string | null] = [null, null];
@@ -630,10 +649,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     else rememberView(key, mode, mode === "thumbs" ? thumbSizeOf(w) : size);
   }
   function setViewMode(w: WinIdx, mode: ViewMode): void {
+    if (refuseInSearch(w)) return;
     dispatch({ type: "view", w, patch: { mode } });
     persistView(w);
   }
   function setThumbSize(w: WinIdx, size: ThumbSize): void {
+    if (refuseInSearch(w)) return;
     dispatch({ type: "view", w, patch: { mode: "thumbs", size } });
     persistView(w);
   }
@@ -697,26 +718,27 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const dir = activeTabOf(get(), w).path;
     if (entry.name === "..") return goUp(w);
     const path = joinPath(dir, entry.name);
+    const name = entryLabel(entry);
     if (entry.kind === "dir") {
       await navigateTo(w, path);
       return;
     }
-    if (entry.kind === "file" && isArchiveName(entry.name)) {
-      await openArchive(w, path, entry.name);
+    if (entry.kind === "file" && isArchiveName(name)) {
+      await openArchive(w, path, name);
       return;
     }
     if (entry.kind === "symlink") {
       // Ob der Link auf einen Ordner zeigt, weiß erst der Kern: erst als Ordner versuchen, sonst öffnen.
       if (!entry.brokenLink && (await navigateTo(w, path))) return;
-      if (entry.brokenLink) return toast(tr("error.openFailed", { name: entry.name }), "error");
+      if (entry.brokenLink) return toast(tr("error.openFailed", { name }), "error");
     }
     // Remote files are copied to a local temp file by the backend before opening; that fetch can
     // take a moment, so say what is happening.
-    if (parseRemotePath(path)) toast(tr("info.openingRemote", { name: entry.name }), "info");
+    if (parseRemotePath(path)) toast(tr("info.openingRemote", { name }), "info");
     try {
       await launchExternal(path);
     } catch (error) {
-      toast(`${tr("error.openFailed", { name: entry.name })} ${describeError(error, { path })}`, "error");
+      toast(`${tr("error.openFailed", { name })} ${describeError(error, { path })}`, "error");
     }
   }
 
@@ -818,6 +840,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   async function goUp(w: WinIdx): Promise<void> {
     const path = activeTabOf(get(), w).path;
     if (path === "/" || isTrashPath(path)) return;
+    if (isSearchPath(path)) { // „Im Ordner zeigen“
+      const hit = focusedEntry(get(), w)?.hit;
+      if (!hit || !(await navigateTo(w, hit.dir, hit.label)) || get().showHidden) return;
+      // Die Suche findet auch Verstecktes: ohne Einblenden stünde der Fokus auf einer anderen Datei.
+      if (!get().listings[w].entries.some(entry => entry.name === hit.label && entry.hidden)) return;
+      dispatch({ type: "toggleHidden" });
+      dispatch({ type: "window", w, update: win => win, focusName: hit.label });
+      toast(tr("status.hiddenShown"));
+      return;
+    }
     await navigateTo(w, parentPath(path), baseName(path));
   }
 
@@ -845,11 +877,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Rechtsklick „Entpacken …“ auf eine Archivdatei: Inhalt (oberste Ebene) ins andere Fenster, mit `here` („Hier entpacken“) in den Ordner der Archivdatei; Ziel im Dialog änderbar. */
   async function extractArchiveFile(w: WinIdx = get().active, here = false): Promise<void> {
+    if (refuseInSearch(w)) return;
     const snap = snapshot(w);
     const entry = snap.entries[snap.focus];
     if (!entry || entry.kind === "dir" || !isArchiveName(entry.name)) return;
     const destination = here ? snap.path : activeTabOf(get(), otherWindow(w)).path;
-    if (isArchivePath(destination) || readOnlyPlace(destination)) { toast(tr("error.readOnly"), "error"); return; }
+    const block = readOnlyTarget(destination);
+    if (block) { toast(tr(block), "error"); return; }
     const source = joinPath(snap.path, entry.name);
     const captured = captureTargets(w, [source], true);
     try {
@@ -880,7 +914,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Opens the copy dialog for absolute paths dropped from outside onto `destination`: copy only, the native drop event carries no modifier keys. shortcut: Shift+drop = move is not available here. */
   function dropPaths(sources: string[], destination: string): void {
-    if (isArchivePath(destination) || readOnlyPlace(destination)) { toast(tr("error.readOnly"), "error"); return; }
+    const block = readOnlyTarget(destination);
+    if (block) { toast(tr(block), "error"); return; }
     if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
     const plan = planPaths("copy", sources, destination);
     if (plan) openTargetConfirmation({ kind: "transfer", plan, from: get().active }, null);
@@ -895,7 +930,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const holder = el.closest<HTMLElement>("[data-entry-index]");
     const index = holder && holder.dataset.entryPane === pane.dataset.pane ? Number(holder.dataset.entryIndex) : NaN;
     const entry = Number.isInteger(index) ? entriesOf(w)[index] : undefined;
-    const folder = entry && entry.kind === "dir" && entry.name !== ".." ? { name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) } : null;
+    const folder = entry && entry.kind === "dir" && entry.name !== ".." && !entry.hit ? { name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) } : null;
     return { w, folder };
   }
   /**
@@ -979,7 +1014,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       return;
     }
     if (unmountedPlace(final.destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
-    if (isArchivePath(final.destination) || readOnlyPlace(final.destination)) { toast(tr("error.readOnly"), "error"); return; } // nie in den eigenen Ordner
+    const block = readOnlyTarget(final.destination);
+    if (block) { toast(tr(block), "error"); return; } // nie in den eigenen Ordner
     if (!final.extract && (force || get().settings.transferReview !== "never") && capturedTargets.get(dialog)) {
       const checking = { ...dialog, checking: force ? "review" as const : "confirm" as const };
       const captured = capturedTargets.get(dialog)!;
@@ -1148,7 +1184,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function undo(id?: number): Promise<void> {
-    if (get().undoBusy) return;
+    // Gilt für jeden Auslöser (Taste, Verlauf, Meldung): Rückgängig kann Treffer ändern.
+    if (get().undoBusy || refuseInSearch(get().active)) return;
     const entry = id === undefined ? get().history.find((item) => !item.undone) : get().history.find((item) => item.id === id);
     if (!entry) return toast(tr("toast.nothingToUndo"));
     if (entry.undone) return;
@@ -1210,6 +1247,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const jobWaiters = new Set<() => void>();
   /** Wartet, bis der Auftrag beendet ist (Ereignis des Kerns); null, wenn die Oberfläche vorher beendet wird. */
   function waitForJob(id: number): Promise<JobStatus | null> {
+    if (disposed) return Promise.resolve(null);
     const finished = (): JobStatus | undefined => get().jobs.jobs.find((job) => job.id === id && isFinished(job.state));
     const now = finished();
     if (now) return Promise.resolve(now);
@@ -1378,14 +1416,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Packen ist möglich, wenn etwas gewählt ist, das Fenster lesbar ist und das Ziel (Gegenfenster) kein Archiv ist. */
   function canPack(w: WinIdx = get().active): boolean {
-    return targetNames(w).length > 0 && get().listings[w].error === null && !inArchive(otherWindow(w));
+    return targetNames(w).length > 0 && get().listings[w].error === null && !inSearch(w) && !inArchive(otherWindow(w));
   }
 
   /** Strg+Umschalt+P / „Packen …“: Ziel ist immer der Ordner des Gegenfensters; ist das ein Archiv, gibt es den Dialog nicht. */
   function openPack(w: WinIdx = get().active): void {
+    if (refuseInSearch(w)) return;
     if (targetNames(w).length === 0) return void toast(tr("error.noSelection"));
     const other = otherWindow(w);
-    if (inArchive(other)) return void toast(tr("pack.targetIsArchive"), "error");
+    if (inArchive(other)) return void toast(tr(inSearch(other) ? "search.noTarget" : "pack.targetIsArchive"), "error");
     const names = targetNames(w);
     const dir = activeTabOf(get(), w).path;
     const first = entriesOf(w).find((entry) => entry.name === names[0]);
@@ -1429,20 +1468,23 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   async function editFocused(): Promise<void> {
     const w = get().active;
-    if (isArchivePath(activeTabOf(get(), w).path)) return;
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
     const path = joinPath(activeTabOf(get(), w).path, entry.name);
+    if (isArchivePath(path)) { // im Such-Tab entscheidet der Treffer, nicht der Tab
+      if (entry.hit) toast(tr("error.readOnly"), "error");
+      return;
+    }
     try {
       await launchExternal(path);
     } catch (error) {
-      fail(error, { path, name: entry.name });
+      fail(error, { path, name: entryLabel(entry) });
     }
   }
 
   async function copyPath(w: WinIdx = get().active, explicitPath?: string): Promise<void> {
     const paths = targetPaths(w);
-    const text = explicitPath ?? (paths.length > 0 ? paths.join("\n") : activeTabOf(get(), w).path);
+    const text = explicitPath ?? (paths.length > 0 ? paths.join("\n") : realFolder(get(), activeTabOf(get(), w).path));
     try {
       await navigator.clipboard.writeText(text);
       toast(tr("toast.pathCopied"));
@@ -1472,8 +1514,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   const closeOtherTabs = (w: WinIdx, keep: number): void =>
     windowCommand(w, (win) => tabs.closeOthers(win, keep), true);
-  const toggleTabLock = (w: WinIdx, index: number): void =>
+  const toggleTabLock = (w: WinIdx, index: number): void => {
+    if (isSearchPath(get().windows[w].tabs[index]?.path ?? "")) return toast(tr("search.reasonReadonly"));
     windowCommand(w, (win) => tabs.toggleLock(win, index), false);
+  };
   const openTabMenu = (w: WinIdx, index: number, x: number, y: number): void => {
     dispatch({ type: "active", w });
     dispatch({ type: "menu", menu: { w, x, y, tab: index } });
@@ -1513,12 +1557,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  const { togglePin, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark } = createBookmarksFeature({ get, updateSettings, navigateTo });
+  const { togglePin: pinFolder, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark } = createBookmarksFeature({ get, updateSettings, navigateTo });
+  const togglePin = (w: WinIdx = get().active): void => { if (!refuseInSearch(w)) pinFolder(w); };
 
   // ---------------------------------------------------------------- Papierkorb-Ansicht
 
   const { trashChanged, openTrash, openSystemTrash, trashRestore, askTrashPurge, confirmTrashPurge, openTrashOriginal } = createTrashFeature({
     api, get, dispatch, tr, toast, fail, selectTab: (w, index) => selectTab(w, index), refreshPlaces, navigateTo,
+  });
+
+  const { startSearch, searchAgain, cancelSearch, openSearch, dropClosedSearches } = createSearchFeature({
+    api, get, dispatch, waitForJob, describeError, tr, toast, reload,
   });
 
   // ---------------------------------------------------------------- Lister und Schnellansicht
@@ -1529,7 +1578,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const entry = focusedEntry(get(), w);
     if (!entry || entry.name === "..") return;
     if (entry.kind === "dir") return toast(tr("toast.viewFolder"));
-    if (entry.kind === "symlink" && entry.brokenLink) return toast(tr("error.openFailed", { name: entry.name }), "error");
+    if (entry.kind === "symlink" && entry.brokenLink) return toast(tr("error.openFailed", { name: entryLabel(entry) }), "error");
     dispatch({ type: "lister", lister: { w } });
   }
 
@@ -1576,6 +1625,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const state = get();
     const w = state.active;
     typeaheadState = createTypeahead();
+    if (!SEARCH_COMMANDS.has(cmd) && refuseInSearch(w)) return;
     switch (cmd) {
       case "toggleSidebar": return toggleSidebar();
       case "toggleSidebarIcons": return toggleSidebarIcons();
@@ -1632,6 +1682,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return compareFeature.openCompare();
       case "compareFiles":
         return compareFeature.openDiffFromPanes();
+      case "search":
+        return openSearch();
       case "view":
         return openLister();
       case "terminal":
@@ -1672,11 +1724,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "pathInput":
         return dispatch({ type: "pathEdit", w });
       case "refresh":
-        return void reload(w);
+        return inSearch(w) ? searchAgain(activeTabOf(state, w).path) : void reload(w);
       case "toggleHidden":
         return dispatch({ type: "toggleHidden" });
       case "swapPanes":
-        return dispatch({ type: "swap" });
+        dispatch({ type: "swap" });
+        // Eine laufende Auflistung gehört zum bisherigen Fenster und träfe sonst den falschen Tab.
+        for (const pane of [0, 1] as const) { reqSeq[pane]++; void reload(pane); }
+        return;
       case "newTab":
         return newTab(w);
       case "closeTab":
@@ -1763,7 +1818,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   /** Ist der Pfad ohne Weiteres betretbar? Entscheidet allein über Spring-Loading, nie über das Ablegen. */
   function reachablePath(path: string): boolean {
-    if (isTrashPath(path) || unmountedPlace(path)) return false;
+    if (isTrashPath(path) || isSearchPath(path) || unmountedPlace(path)) return false;
     const remote = parseRemotePath(path);
     return !remote || remoteConnected(remote.id);
   }
@@ -1852,7 +1907,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function dragStart(w: WinIdx, index: number): string[] {
     cancelSpring();
     const entry = entriesOf(w)[index];
-    if (!entry || entry.name === "..") return [];
+    if (!entry || entry.name === ".." || inSearch(w)) return [];
     dispatch({ type: "active", w });
     if (!selectionOf(w).selected.has(entry.name)) select(w, (s, entries) => sel.click(s, entries, index));
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
@@ -1902,7 +1957,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function folderTarget(w: WinIdx, index: number): { w: WinIdx; name: string; path: string } | null {
     const drag = get().drag;
     const entry = entriesOf(w)[index];
-    if (!drag || !entry || entry.kind !== "dir" || entry.name === "..") return null;
+    if (!drag || !entry || entry.kind !== "dir" || entry.name === ".." || entry.hit) return null;
     // Ein gezogener Ordner kann nicht in sich selbst abgelegt werden.
     if (w === drag.from && selectionOf(w).selected.has(entry.name)) return null;
     return { w, name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) };
@@ -2178,7 +2233,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function syncWatch(): void {
     const state = get();
     if (state.phase !== "ready") return;
-    const paths = [...new Set(([0, 1] as const).map((w) => activeTabOf(state, w).path))].filter((p) => p !== "" && !isTrashPath(p)).sort();
+    const paths = [...new Set(([0, 1] as const).map((w) => activeTabOf(state, w).path))].filter((p) => p !== "" && !isTrashPath(p) && !isSearchPath(p)).sort();
     const key = JSON.stringify(paths);
     if (key === watchedKey) return;
     watchedKey = key;
@@ -2196,6 +2251,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     lastSettingsRef = state.settings;
     lastWindows = state.windows;
     lastActive = state.active;
+    dropClosedSearches();
     const snapshot = currentSnapshot();
     if (snapshot === lastSaved) return;
     // Only new content restarts the delay: a folder reloading over and over (new listing, same
@@ -2447,6 +2503,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     },
     copyPath,
     openTool(kind: "usage" | "dupes" | "similar", root = activeTabOf(get(), get().active).path) {
+      if (isSearchPath(root)) return toast(tr("search.reasonReadonly"));
       document.dispatchEvent(new CustomEvent("dualfile:tool", { detail: { kind, root } }));
     },
     runExternalTool,
@@ -2476,6 +2533,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     drop,
     dragOverFolder,
     dropOnFolder,
+    startSearch, searchAgain, cancelSearch, openSearch,
     cancelJob, pauseJob, pauseAllJobs, answerItemError, appConfirmClose,
     dismissCloseRequest: () => dispatch({ type: "closeRequested", count: null }),
     setJobsExpanded: (expanded: boolean) => dispatch({ type: "jobsExpanded", expanded }),

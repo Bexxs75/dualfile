@@ -17,6 +17,8 @@ export interface LogInfo {
 export type LogLevel = "error" | "warn" | "info";
 
 export interface Entry {
+  /** Nur im Suchergebnis: `name` ist dort der volle Pfad (eindeutig über Ordner hinweg), `label` der Dateiname. */
+  hit?: { label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
   name: string;
   kind: EntryKind;
   /** Optional target metadata; absent when the backend only knows the link itself. */
@@ -277,6 +279,8 @@ export interface SearchOptions {
   /** Der Text ist ein regulärer Ausdruck (sonst wörtlich). */
   textRegex?: boolean;
   textCaseSensitive?: boolean;
+  /** Textsuche: nur der erste Treffer je Datei (das Ergebnis bleibt vollständig). Standard `false`. */
+  firstMatchOnly?: boolean;
   minSize?: number | null;
   maxSize?: number | null;
   /** Millisekunden seit 1970; Dateien ohne Änderungszeit passen nie auf einen Datumsfilter. */
@@ -297,6 +301,8 @@ export interface SearchHit {
   path: string;
   kind: EntryKind;
   size: number;
+  /** Millisekunden seit 1970. */
+  modified: number | null;
   /** Textfund: Zeilennummer ab 1; Namensfund: `null`. */
   line: number | null;
   /** Gekürzter Zeilenauszug (nur Text, höchstens `MAX_SEARCH_EXCERPT_CHARS` Zeichen plus Auslassungszeichen). */

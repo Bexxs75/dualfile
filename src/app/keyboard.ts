@@ -68,7 +68,7 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
         event.preventDefault();
         if (!event.repeat) {
           if (event.shiftKey) controller.openDialog({ kind: "history" });
-          else void controller.undo();
+          else controller.command("undo");
         }
         return;
       }

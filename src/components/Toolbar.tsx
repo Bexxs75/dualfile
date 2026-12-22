@@ -1,4 +1,5 @@
 import { createCommands } from "../app/commands";
+import { searchBlock } from "../app/search";
 import { CommandPalette } from "./CommandPalette";
 import { useEffect, useRef, useState } from "react";
 import { ToolbarButtons } from "./ToolbarButtons";
@@ -6,7 +7,7 @@ import { SimilarDialog } from "./dialogs/SimilarDialog";
 import { UsageDialog, DupesDialog } from "./dialogs/SpaceDialogs";
 import { useAppState, useController, useT } from "../app/context";
 import { activeTabOf } from "../app/state";
-import { isArchivePath, parseRemotePath } from "../state/paths";
+import { isArchivePath, isSearchPath, parseRemotePath } from "../state/paths";
 import { Icon, type IconName } from "./Icon";
 import { TerminalShortcutHint } from "./ShortcutHint";
 import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
@@ -53,11 +54,12 @@ export function Toolbar() {
   const tool = (id: string): HeaderMenuItem => {
     const command = commands.find(c => c.id === id)!;
     return { label: command.title, icon: command.icon, hint: command.shortcut, action: command.execute,
-      disabled: !command.enabled(state), reason: tr(isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select") };
+      disabled: !command.enabled(state), reason: tr((id === "search" && searchBlock(path)) || (isSearchPath(path) ? "search.reasonReadonly" : isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select")) };
   };
   const tools: HeaderMenuItem[] = [
     { kind: "heading", label: tr("palette.tools") }, ...commands.filter(c => c.group === "tools").map(c => tool(c.id)),
     { label: tr("tools.manage"), icon: "settings", action: () => void controller.openSettings("werkzeuge") }, { kind: "separator" },
+    tool("search"), { kind: "separator" },
     { kind: "heading", label: tr("menu.analyze") }, ...["usage", "dupes", "similar"].map(tool),
     { kind: "separator" }, { kind: "heading", label: tr("menu.edit") }, ...["multiRename", "sortRules", "compareDirs"].map(tool),
     { kind: "separator" }, tool("history"),

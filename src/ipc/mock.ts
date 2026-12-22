@@ -1976,6 +1976,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
   const searches = new Map<number, MockSearch>();
   let runningSearches = 0;
+  /** Wie im Kern: während der Suche geschlossen, das Ergebnis wird beim Eintreffen verworfen. */
+  const discardedSearches = new Set<number>();
   const searchGone = (): CoreError => new CoreError("Das Suchergebnis ist nicht (mehr) vorhanden", "notFound");
   const STOP_TEXT: Record<SearchStopReason, string> = {
     cancelled: "Die Suche wurde abgebrochen",
@@ -2053,7 +2055,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     };
     const nameOk = (name: string): boolean => (nameRe ? nameRe.test(name) : true);
     const nameHit = (path: string, entry: Entry): void => {
-      push({ path, kind: entry.kind, size: entry.size, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+      push({ path, kind: entry.kind, size: entry.size, modified: entry.modified, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
     };
     const total = MOCK_SEARCH_TOTAL_BYTES;
 
@@ -2074,7 +2076,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       }
       search.counters.filesSearched += 1;
       for (const hit of scan.hits) {
-        if (!push({ path, kind: "file", size: entry.size, line: hit.line, excerpt: hit.excerpt, matchStart: hit.matchStart, matchLen: hit.matchLen })) return;
+        if (!push({ path, kind: "file", size: entry.size, modified: entry.modified, line: hit.line, excerpt: hit.excerpt, matchStart: hit.matchStart, matchLen: hit.matchLen })) return;
+        if (options.firstMatchOnly) return;
       }
       if (scan.moreHits) stop("hits");
       if (scan.cutLine) issue(`${path}: Zeilen über 65536 Bytes wurden nur zum Teil durchsucht`);
@@ -3397,7 +3400,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       pendingErrors.get(id)?.("abort"); pendingErrors.delete(id);
       job.gate?.();
       const warning = job.inFlight?.commit() ?? null; // fortsetzbare Teildatei samt Hinweis
-      if (statusOf(id).title?.kind !== "sort") publish(id, {
+      // Sortieren und Suchen legen wie im Kern erst ihr Ergebnis ab und enden dann.
+      if (!["sort", "search"].includes(statusOf(id).title?.kind ?? "")) publish(id, {
         state: "cancelled",
         bytesPerSecond: 0,
         ...(warning ? { warnings: [...statusOf(id).warnings, warning] } : {}),
@@ -3686,7 +3690,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       void (async (): Promise<void> => {
         try {
           await runSearch(job, search, start, options);
-          searches.set(job.id, search);
+          if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
           publish(job.id, { state: "done", filesDone: search.hits.length });
         } catch (error) {
           if (error instanceof CancelledSignal) {
@@ -3695,7 +3699,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             search.incomplete = true;
             search.stopped = "cancelled";
             search.issues.push(STOP_TEXT.cancelled);
-            searches.set(job.id, search);
+            if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
             publish(job.id, { state: "cancelled" });
           } else {
             addFailure(job.id, start, error instanceof Error ? error.message : "Unbekannter Fehler");
@@ -3703,6 +3707,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           }
         } finally {
           runningSearches -= 1;
+          if (runningSearches === 0) discardedSearches.clear();
         }
       })();
       return job.id;
@@ -3723,7 +3728,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
 
     async searchClose(id): Promise<void> {
-      if (!searches.delete(id)) throw searchGone();
+      if (searches.delete(id)) return;
+      if (runningSearches > 0) discardedSearches.add(id);
+      throw searchGone();
     },
 
     async externalToolRun(id, context) {

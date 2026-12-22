@@ -20,7 +20,7 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
     // Gemeinsame Kennung für Detailzeile und Kachel: native Drops von außen finden damit den Ordner unter dem Zeiger.
     "data-entry-pane": w,
     "data-entry-index": index,
-    draggable: entry.name !== "..",
+    draggable: entry.name !== ".." && !entry.hit,
     onClick: (event: MouseEvent) => controller.clickRow(w, index, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey }),
     onDoubleClick: () => controller.activateRow(w, index),
     onContextMenu: (event: MouseEvent) => {
