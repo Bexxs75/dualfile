@@ -35,6 +35,7 @@ import { forgetView, rememberView, rememberedView, stepSize, viewKey, type ViewM
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
 import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
+import { createSearchFeature, searchBlock } from "./search";
 import { createTrashFeature } from "./trash";
 import type { Store } from "./store";
 import {
@@ -1493,6 +1494,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     api, get, dispatch, tr, toast, fail, selectTab: (w, index) => selectTab(w, index), refreshPlaces, navigateTo,
   });
 
+  const { runSearch } = createSearchFeature({ api, waitForJob });
+  function openSearch(w: WinIdx = get().active): void {
+    const block = searchBlock(activeTabOf(get(), w).path);
+    if (block) return toast(tr(block));
+    dispatch({ type: "dialog", dialog: { kind: "search", w } });
+  }
+
   // ---------------------------------------------------------------- Lister und Schnellansicht
 
   /** F3: öffnet die fokussierte Datei des aktiven Fensters im Lister; Ordner bekommen einen Hinweis, „..“ nichts. */
@@ -1604,6 +1612,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return compareFeature.openCompare();
       case "compareFiles":
         return compareFeature.openDiffFromPanes();
+      case "search":
+        return openSearch();
       case "view":
         return openLister();
       case "terminal":
@@ -2447,6 +2457,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     drop,
     dragOverFolder,
     dropOnFolder,
+    runSearch,
     cancelJob, pauseJob, pauseAllJobs, answerItemError, appConfirmClose,
     dismissCloseRequest: () => dispatch({ type: "closeRequested", count: null }),
     setJobsExpanded: (expanded: boolean) => dispatch({ type: "jobsExpanded", expanded }),

@@ -2052,7 +2052,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     };
     const nameOk = (name: string): boolean => (nameRe ? nameRe.test(name) : true);
     const nameHit = (path: string, entry: Entry): void => {
-      push({ path, kind: entry.kind, size: entry.size, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+      push({ path, kind: entry.kind, size: entry.size, modified: entry.modified, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
     };
     const total = MOCK_SEARCH_TOTAL_BYTES;
 
@@ -2073,7 +2073,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       }
       search.counters.filesSearched += 1;
       for (const hit of scan.hits) {
-        if (!push({ path, kind: "file", size: entry.size, line: hit.line, excerpt: hit.excerpt, matchStart: hit.matchStart, matchLen: hit.matchLen })) return;
+        if (!push({ path, kind: "file", size: entry.size, modified: entry.modified, line: hit.line, excerpt: hit.excerpt, matchStart: hit.matchStart, matchLen: hit.matchLen })) return;
+        if (options.firstMatchOnly) return;
       }
       if (scan.moreHits) stop("hits");
       if (scan.cutLine) issue(`${path}: Zeilen über 65536 Bytes wurden nur zum Teil durchsucht`);
@@ -3396,7 +3397,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       pendingErrors.get(id)?.("abort"); pendingErrors.delete(id);
       job.gate?.();
       const warning = job.inFlight?.commit() ?? null; // fortsetzbare Teildatei samt Hinweis
-      if (statusOf(id).title?.kind !== "sort") publish(id, {
+      // Sortieren und Suchen legen wie im Kern erst ihr Ergebnis ab und enden dann.
+      if (!["sort", "search"].includes(statusOf(id).title?.kind ?? "")) publish(id, {
         state: "cancelled",
         bytesPerSecond: 0,
         ...(warning ? { warnings: [...statusOf(id).warnings, warning] } : {}),

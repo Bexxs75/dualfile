@@ -1,149 +1,90 @@
 import { useEffect, useRef, useState } from "react";
-import { useAppState, useController, useT } from "../../app/context";
+import { useAppState, useController, useLanguage, useT } from "../../app/context";
+import { searchNote, type SearchResult, type SearchRun } from "../../app/search";
 import { activeTabOf, type WinIdx } from "../../app/state";
+import { formatBytes, formatDate } from "../../i18n";
+import type { SearchHit } from "../../ipc/types";
 import { baseName, displayPath, parentPath } from "../../state/paths";
-import type { SearchHit, SearchOptions, SearchSummary } from "../../ipc/types";
 import { Modal } from "../Modal";
+import { SearchMatch, relativeDir } from "../SearchMatch";
 
-const PAGE = 100;
+const SHOWN = 500;
 
-/** Dateien im aktuellen Ordner nach Name und Inhalt durchsuchen; ein Treffer öffnet seinen Ordner. */
+/** Dateien unterhalb des aktuellen Ordners nach Name und Inhalt suchen; ein Treffer öffnet seinen Ordner. */
 export function SearchDialog({ w }: { w: WinIdx }) {
   const controller = useController();
   const tr = useT();
-  const connections = useAppState((state) => state.remoteConnections);
-  const root = useAppState((state) => activeTabOf(state, w).path);
-
+  const language = useLanguage();
+  const connections = useAppState(state => state.remoteConnections);
+  const root = useAppState(state => activeTabOf(state, w).path);
   const [name, setName] = useState("");
-  const [text, setText] = useState("");
-  const [textRegex, setTextRegex] = useState(false);
-  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [nameCase, setNameCase] = useState(false);
   const [recursive, setRecursive] = useState(true);
   const [inArchives, setInArchives] = useState(false);
-
-  const [jobId, setJobId] = useState<number | null>(null);
-  const [hits, setHits] = useState<SearchHit[]>([]);
-  const [summary, setSummary] = useState<SearchSummary | null>(null);
+  const [text, setText] = useState("");
+  const [textCase, setTextCase] = useState(false);
+  const [regex, setRegex] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<(SearchResult & { content: boolean }) | null>(null);
+  const [shown, setShown] = useState(SHOWN);
+  const run = useRef<SearchRun | null>(null);
+  useEffect(() => () => run.current?.cancel(), []);
 
-  const jobRef = useRef<number | null>(null);
-  jobRef.current = jobId;
-  // Beim Schließen einen laufenden Suchauftrag freigeben.
-  useEffect(() => () => { if (jobRef.current !== null) void controller.api.searchClose(jobRef.current).catch(() => {}); }, [controller]);
-
-  // Die Suche ist ein Hintergrundauftrag; die Treffer stehen erst nach „done" bereit.
-  const jobState = useAppState((state) => (jobId !== null ? state.jobs.jobs.find((job) => job.id === jobId)?.state : undefined));
-  const pagedFor = useRef<number | null>(null);
-  useEffect(() => {
-    if (jobId === null || pagedFor.current === jobId) return;
-    if (jobState === "done") {
-      pagedFor.current = jobId;
-      void page(jobId, 0)
-        .catch((err) => setError(err instanceof Error ? err.message : tr("error.unknown")))
-        .finally(() => setRunning(false));
-    } else if (jobState === "failed" || jobState === "cancelled") {
-      pagedFor.current = jobId;
-      setRunning(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, jobState]);
-
-  const closeJob = async () => {
-    if (jobRef.current !== null) {
-      const id = jobRef.current;
-      setJobId(null);
-      jobRef.current = null;
-      await controller.api.searchClose(id).catch(() => {});
-    }
+  const empty = !name.trim() && !text;
+  const start = async () => {
+    if (empty || running) return;
+    setError(null); setFound(null); setShown(SHOWN); setRunning(true);
+    const mine = run.current = controller.runSearch(root, {
+      name: name.trim() || null, nameCaseSensitive: nameCase, recursive, inArchives,
+      text: text || null, textCaseSensitive: textCase, textRegex: regex,
+    });
+    try { setFound({ ...await mine.result, content: !!text }); }
+    catch (e) { setError(controller.describeError(e, { path: root })); }
+    setRunning(false);
   };
+  const show = (hit: SearchHit) => { controller.closeDialog(); void controller.navigateTo(w, parentPath(hit.path), baseName(hit.path)); };
+  const box = (value: boolean, set: (v: boolean) => void, label: string) =>
+    <label><input type="checkbox" checked={value} onChange={e => set(e.target.checked)} /> {label}</label>;
+  const note = found && searchNote(found.summary);
 
-  const page = async (id: number, offset: number) => {
-    const result = await controller.api.searchPage(id, offset, PAGE);
-    setHits((previous) => (offset === 0 ? result.hits : [...previous, ...result.hits]));
-    setSummary(result.summary);
-  };
-
-  const run = async () => {
-    if (!name.trim() && !text.trim()) return;
-    setError(null);
-    setRunning(true);
-    setHits([]);
-    setSummary(null);
-    await closeJob();
-    const options: SearchOptions = {
-      name: name.trim() || null,
-      text: text.trim() || null,
-      textRegex,
-      nameCaseSensitive: caseSensitive,
-      textCaseSensitive: caseSensitive,
-      recursive,
-      inArchives,
-    };
-    try {
-      const id = await controller.api.searchStart(root, options);
-      pagedFor.current = null;
-      setJobId(id);
-      jobRef.current = id;
-      // Treffer werden abgerufen, sobald der Auftrag „done" meldet (siehe Effekt oben).
-    } catch (err) {
-      setError(err instanceof Error ? err.message : tr("error.unknown"));
-      setRunning(false);
-    }
-  };
-
-  const openHit = (hit: SearchHit) => {
-    void controller.api.searchClose(jobRef.current ?? -1).catch(() => {});
-    jobRef.current = null;
-    controller.closeDialog();
-    void controller.navigateTo(w, parentPath(hit.path), baseName(hit.path));
-  };
-
-  return (
-    <Modal title={tr("search.title")} onClose={() => controller.closeDialog()} wide>
-      <form
-        className="search-form"
-        onSubmit={(event) => { event.preventDefault(); void run(); }}
-      >
-        <label className="search-row">
-          <span>{tr("search.name")}</span>
-          <input type="text" value={name} data-autofocus onChange={(e) => setName(e.target.value)} placeholder={tr("search.namePlaceholder")} />
-        </label>
-        <label className="search-row">
-          <span>{tr("search.text")}</span>
-          <input type="text" value={text} onChange={(e) => setText(e.target.value)} placeholder={tr("search.textPlaceholder")} />
-        </label>
-        <div className="search-opts">
-          <label><input type="checkbox" checked={textRegex} onChange={(e) => setTextRegex(e.target.checked)} /> {tr("search.regex")}</label>
-          <label><input type="checkbox" checked={caseSensitive} onChange={(e) => setCaseSensitive(e.target.checked)} /> {tr("search.case")}</label>
-          <label><input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} /> {tr("search.recursive")}</label>
-          <label><input type="checkbox" checked={inArchives} onChange={(e) => setInArchives(e.target.checked)} /> {tr("search.archives")}</label>
-          <button type="submit" className="tb primary" disabled={running || (!name.trim() && !text.trim())}>{tr("search.run")}</button>
-        </div>
-      </form>
-
-      {error ? <p role="alert" className="search-error">{error}</p> : null}
-
-      <div className="search-results" role="listbox" aria-label={tr("search.results")}>
-        {hits.map((hit, index) => (
-          <button type="button" role="option" aria-selected="false" key={`${hit.path}:${hit.line ?? ""}:${index}`} className="search-hit" onClick={() => openHit(hit)}>
-            <span className="search-hit-name">{baseName(hit.path)}</span>
-            <span className="search-hit-dir">{displayPath(parentPath(hit.path), connections)}</span>
-            {hit.line !== null ? <span className="search-hit-line">{tr("search.line", { line: hit.line })}</span> : null}
-            {hit.excerpt ? <span className="search-hit-excerpt">{hit.excerpt}</span> : null}
-          </button>
-        ))}
+  return <Modal title={tr("search.title")} wide onClose={() => controller.closeDialog()} footer={<>
+    <button type="button" className="tb" onClick={() => controller.closeDialog()}>{tr("action.close")}</button>
+    {running
+      ? <button type="button" className="tb" onClick={() => run.current?.cancel()}>{tr("search.cancel")}</button>
+      : <button type="submit" form="search-start" className="tb primary" disabled={empty}>{tr("search.start")}</button>}
+  </>}>
+    <form id="search-start" className="search-start" onSubmit={e => { e.preventDefault(); void start(); }}>
+      <div className="where">{tr("search.inFolder")}: <b>{displayPath(root, connections)}</b></div>
+      <div className="group">
+        <label htmlFor="sf-name">{tr("search.nameLabel")}</label>
+        <input id="sf-name" type="text" value={name} data-autofocus onChange={e => setName(e.target.value)} aria-describedby="sf-name-hint" spellCheck={false} />
+        <small id="sf-name-hint" className="muted">{tr("search.nameHint")}</small>
+        <div className="checks">{box(recursive, setRecursive, tr("search.recursive"))}{box(nameCase, setNameCase, tr("search.case"))}{box(inArchives, setInArchives, tr("search.archives"))}</div>
       </div>
-
-      {summary ? (
-        <p className="search-summary">
-          {tr("search.summary", { total: summary.total, files: summary.filesSearched })}
-          {summary.incomplete ? ` · ${tr("search.incomplete")}` : ""}
-          {jobId !== null && hits.length < summary.total ? (
-            <button type="button" className="tb small" onClick={() => void page(jobId, hits.length)}>{tr("search.more")}</button>
-          ) : null}
-        </p>
-      ) : running ? <p className="search-summary">{tr("search.running")}</p> : null}
-    </Modal>
-  );
+      <div className="group">
+        <label htmlFor="sf-text">{tr("search.textLabel")}</label>
+        <input id="sf-text" type="text" value={text} onChange={e => setText(e.target.value)} aria-describedby="sf-text-hint" spellCheck={false} />
+        <small id="sf-text-hint" className="muted">{tr("search.textHint")}</small>
+        <div className="checks">{box(textCase, setTextCase, tr("search.case"))}{box(regex, setRegex, tr("search.regex"))}</div>
+      </div>
+      {error ? <p role="alert" className="field-error">{error}</p> : null}
+    </form>
+    {found && found.hits.length ? <div className="hit-wrap"><table className="hit-table" aria-label={tr("search.results")}>
+      <colgroup><col style={{ width: "20%" }} /><col style={{ width: "22%" }} /><col style={{ width: 80 }} /><col style={{ width: 140 }} />{found.content ? <col /> : null}</colgroup>
+      <thead><tr><th>{tr("search.colFolder")}</th><th>{tr("search.colFile")}</th><th className="r">{tr("column.size")}</th><th className="r">{tr("column.modified")}</th>{found.content ? <th>{tr("search.colMatch")}</th> : null}</tr></thead>
+      <tbody>{found.hits.slice(0, shown).map(hit => <tr key={hit.path}>
+        <td className="fo" title={displayPath(parentPath(hit.path), connections)}>{relativeDir(displayPath(root, connections), displayPath(parentPath(hit.path), connections))}</td>
+        <td><button type="button" title={tr("search.showInFolder")} onClick={() => show(hit)}>{baseName(hit.path)}</button></td>
+        <td className="r">{hit.kind === "dir" ? "" : formatBytes(hit.size, language)}</td>
+        <td className="r">{formatDate(hit.modified, language)}</td>
+        {found.content ? <td className="mt"><SearchMatch hit={hit} /></td> : null}
+      </tr>)}</tbody>
+    </table></div> : null}
+    <p className="muted search-status" role="status">
+      {running ? tr("search.running") : found ? found.hits.length ? tr("search.found", { count: found.hits.length }) : `${tr("search.none")}. ${tr("search.noneHint")}` : ""}
+      {note ? <> · <b>{tr("search.incomplete")}.</b> {tr(note)}</> : null}
+      {found && found.hits.length > shown ? <> <button type="button" className="tb small" onClick={() => setShown(shown + SHOWN)}>{tr("search.more")}</button></> : null}
+    </p>
+  </Modal>;
 }

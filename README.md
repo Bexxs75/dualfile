@@ -142,6 +142,7 @@ Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound 
 | Ctrl+M | Multi-rename |
 | Ctrl+Shift+P | Pack |
 | Ctrl+Shift+D / Ctrl+Shift+F | Compare directories / compare files |
+| Ctrl+Shift+S | Find files |
 | Ctrl+Shift+1 / Ctrl+Shift+2 | Details / thumbnail view |
 | Ctrl+` | Terminal |
 | Ctrl+D | Add folder to / remove it from Places |

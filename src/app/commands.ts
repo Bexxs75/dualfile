@@ -1,4 +1,5 @@
 import type { Controller } from "./controller";
+import { searchBlock } from "./search";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
@@ -53,7 +54,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   add("history", "undo.history", "history", "Ctrl+Shift+Z", () => controller.openDialog({ kind: "history" }));
   add("whatsNew", "whatsNew.title", "history", "", () => controller.openWhatsNew(), s => s.outcome.kind !== "newerVersion");
   add("settings", "menu.view.settings", "settings", "Ctrl+,", () => controller.openSettings());
-  add("search", "search.title", "search", "", () => controller.openDialog({ kind: "search", w: state.active }));
+  command("search", "search.menu", "search", s => !searchBlock(activeTabOf(s, s.active).path));
   add("connections", "header.manageConnections", "connect", "Ctrl+N", () => controller.openDialog({ kind: "connections" }));
   add("new", "ssh.new", "import", "", () => { void controller.openConnectionEditor(); });
   for (const [action, key] of [["import", "ssh.import"], ["system", "system.import"]] as const) {

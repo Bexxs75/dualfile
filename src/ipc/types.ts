@@ -277,6 +277,8 @@ export interface SearchOptions {
   /** Der Text ist ein regulärer Ausdruck (sonst wörtlich). */
   textRegex?: boolean;
   textCaseSensitive?: boolean;
+  /** Textsuche: nur der erste Treffer je Datei (das Ergebnis bleibt vollständig). Standard `false`. */
+  firstMatchOnly?: boolean;
   minSize?: number | null;
   maxSize?: number | null;
   /** Millisekunden seit 1970; Dateien ohne Änderungszeit passen nie auf einen Datumsfilter. */
@@ -297,6 +299,8 @@ export interface SearchHit {
   path: string;
   kind: EntryKind;
   size: number;
+  /** Millisekunden seit 1970. */
+  modified: number | null;
   /** Textfund: Zeilennummer ab 1; Namensfund: `null`. */
   line: number | null;
   /** Gekürzter Zeilenauszug (nur Text, höchstens `MAX_SEARCH_EXCERPT_CHARS` Zeichen plus Auslassungszeichen). */

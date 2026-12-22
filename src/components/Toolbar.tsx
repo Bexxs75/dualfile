@@ -1,4 +1,5 @@
 import { createCommands } from "../app/commands";
+import { searchBlock } from "../app/search";
 import { CommandPalette } from "./CommandPalette";
 import { useEffect, useState } from "react";
 import { SimilarDialog } from "./dialogs/SimilarDialog";
@@ -51,9 +52,10 @@ export function Toolbar() {
   const tool = (id: string): HeaderMenuItem => {
     const command = commands.find(c => c.id === id)!;
     return { label: command.title, icon: command.icon, hint: command.shortcut, action: command.execute,
-      disabled: !command.enabled(state), reason: tr(isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select") };
+      disabled: !command.enabled(state), reason: tr((id === "search" && searchBlock(path)) || (isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select")) };
   };
   const tools: HeaderMenuItem[] = [
+    tool("search"), { kind: "separator" },
     { kind: "heading", label: tr("menu.analyze") }, ...["usage", "dupes", "similar"].map(tool),
     { kind: "separator" }, { kind: "heading", label: tr("menu.edit") }, ...["multiRename", "sortRules", "compareDirs"].map(tool),
     { kind: "separator" }, tool("history"),
