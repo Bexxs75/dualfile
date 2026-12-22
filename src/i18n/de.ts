@@ -901,6 +901,7 @@ const de = {
   "search.noTarget": "Suchergebnisse sind kein Zielordner.",
   "search.reasonReadonly": "Im Suchergebnis nicht möglich",
   "search.line": "Zeile {line}",
+  "search.quoted": "„{text}“",
   "search.noServer": "Auf Servern ist die Suche noch nicht möglich",
   "search.noTrash": "Im Papierkorb ist die Suche nicht möglich",
   "places.choose": "Ort wählen",

@@ -905,6 +905,7 @@ const en: Record<keyof typeof de, string> = {
   "search.noTarget": "Search results are not a destination folder.",
   "search.reasonReadonly": "Not available in search results",
   "search.line": "Line {line}",
+  "search.quoted": "“{text}”",
   "search.noServer": "Search is not available on servers yet",
   "search.noTrash": "Search is not available in the trash",
   "places.choose": "Choose location",

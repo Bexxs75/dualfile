@@ -6,6 +6,7 @@ import { activeTabOf, visibleEntries, type AppState, type WinIdx } from "../app/
 import { formatBytes, formatDate } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { displayPath } from "../state/paths";
+import { menuShortcut } from "../state/keymap";
 import { summary } from "../state/selection";
 import { visibleSort, type SortKey } from "../state/sort";
 import { rowHeights } from "../themes/tokens";
@@ -25,6 +26,8 @@ export function SearchPathBar({ w }: { w: WinIdx }) {
   const path = useAppState(state => activeTabOf(state, w).path);
   const session = useAppState(state => sessionOf(state, w));
   const connections = useAppState(state => state.remoteConnections);
+  const language = useLanguage();
+  const bindings = useAppState(state => state.settings.keybindings);
   const filter = useAppState(state => activeTabOf(state, w).filter);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -43,7 +46,7 @@ export function SearchPathBar({ w }: { w: WinIdx }) {
       {session.phase === "running"
         ? <button type="button" className="tb small" onClick={() => controller.cancelSearch(path)}>{tr("search.cancel")}</button>
         : <><button type="button" className="tb small" onClick={() => controller.openSearch(w)}>{tr("search.change")}</button>
-          <button type="button" className="header-icon" aria-label={tr("search.again")} title={`${tr("search.again")} (Ctrl+R)`} onClick={() => controller.searchAgain(path)}><Icon name="reload" /></button></>}
+          <button type="button" className="header-icon" aria-label={tr("search.again")} title={`${tr("search.again")} (${menuShortcut("refresh", bindings, language)})`} onClick={() => controller.searchAgain(path)}><Icon name="reload" /></button></>}
     </div>
     <FilterControls w={w}><div className="panel-filter">
       <input ref={input} className="filter" type="search" value={filter} placeholder={tr("pane.filterPlaceholder")} aria-label={tr("tip.filter")}

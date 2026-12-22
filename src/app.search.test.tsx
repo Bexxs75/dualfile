@@ -42,11 +42,12 @@ const BACKGROUND = ["logFrontend", "spaceFree", "settingsWindowPush", "saveSetti
 /** Zeichnet jeden Aufruf der API auf. */
 function recorder() {
   const calls: string[] = [];
+  const args: unknown[][] = [];
   const wrap = (api: DualfileApi): DualfileApi => new Proxy(api, { get: (target, key) => {
     const value = Reflect.get(target, key) as unknown;
-    return typeof value === "function" ? (...args: unknown[]) => { calls.push(String(key)); return (value as (...a: unknown[]) => unknown).apply(target, args); } : value;
+    return typeof value === "function" ? (...given: unknown[]) => { calls.push(String(key)); args.push(given); return (value as (...a: unknown[]) => unknown).apply(target, given); } : value;
   } });
-  return { calls, wrap };
+  return { calls, args, wrap };
 }
 
 describe("Suche öffnen", () => {
@@ -327,6 +328,96 @@ describe("Such-Tab", () => {
     const { settings } = await app.base.loadSettings();
     expect(JSON.stringify(settings.session)).not.toContain("search:");
     expect(watched.flat().some(p => p.startsWith("search:"))).toBe(false);
+  });
+});
+
+describe("Such-Tab verlassen und verschieben", () => {
+  test("Fenster tauschen und Tab hinüberziehen behalten das Ergebnis, auch bei laufender Suche", async () => {
+    const app = await setupApp({ left: HOME });
+    await startSearch(app, "notizen*");
+    act(() => app.runtime.controller.command("swapPanes"));
+    act(() => app.runtime.controller.moveTab(1, 1));
+    act(() => app.runtime.controller.moveTab(0, state(app).windows[0].tabs.findIndex(t => t.path.startsWith("search:"))));
+    await app.runJobs();
+    await waitFor(() => expect(app.names(1)).toEqual(["notizen.txt"]));
+    expect(within(app.pane(1)).getByText("1 Datei gefunden")).toBeInTheDocument();
+    act(() => app.runtime.controller.command("swapPanes"));
+    await waitFor(() => expect(app.names(0)).toEqual(["notizen.txt"]));
+    expect(Object.values(state(app).searches)[0]).toMatchObject({ phase: "done", note: "search.stop.some" }); // nicht abgebrochen; die Demo hat einen gesperrten Ordner
+  });
+
+  test("Papierkorb, Ort und Archiv-Treffer öffnen einen neuen Tab; der Such-Tab bleibt", async () => {
+    const app = await results("*.tar.gz");
+    const search = tabPath(app);
+    const c = app.runtime.controller;
+    act(() => c.clickRow(0, 0, { ctrl: false, shift: false }));
+    const hit = visibleEntries(state(app), 0)[0]!.name;
+    const ways: [string, () => unknown][] = [
+      [TRASH_PATH, () => c.openTrash(0)], [DOCS, () => c.navigateTo(0, DOCS)], [`archive:${hit}!/`, () => c.command("open")],
+    ];
+    for (const [target, go] of ways) {
+      const count = state(app).windows[0].tabs.length;
+      await act(async () => { await go(); });
+      await waitFor(() => expect(tabPath(app)).toBe(target));
+      expect(state(app).windows[0].tabs).toHaveLength(count + 1);
+      expect(state(app).windows[0].tabs.flatMap(t => [...t.back, ...t.forward]).some(p => JSON.stringify(p).includes("search:"))).toBe(false);
+      await act(async () => { c.selectTab(0, state(app).windows[0].tabs.findIndex(t => t.path === search)); });
+      expect(app.names(0)).toHaveLength(1);
+    }
+  });
+
+  test("Treffer in Archiven: Enter und F3 bekommen den Pfad im Archiv", async () => {
+    const opened: string[] = [];
+    const app = await setupApp({ left: HOME, wrap: api => ({ ...api, openExternal: async path => { opened.push(path); } }) });
+    await openKey(app);
+    fireEvent.change(screen.getByLabelText("Dateiname"), { target: { value: "*.txt" } });
+    await app.user.click(screen.getByLabelText("In Archiven suchen"));
+    await app.user.click(screen.getByRole("button", { name: "Suche starten" }));
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0).length).toBeGreaterThan(5));
+    const index = visibleEntries(state(app), 0).findIndex(e => e.name.includes("!/"));
+    const path = visibleEntries(state(app), 0)[index]!.name;
+    act(() => app.runtime.controller.clickRow(0, index, { ctrl: false, shift: false }));
+    await act(async () => { app.runtime.controller.command("open"); });
+    expect(opened).toEqual([path]);
+    expect(focusedFilePath(state(app), 0)).toBe(path);
+    await app.user.keyboard("{F3}");
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  test("Schnellansicht und Dateivergleich lesen den vollen Pfad; „search:“ ist nirgends zu sehen", async () => {
+    const { calls, args, wrap } = recorder();
+    const app = await results("notizen*", "", { wrap });
+    await app.user.click(app.row(0, "notizen.txt"));
+    calls.length = 0; args.length = 0;
+    await act(async () => { app.runtime.controller.command("quickView"); });
+    await waitFor(() => expect(JSON.stringify(args)).toContain(`${DOCS}/notizen.txt`));
+    expect(document.body.innerHTML).not.toContain("search:");
+    await act(async () => { app.runtime.controller.command("quickView"); });
+    act(() => app.runtime.controller.clickRow(1, visibleEntries(state(app), 1).findIndex(e => e.kind === "file"), { ctrl: false, shift: false }));
+    act(() => app.runtime.controller.clickRow(0, 0, { ctrl: false, shift: false }));
+    await act(async () => { app.runtime.controller.command("compareFiles"); });
+    expect(JSON.stringify(state(app).diff)).toContain(`${DOCS}/notizen.txt`);
+    expect(document.body.innerHTML).not.toContain("search:");
+  });
+
+  test("Abbruch in der Auftragsleiste vor dem ersten Ergebnis ist kein Fehler", async () => {
+    const app = await setupApp({ left: HOME, wrap: api => ({ ...api, searchPage: async () => { throw new CoreError("weg", "notFound"); } }) });
+    await startSearch(app, "*");
+    await app.user.click(screen.getByRole("button", { name: "Auftrag abbrechen" }));
+    await app.runJobs();
+    expect(await within(app.pane(0)).findByText(/Suche abgebrochen/)).toBeInTheDocument();
+  });
+
+  test("Wechsel auf reine Namenssuche verlässt die Sortierung nach Fundstelle", async () => {
+    const app = await results("*.txt", "e");
+    await app.user.click(within(app.pane(0)).getByRole("button", { name: "Erster Treffer" }));
+    expect(activeTabOf(state(app), 0).sort).toMatch(/^match/);
+    await app.user.click(within(app.pane(0)).getByRole("button", { name: "Suche ändern" }));
+    fireEvent.change(screen.getByLabelText("Inhalt (optional)"), { target: { value: "" } });
+    await app.user.click(screen.getByRole("button", { name: "Suche starten" }));
+    await app.runJobs();
+    expect(activeTabOf(state(app), 0).sort).toBe("folder");
   });
 });
 

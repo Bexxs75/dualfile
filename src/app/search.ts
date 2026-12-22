@@ -38,9 +38,9 @@ export function searchNote(summary: SearchSummary | null): TranslationKey | null
 /** Ein echter Ordner zu einem Fensterpfad: im Such-Tab der Ordner, in dem gesucht wurde. */
 export const realFolder = (state: AppState, path: string): string => (isSearchPath(path) ? state.searches[path]?.root ?? state.home : path);
 
-export function searchLabel(session: SearchSession | undefined, tr: (key: TranslationKey) => string): string {
+export function searchLabel(session: SearchSession | undefined, tr: SearchDeps["tr"]): string {
   const { name, text } = session?.options ?? {};
-  return `${tr("search.tab")}: ${name || (text ? `„${text}“` : "")}`;
+  return `${tr("search.tab")}: ${name || (text ? tr("search.quoted", { text }) : "")}`;
 }
 
 const toEntry = ({ path, kind, size, modified, line, excerpt, matchStart, matchLen }: SearchHit): Entry => ({
@@ -96,7 +96,8 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
           if (page.hits.length === 0 || hits.length >= page.total) return { hits, summary: page.summary };
         }
       } catch (error) {
-        if (cancelled && error instanceof CoreError && error.kind === "notFound") return { hits, summary: null };
+        // Auch über die Auftragsleiste abgebrochen, bevor es ein Ergebnis gab.
+        if ((cancelled || status?.state === "cancelled") && error instanceof CoreError && error.kind === "notFound") return { hits, summary: null };
         throw error;
       } finally {
         await api.searchClose(id).catch(() => {});
@@ -140,6 +141,8 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     const path = from ?? `search:${nextTab++}`;
     // Erst der Tab, dann die Suche: ein Ergebnis ohne Tab würde sofort aufgeräumt.
     if (!from) dispatch({ type: "window", w, update: win => tabs.setSort(tabs.openFolderTab(win, path), "folder") });
+    // Ohne Inhaltssuche gibt es die Spalte „Erster Treffer“ nicht mehr.
+    else if (!options.text && activeTabOf(get(), w).sort.startsWith("match")) dispatch({ type: "window", w, update: win => tabs.setSort(win, "folder") });
     void follow(path, root, options, mine);
     return null;
   }
