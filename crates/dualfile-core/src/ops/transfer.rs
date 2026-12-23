@@ -470,6 +470,7 @@ impl Plan {
                 if !self.parent_matches(dv) {
                     let kept = super::kept_copies(&part.created, &part.created_dirs, &[]);
                     report.kept_copies.extend(kept);
+                    report.created_dirs.append(&mut part.created_dirs);
                     skip(&mut report, "sourceRetained");
                     continue;
                 }
@@ -488,6 +489,12 @@ impl Plan {
                 // Before the removal `done` names what was copied, afterwards what is gone.
                 let removed: &[VPath] = if removing { &part.done } else { &[] };
                 let kept = super::kept_copies(&part.created, &part.created_dirs, removed);
+                if !removing && !kept.is_empty() {
+                    // The copy stopped short, so nothing was removed: what it had copied lies
+                    // in both places. The folders it made let undo say so.
+                    report.warnings.push((src.clone(), "partlyMoved".into()));
+                    report.created_dirs.append(&mut part.created_dirs);
+                }
                 report.kept_copies.extend(kept);
             }
             let partly = removing && !part.done.is_empty() && !part.done.contains(src);

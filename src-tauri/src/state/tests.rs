@@ -2508,3 +2508,116 @@ fn a_partly_failed_move_and_its_undo_name_the_copies_in_both_places() {
     assert_eq!(fs::read(&copy).unwrap(), b"chi");
     assert_eq!(f.read("src/tree/locked/x.txt"), "chi");
 }
+
+/// Runs the calling test once more in a user and mount namespace of its own, where it may
+/// mount. Says whether this already is that run; where such namespaces are off, it is skipped.
+#[cfg(target_os = "linux")]
+fn in_namespace(test: &str) -> bool {
+    use std::process::Command;
+    if std::env::var_os("DUALFILE_TEST_NAMESPACE").is_some() {
+        return true;
+    }
+    let unshare = || {
+        let mut command = Command::new("unshare");
+        command.arg("-Urm");
+        command
+    };
+    if !unshare().arg("true").status().is_ok_and(|s| s.success()) {
+        eprintln!("übersprungen: keine eigenen Namensräume ({test})");
+        return false;
+    }
+    let status = unshare()
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("DUALFILE_TEST_NAMESPACE", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{test} im eigenen Namensraum");
+    false
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone() {
+    if !in_namespace(
+        "state::tests::a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone",
+    ) {
+        return;
+    }
+    for way in ["plain", "checked", "plan"] {
+        let f = fixture();
+        let other = other_drive(&f);
+        f.file("src/tree/a.txt", "alpha");
+        let stick = f.root.path().join("src/tree/stick");
+        fs::create_dir(&stick).unwrap();
+        let mount = std::process::Command::new("mount")
+            .args(["-t", "tmpfs", "none"])
+            .arg(&stick)
+            .status();
+        assert!(mount.unwrap().success());
+        fs::write(stick.join("x.txt"), "chi").unwrap();
+        let dest = other.path().to_string_lossy().into_owned();
+        let job = if way == "plan" {
+            let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true);
+            let token = plan.unwrap()["token"].as_str().unwrap().to_owned();
+            f.state.run_transfer(&token, &[0]).unwrap()
+        } else {
+            let mut settings = f.state.load_settings().settings;
+            settings.verify_policy = match way {
+                "checked" => dualfile_core::ops::VerifyPolicy::Always,
+                _ => dualfile_core::ops::VerifyPolicy::Never,
+            };
+            f.state.save_settings(&settings).unwrap();
+            f.state.move_items(&[f.p("src/tree")], &dest).unwrap()
+        };
+        let report = loop {
+            if let Ok(CoreEventDto::ItemError { error }) =
+                f.events.recv_timeout(Duration::from_millis(50))
+            {
+                let skip = crate::item_error::ErrorDecisionDto::Skip;
+                f.state.answer_item_error(error.job_id, skip).unwrap();
+            }
+            if let Some(report) = f.state.jobs.status(job).and_then(|status| status.report) {
+                break report;
+            }
+        };
+        let kept = fs::read(stick.join("x.txt"));
+        let undo = f
+            .state
+            .undo_list()
+            .first()
+            .map(|entry| f.state.undo_run(entry.id));
+        let after = fs::read(stick.join("x.txt"));
+        let unmount = std::process::Command::new("umount").arg(&stick).status();
+        assert!(unmount.unwrap().success());
+        // The drive is left alone, by the move and by its undo.
+        assert_eq!(
+            (kept.unwrap(), after.unwrap()),
+            (b"chi".to_vec(), b"chi".to_vec())
+        );
+        assert!(!other.path().join("tree/stick/x.txt").exists());
+        let reasons: Vec<_> = report
+            .failed
+            .iter()
+            .map(|(_, error)| error.to_string())
+            .collect();
+        assert_eq!(report.failed.len(), 1, "{way}: {reasons:?}");
+        assert!(reasons[0].contains("eingehängt"), "{way}: {reasons:?}");
+        // Whatever was copied without leaving its place is named ...
+        let copied = other.path().join("tree/a.txt").exists();
+        let stayed = Path::new(&f.p("src/tree/a.txt")).exists();
+        let warned = report
+            .warnings
+            .iter()
+            .any(|(_, code)| code == "partlyMoved");
+        assert_eq!(copied && stayed, warned, "{way}: {:?}", report.warnings);
+        // ... and undo is honest about it: nothing is deleted at either place.
+        let undo = undo.unwrap_or_else(|| panic!("{way}: kein Eintrag zum Rückgängigmachen"));
+        assert_eq!(undo.errors, Vec::<&str>::new());
+        assert_eq!(f.read("src/tree/a.txt"), "alpha");
+        if copied && stayed {
+            assert_eq!((undo.done, undo.kept_copies), (0, 1));
+            assert!(other.path().join("tree/a.txt").exists());
+        }
+    }
+}
