@@ -4,6 +4,61 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.9.0": {
+    date: "2026-12-23",
+    de: {
+      new: [
+        "Eigene Werkzeuge: Starte externe Programme mit Dateien und Ordnern aus beiden Fenstern, auch per Taste. Anlegen kannst du sie unter Einstellungen → Werkzeuge. In der Flatpak-Fassung starten sie noch nicht.",
+        "Eigene Knöpfe: Ein Rechtsklick auf die Werkzeugleiste legt Knöpfe mit Symbol und Text für beliebige Befehle an, auch für deine Werkzeuge.",
+        "Dateien suchen: jetzt im Menü Werkzeuge und mit Strg+Umschalt+S. Die Treffer stehen in einem eigenen Tab, in dem du sie sortieren, filtern, öffnen und vergleichen kannst. Kopieren, Verschieben und Löschen aus den Treffern kommt später.",
+        "Gesperrte Tabs: Die Pfadleiste markiert den gesperrten Ordner; ein Klick darauf springt zurück.",
+      ],
+      improved: [
+        "Verschieben zwischen Laufwerken und mit Servern liest jede Kopie zurück und vergleicht sie, bevor die Quelle gelöscht wird, auch bei Prüfung „Nie“. Das dauert länger, vor allem auf FAT, exFAT und Netzlaufwerken; bei FTP und WebDAV wird die Datei dafür erneut heruntergeladen.",
+        "Im Zweifel bleibt die Quelle erhalten, und Dualfile sagt, was an beiden Orten liegt. Beim Verschieben von WebDAV bleiben leere Quellordner auf dem Server, ohne sicheren Nachweis des Servers auch die Datei.",
+        "Hochladen rückgängig machen: Bei SFTP und SMB geht das nur noch, wenn die Datei nach dem Hochladen geprüft wurde (nicht bei „Nie“). Bei FTP und WebDAV geht es nicht mehr. Umbenennen und Verschieben innerhalb eines Servers bleibt rücknehmbar.",
+        "Duplizieren folgt der Prüfeinstellung. Die Platzprüfung zählt nur die ausgewählten Zeilen.",
+        "Tasten: Wer seine Taste durch „Ersetzen“ verliert, hat danach keine mehr. Strg+Umschalt+Z und Umschalt+F10 sind fest vergeben.",
+      ],
+      fixed: [
+        "Datenverlust (auch in 0.8.0): Dateien, die sich während des Verschiebens auf ein anderes Laufwerk oder einen Server änderten, konnten samt Änderung gelöscht werden.",
+        "Datenverlust (auch in 0.8.0): War in einem verschobenen Ordner ein weiteres Laufwerk eingehängt, wurde es mit verschoben und dort geleert. Jetzt bleibt es unberührt.",
+        "Datenverlust (auch in 0.8.0): Beim Verschieben von Servern, beim Rückgängigmachen von Uploads und beim Aufräumen nach unterbrochenem Einsortieren konnte eine inzwischen ausgetauschte, fremde Datei gelöscht werden.",
+        "Rückgängig holt Verschobenes jetzt auch von einem anderen Laufwerk zurück.",
+        "„Zurück“ und „Vor“ verlassen einen gesperrten Ordner nicht mehr.",
+        "Gehaltenes Enter bestätigt keinen Dialog mehr, der sich gerade erst öffnet.",
+        "Ein Leerzeichen am Ende des Zielpfads bleibt erhalten; bisher konnten Dateien im falschen Ordner landen. Die Dateiliste zeigt Leerzeichen in Namen vollständig.",
+        "Auf schreibgeschützten oder nicht eingehängten Laufwerken sind Schreibaktionen und Packen gesperrt.",
+        "Neu angelegte Ordner beim Einsortieren und Zurücknehmen behalten ihre Zugriffsrechte.",
+      ],
+    },
+    en: {
+      new: [
+        "Your own tools: start external programs with files and folders from both panes, also with a key. Create them under Settings → Tools. They do not start in the Flatpak version yet.",
+        "Your own buttons: right-click the toolbar to add buttons with an icon and a text for any command, including your tools.",
+        "Find files: now in the Tools menu and on Ctrl+Shift+S. Results open in their own tab where you can sort, filter, open and compare them. Copying, moving and deleting from the results will come later.",
+        "Locked tabs: the path bar marks the locked folder; click it to jump back.",
+      ],
+      improved: [
+        "Moving between drives and to or from servers reads every copy back and compares it before the source is deleted, even with verification set to “Never”. This takes longer, most of all on FAT, exFAT and network drives; on FTP and WebDAV the file is downloaded again for the check.",
+        "If in doubt, the source is kept and Dualfile says what is now in both places. Moving from WebDAV leaves empty source folders on the server, and the file too if the server gives no safe proof.",
+        "Undoing uploads: on SFTP and SMB this now only works if the file was verified after the upload (not with “Never”). On FTP and WebDAV it is no longer possible. Renaming and moving within a server can still be undone.",
+        "Duplicating follows the verification setting. The free space check counts only the selected rows.",
+        "Keys: a command that loses its key through “Replace” has none afterwards. Ctrl+Shift+Z and Shift+F10 are reserved.",
+      ],
+      fixed: [
+        "Data loss (also in 0.8.0): files that changed while being moved to another drive or server could be deleted together with the change.",
+        "Data loss (also in 0.8.0): if another drive was mounted inside a moved folder, it was moved along and emptied. It now stays untouched.",
+        "Data loss (also in 0.8.0): moving from servers, undoing uploads and cleaning up after an interrupted sort could delete a file that someone else had put in its place.",
+        "Undo now also brings files back from another drive after a move.",
+        "Back and Forward no longer leave a locked folder.",
+        "Holding Enter no longer confirms a dialog that has only just opened.",
+        "A space at the end of the destination path is kept; files could end up in the wrong folder before. The file list shows all spaces in names.",
+        "Write actions and packing are blocked on read-only or unmounted drives.",
+        "Folders recreated by sorting and undo keep their access permissions.",
+      ],
+    },
+  },
   "0.8.0": {
     date: "2026-12-19",
     de: {

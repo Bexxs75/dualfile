@@ -5,6 +5,49 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-23
+
+Please update if you move files between drives or to and from servers: this release fixes cases in which 0.8.0 could lose data, see “Fixed”.
+
+### Added
+
+- Your own tools: start external programs with files and folders from both panes. Create them under Settings → Tools with a name, program, arguments, placeholders such as `%fl` and `%dr`, and an optional key. They appear in the Tools menu and the command palette. Tools need local files and cannot be started from the Flatpak version yet (GitHub #26).
+- Your own toolbar buttons: right-click the toolbar to add up to 20 buttons with an icon and a text for any command, including your own tools, bookmarks and saved filters (GitHub #27).
+- Find files is now in the Tools menu and on Ctrl+Shift+S. Results open in their own tab with folder, size, date and first match, where you can sort, filter, open, view and compare them or show them in their folder. Copying, moving, renaming and deleting from the results is not possible yet, and neither is searching on servers (GitHub #28).
+- The path bar marks the folder a tab is locked to; click it to jump back. Tabs locked to the root of a server or archive can now open its subfolders (GitHub #20).
+
+### Changed
+
+- Moving between drives and to or from servers reads every copy back and compares it before the source is deleted, even if verification is set to ‘Never’. This takes longer, most of all on FAT, exFAT and network drives; files moved to FTP or WebDAV are downloaded again for the check.
+- If Dualfile cannot prove that source and copy still match, it keeps the source and says that the files are now in both places.
+- Uploads to SFTP and SMB can only be undone if they were verified after the upload, so not with verification set to ‘Never’. **Uploads and new files on WebDAV and uploads on FTP can no longer be undone** (0.8.0 allowed it), because these servers give no safe proof that a file is still yours. Renaming and moving within a server can still be undone.
+- Moving from WebDAV leaves the empty source folders on the server. If the server does not provide a strong ETag for a file, the file stays there too. Moving to WebDAV keeps the source if the server sends no ETag at all.
+- Duplicating follows the verification setting.
+- The free space check counts only the selected rows, and moving within one drive no longer needs free space.
+- A command that loses its key to another one through ‘Replace’ stays without a key instead of returning to its default. Ctrl+Shift+Z and Shift+F10 are reserved and can no longer be assigned.
+
+### Fixed
+
+Data loss, also present in 0.8.0 and earlier:
+
+- When moving to another drive or server, a file that was changed during the move could be deleted without the change having been copied. In some cases this also hit files that were added to the folder during the move.
+- Moving a folder that contains the mount point of another drive also emptied that drive: its files were copied to the destination and then deleted. The mounted drive now stays untouched.
+- When moving from a server or undoing an upload, a file that someone else had replaced in the meantime could be deleted; on WebDAV a whole folder with its contents.
+- Cleaning up after an interrupted sort across drives could delete a foreign file with the name of the temporary file. Dualfile now keeps any file it cannot identify and shows its path.
+- When moving with verification set to ‘Never’, the part of a resumed upload that was already on the server was not checked before the source was deleted.
+
+Other fixes:
+
+- Undo now brings files back after a move to another drive; it used to fail.
+- Going back or forward could leave a locked folder.
+- Holding Enter could confirm the dialog that opened, for example for moving to the trash.
+- Packing to a drive that is not mounted is refused.
+- A space at the end of the destination path was removed, so files could end up in a different folder.
+- Creating, renaming, deleting and moving are now blocked when the active folder is on a read-only or unmounted drive. Trash and packing are no longer offered where a server does not support them.
+- Spaces in file names were partly missing in the file list.
+- Sorting and undo restore the permissions of folders they recreate; private folders could become readable by others.
+- Links whose target is not valid UTF-8 are copied unchanged locally and refused for servers instead of being altered.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added
