@@ -40,6 +40,8 @@ test("neither holding Enter nor pressing it twice confirms the start", async () 
   await app.user.keyboard("{Enter>}");
   const box = await dialog();
   const start = within(box).getByRole("button", { name: "Starten" });
+  // KDE weigert sich, Programme als Dokument zu öffnen; der Knopf brächte hier nur eine Fehlermeldung.
+  expect(within(box).queryByRole("button", { name: "Mit Standardprogramm öffnen" })).toBeNull();
   for (const button of [document.activeElement!, start]) expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
   await app.user.keyboard("{/Enter}{Enter}");
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -251,7 +253,6 @@ test.each([true, false])("a program without the permission always asks, says wha
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(app.run).not.toHaveBeenCalled();
   await app.user.dblClick(app.row(0, app.name));
-  // KDE weigert sich, Programme als Dokument zu öffnen; der Knopf brächte hier nur eine Fehlermeldung.
   expect(within(await dialog()).queryByRole("button", { name: "Mit Standardprogramm öffnen" })).toBeNull();
   await app.user.click(within(await dialog()).getByRole("button", { name: "Ausführbar machen und starten" }));
   await waitFor(() => expect(app.run.mock.calls).toEqual([[app.path, "stand-1", true]]));
