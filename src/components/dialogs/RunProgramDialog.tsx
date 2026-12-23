@@ -19,7 +19,7 @@ export function RunProgramDialog({ path, program }: { path: string; program: Pro
       footer={
         <>
           <button type="button" className="tb" data-autofocus onClick={close}>{tr("action.cancel")}</button>
-          <button type="button" className="tb" onClick={() => { close(); void controller.openExternalPath(path); }}>{tr("dialog.run.open")}</button>
+          {program.executable ? <button type="button" className="tb" onClick={() => { close(); void controller.openExternalPath(path); }}>{tr("dialog.run.open")}</button> : null}
           {/* `detail` > 1: noch ein Klick des Doppelklicks, der hierher geführt hat. */}
           <button type="button" className="tb warn" onClick={event => { if (event.detail > 1) return; close(); void controller.runProgram(path, program); }}>{tr(program.executable ? "dialog.run.start" : "dialog.run.startEnable")}</button>
         </>

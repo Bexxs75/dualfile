@@ -251,10 +251,8 @@ test.each([true, false])("a program without the permission always asks, says wha
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(app.run).not.toHaveBeenCalled();
   await app.user.dblClick(app.row(0, app.name));
-  await app.user.click(within(await dialog()).getByRole("button", { name: "Mit Standardprogramm öffnen" }));
-  await waitFor(() => expect(app.open).toHaveBeenCalledWith(app.path));
-  expect(app.run).not.toHaveBeenCalled();
-  await app.user.dblClick(app.row(0, app.name));
+  // KDE weigert sich, Programme als Dokument zu öffnen; der Knopf brächte hier nur eine Fehlermeldung.
+  expect(within(await dialog()).queryByRole("button", { name: "Mit Standardprogramm öffnen" })).toBeNull();
   await app.user.click(within(await dialog()).getByRole("button", { name: "Ausführbar machen und starten" }));
   await waitFor(() => expect(app.run.mock.calls).toEqual([[app.path, "stand-1", true]]));
 });
