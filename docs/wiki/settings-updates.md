@@ -33,8 +33,8 @@ A double click, Enter or **Open** in the context menu starts an executable file:
 - The program runs with your user rights in the folder of the file, without arguments and without a terminal, so you do not see its text output. It keeps running when you close Dualfile.
 - If the file is changed or replaced while the question is open, it is not started.
 - **F4** opens a script for editing and never starts it.
-- Menu entries (`.desktop`) and libraries (`.so`) are not started this way. They are opened with the default application, as before.
-- Only local files are started. Files on servers connected in Dualfile and in archives open as before. In search results, show the file in its folder first (Backspace).
+- Menu entries (`.desktop`) and libraries (`.so`) are not started this way. They go to the default application, as before; for a menu entry your desktop may then start the program it names, without a question from Dualfile.
+- Only local files are started. Network drives and connections mounted by the system count as local. Files on other servers and in archives open as before. In search results, show the file in its folder first (Backspace).
 - The Flatpak version cannot start programs. It says so; scripts open as text.
 
 ### Your own tools
@@ -117,8 +117,8 @@ Doppelklick, Enter oder **Öffnen** im Kontextmenü starten eine ausführbare Da
 - Das Programm läuft mit deinen Benutzerrechten im Ordner der Datei, ohne Argumente und ohne Terminal; seine Textausgabe siehst du also nicht. Es läuft weiter, wenn du Dualfile schließt.
 - Wird die Datei geändert oder ausgetauscht, während die Frage offen ist, startet sie nicht.
 - **F4** öffnet ein Skript zum Bearbeiten und startet es nie.
-- Menüeinträge (`.desktop`) und Bibliotheken (`.so`) werden so nicht gestartet. Sie öffnen sich wie bisher mit dem Standardprogramm.
-- Gestartet werden nur lokale Dateien. Dateien auf in Dualfile verbundenen Servern und in Archiven öffnen sich wie bisher. Im Suchergebnis zeige die Datei erst im Ordner (Rücktaste).
+- Menüeinträge (`.desktop`) und Bibliotheken (`.so`) werden so nicht gestartet. Sie gehen wie bisher an das Standardprogramm; bei einem Menüeintrag kann dein Desktop dann das darin genannte Programm starten, ohne dass Dualfile fragt.
+- Gestartet werden nur lokale Dateien. Vom System eingehängte Netzlaufwerke und Verbindungen zählen als lokal. Dateien auf anderen Servern und in Archiven öffnen sich wie bisher. Im Suchergebnis zeige die Datei erst im Ordner (Rücktaste).
 - Die Flatpak-Fassung kann keine Programme starten und sagt das; Skripte öffnen sich als Text.
 
 ### Eigene Werkzeuge
