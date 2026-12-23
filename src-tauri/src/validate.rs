@@ -729,6 +729,7 @@ mod tests {
             accent_automatic: false,
             show_parent_entry: true,
             show_mount_banner: true,
+            confirm_run: true,
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),

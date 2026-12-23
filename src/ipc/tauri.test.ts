@@ -108,6 +108,8 @@ describe("Befehle: Name und Argumentform", () => {
     ],
     ["makeDir", (a) => a.makeDir("/p", "n"), "make_dir", { parent: "/p", name: "n" }],
     ["openExternal", (a) => a.openExternal("/a"), "open_external", { path: "/a" }],
+    ["programCheck", (a) => a.programCheck("/a"), "program_check", { path: "/a" }],
+    ["programRun", (a) => a.programRun("/a", "t"), "program_run", { path: "/a", token: "t" }],
     ["logInfo", (a) => a.logInfo(), "log_info", undefined],
     ["logRead", (a) => a.logRead(true), "log_read", { anonymize: true }],
     ["logSave", (a) => a.logSave("/d", false), "log_save", { dir: "/d", anonymize: false }],

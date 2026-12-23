@@ -3380,6 +3380,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const resolved = resolvePath(path);
       need(resolved); // Archivinhalt: der Kern öffnet eine temporäre Kopie, wie bei Serverdateien
     },
+    async programCheck() {
+      return null; // die Demodaten enthalten keine Programme
+    },
+    async programRun(): Promise<void> {},
 
     async jobPause(id): Promise<void> {
       const job = jobs.get(id);

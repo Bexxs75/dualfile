@@ -191,6 +191,7 @@ code { font-family: var(--font-mono); font-size: .92em; }
 .dlg .body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 .dlg .body p { margin: 0; }
 .dlg-text { display: contents; }
+.run-path { overflow-wrap: anywhere; white-space: pre-wrap; }
 .dlg footer { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .form { display: flex; flex-direction: column; gap: 10px; }
 .fld { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; }

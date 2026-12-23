@@ -31,6 +31,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "density", section: "darstellung", group: "text", label: "settings.density", kind: "segment", options: ["compact", "normal", "comfortable"] },
   { id: "showParentEntry", section: "dateiliste", group: "content", label: "settings.showParentEntry", kind: "switch" },
   { id: "showMountBanner", section: "dateiliste", group: "content", label: "settings.showMountBanner", kind: "switch" },
+  { id: "confirmRun", section: "dateiliste", group: "content", label: "settings.confirmRun", help: "settings.confirmRun.help", kind: "switch" },
   { id: "springLoad", section: "dateiliste", group: "content", label: "settings.springLoad", help: "settings.springLoad.help", kind: "switch" },
   { id: "springLoadDelayMs", section: "dateiliste", group: "content", label: "settings.springLoadDelayMs", kind: "range", min: 500, max: 3000, step: 50 },
   { id: "thumbSize", section: "dateiliste", group: "thumbnails", label: "settings.thumbSize", kind: "segment", options: ["s", "m", "l"], keywords: ["view.thumbs"] },

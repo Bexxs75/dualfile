@@ -548,6 +548,8 @@ export interface Settings {
   accentAutomatic?: boolean;
   showParentEntry?: boolean;
   showMountBanner?: boolean;
+  /** Vor dem Starten einer ausführbaren Datei nachfragen; fehlt der Wert, wird gefragt. */
+  confirmRun?: boolean;
   springLoad?: boolean;
   springLoadDelayMs?: number;
   /** Höhe (px) des eingebetteten Terminals; fehlt der Wert, gilt 260. */
@@ -863,8 +865,10 @@ export interface SystemPlace {
   mountedAt: string | null;
 }
 
+/** Eine Datei, die als Programm gestartet werden kann; `token` steht für genau diesen Stand der Datei. */
+export interface Program { kind: "binary" | "script"; token: string }
 export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "werkzeuge" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "externalTools" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "confirmRun" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "externalTools" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */

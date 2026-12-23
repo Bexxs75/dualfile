@@ -129,6 +129,8 @@ const COMMANDS: &[&str] = &[
     "sync_plan_page",
     "run_sync",
     "external_tool_run",
+    "program_check",
+    "program_run",
     "sort_plan",
     "sort_plan_page",
     "sort_run",

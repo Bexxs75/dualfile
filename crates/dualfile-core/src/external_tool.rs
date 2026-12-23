@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 
 pub const MAX_TOOLS: usize = 50;
 pub const MAX_TOOLS_JSON: usize = 64 * 1024;
@@ -377,7 +378,7 @@ fn tool_env(
 ) -> EnvPlan {
     let vars: Vec<_> = vars.into_iter().collect();
     let mut plan = clean_env(vars.iter().cloned(), appdir);
-    for key in ["PATH", "LD_LIBRARY_PATH"] {
+    for key in ["PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
         let key = OsString::from(key);
         let current = if plan.remove.contains(&key) {
             None
@@ -387,12 +388,20 @@ fn tool_env(
                 .or_else(|| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v))
         };
         let kept = current.map(|value| {
-            // Unlike PATH, the loader's list may also be separated by semicolons.
-            let separator = |b: &u8| *b == b':' || *b == b';' && key == "LD_LIBRARY_PATH";
+            // Unlike PATH, the loader's lists have a second separator.
+            let separator = |b: &u8| {
+                *b == b':'
+                    || *b == b';' && key == "LD_LIBRARY_PATH"
+                    || *b == b' ' && key == "LD_PRELOAD"
+            };
+            // A library without a slash is looked up in the system's folders only.
+            let library = key == "LD_PRELOAD" || key == "LD_AUDIT";
             let dirs: Vec<_> = value
                 .as_bytes()
                 .split(separator)
-                .filter(|dir| dir.starts_with(b"/"))
+                .filter(|dir| {
+                    dir.starts_with(b"/") || library && !dir.is_empty() && !dir.contains(&b'/')
+                })
                 .collect();
             OsString::from_vec(dirs.join(&b':'))
         });
@@ -414,6 +423,11 @@ fn tool_env(
     plan
 }
 
+/// `tool_env` for the environment of this process.
+pub(crate) fn tool_env_of_process() -> EnvPlan {
+    tool_env(std::env::vars_os(), std::env::var_os("APPDIR").as_deref())
+}
+
 fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf, ToolError> {
     let direct = match program.strip_prefix("~/") {
         Some(rest) => Some(home.join(rest)),
@@ -432,14 +446,11 @@ fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf
     }
 }
 
-/// Starts the tool and returns at once. Its own thread starts it and waits for the end, so there
-/// is never a process without someone to reap it. The exit status is ignored (comparison programs
-/// regularly end with 1).
+/// Starts the tool and returns at once.
 pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<(), ToolError> {
     let args = expand(&tool.args, context)?;
     check_paths(&tool.args, context)?;
-    let appdir = std::env::var_os("APPDIR");
-    let env = tool_env(std::env::vars_os(), appdir.as_deref());
+    let env = tool_env_of_process();
     let search = env.replace.get(OsStr::new("PATH")).cloned();
     let program = resolve_program(&tool.program, home, &search.unwrap_or_default())?;
     let folder = Path::new(&context.pane(Side::Current).dir);
@@ -451,7 +462,22 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
             folder
         } else {
             home
-        })
+        });
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
+        std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
+        _ => ToolError::Start(error.to_string()),
+    };
+    // The exit status is ignored: comparison programs regularly end with 1.
+    spawn_detached(command).map(drop).map_err(failed)
+}
+
+/// Starts `command` in its own process group and without our streams, so it outlives Dualfile.
+/// Its own thread starts it and waits for the end, so there is never a process without someone
+/// to reap it; the exit status arrives on the returned channel.
+/// No `pre_exec` here: std would then use `execvp`, which hands an unknown format to `/bin/sh`.
+pub(crate) fn spawn_detached(mut command: Command) -> std::io::Result<Receiver<ExitStatus>> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -460,28 +486,23 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let failed = |error: std::io::Error| match error.kind() {
-        std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
-        std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
-        _ => ToolError::Start(error.to_string()),
-    };
-    let (started, result) = std::sync::mpsc::channel();
+    let (started, result) = channel();
+    let (ended, status) = channel();
     std::thread::Builder::new()
         .name("external-tool".into())
         .spawn(move || match command.spawn() {
             Ok(mut child) => {
                 let _ = started.send(Ok(()));
-                let _ = child.wait();
+                if let Ok(status) = child.wait() {
+                    let _ = ended.send(status);
+                }
             }
             Err(error) => {
                 let _ = started.send(Err(error));
             }
-        })
-        .map_err(failed)?;
-    result
-        .recv()
-        .map_err(|error| ToolError::Start(error.to_string()))?
-        .map_err(failed)
+        })?;
+    result.recv().map_err(std::io::Error::other)??;
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -739,6 +760,22 @@ mod tests {
             result.replace[OsStr::new("LD_LIBRARY_PATH")],
             "/opt/lib:/b:/c"
         );
+    }
+
+    #[test]
+    fn libraries_are_not_preloaded_from_the_working_directory() {
+        for (key, value, kept) in [
+            ("LD_PRELOAD", "./lib.so", None),
+            ("LD_PRELOAD", "sub/lib.so $ORIGIN/x.so", None),
+            ("LD_PRELOAD", "/a.so ./b.so:c.so", Some("/a.so:c.so")),
+            ("LD_AUDIT", "./lib.so:/a.so", Some("/a.so")),
+            ("LD_AUDIT", "../lib.so", None),
+        ] {
+            let plan = tool_env([(key.into(), value.into())], None);
+            let replaced = plan.replace.get(OsStr::new(key));
+            assert_eq!(replaced.map(|v| v.to_str().unwrap()), kept, "{value}");
+            assert_eq!(plan.remove.contains(OsStr::new(key)), kept.is_none());
+        }
     }
 
     #[test]

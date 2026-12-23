@@ -206,6 +206,10 @@ export interface DualfileApi extends SystemApi {
   /** Legt eine leere Datei an; ein vorhandener Name wird nie überschrieben (`exists`). */
   makeFile(parent: string, name: string): Promise<string>;
   openExternal(path: string): Promise<void>; // nur xdg-open
+  /** Lokale Datei, die sich starten lässt? `null`: ganz normal öffnen. */
+  programCheck(path: string): Promise<import("./types").Program | null>;
+  /** Startet genau den geprüften Stand der Datei in ihrem Ordner, ohne Argumente (`run…`-Fehler). */
+  programRun(path: string, token: string): Promise<void>;
   /** Öffnet eine https-Adresse im Standardbrowser. */
   openUrl(url: string): Promise<void>;
   logInfo(): Promise<import("./types").LogInfo>;
