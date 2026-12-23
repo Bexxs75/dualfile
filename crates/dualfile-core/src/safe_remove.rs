@@ -25,6 +25,8 @@ pub(crate) struct Hooks {
     /// Runs with the source of a file before its first byte is read.
     pub reading: Option<Hook>,
     pub unreliable: bool,
+    /// `statx` names no mount, as on an old kernel or behind a filter.
+    pub no_mount_id: bool,
     pub sync_fails: bool,
     /// Carried over instead of the mode of the source, which a test cannot make unreadable
     /// for its own user and still read.

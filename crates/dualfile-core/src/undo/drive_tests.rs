@@ -758,3 +758,83 @@ fn a_kept_copy_is_only_mentioned_while_both_are_what_the_move_left() {
         set_mode(&tmp.path().join("out/tree/locked"), 0o700);
     }
 }
+
+#[test]
+fn undo_takes_nothing_out_of_a_drive_mounted_over_the_moved_folder() {
+    if !in_namespace(
+        "undo::drive_tests::undo_takes_nothing_out_of_a_drive_mounted_over_the_moved_folder",
+    ) {
+        return;
+    }
+    for begun in [false, true] {
+        let m = Moved::new(|_| {});
+        if begun {
+            // A first attempt that stopped half way: the next one does not try to rename.
+            let job = JobHandle::silent();
+            let stop = job.clone();
+            let hooks = crate::safe_remove::Hooks {
+                before_check: Some(std::rc::Rc::new(move |_| stop.cancel())),
+                ..Default::default()
+            };
+            assert!(m.undo(hooks, &job).cancelled);
+        }
+        mount_drive(m.target.path());
+        let result = m.undo(Default::default(), &JobHandle::silent());
+        assert_eq!(unmount_drive(m.target.path()).unwrap(), b"chi", "{begun}");
+        assert!(!m.here("x").exists() && !m.undone());
+        assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
+        // Without the drive the folder comes back.
+        let result = m.undo(Default::default(), &JobHandle::silent());
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        assert!(m.undone() && !m.target.path().exists());
+        assert_eq!(fs::read(m.here("b")).unwrap(), b"beta");
+    }
+}
+
+#[test]
+fn a_folder_bound_into_the_tree_is_left_alone_without_a_mount_id_from_statx() {
+    if !in_namespace(
+        "undo::drive_tests::a_folder_bound_into_the_tree_is_left_alone_without_a_mount_id_from_statx",
+    ) {
+        return;
+    }
+    let (home, other) = two_drives();
+    let source = p(home.path().join("tree"));
+    let (bound, elsewhere) = (source.path().join("bound"), home.path().join("elsewhere"));
+    fs::create_dir_all(&bound).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("x"), "chi").unwrap();
+    let mut bind = std::process::Command::new("mount");
+    bind.arg("--bind").arg(&elsewhere).arg(&bound);
+    assert!(bind.status().unwrap().success());
+    crate::safe_remove::HOOKS.set(crate::safe_remove::Hooks {
+        no_mount_id: true,
+        ..Default::default()
+    });
+    let report = move_across(std::slice::from_ref(&source), other.path());
+    crate::safe_remove::HOOKS.set(Default::default());
+    assert_eq!(unmount_drive(&bound).unwrap(), b"chi");
+    assert_eq!(fs::read(elsewhere.join("x")).unwrap(), b"chi");
+    assert!(matches!(
+        report.failed.as_slice(),
+        [(_, Error::MountPoint(_))]
+    ));
+}
+
+#[test]
+fn folders_inside_a_folder_move_without_a_mount_id_from_statx() {
+    let (home, other) = two_drives();
+    let source = p(home.path().join("tree"));
+    fs::create_dir_all(source.path().join("sub/deeper")).unwrap();
+    fs::write(source.path().join("sub/deeper/a"), "alpha").unwrap();
+    crate::safe_remove::HOOKS.set(crate::safe_remove::Hooks {
+        no_mount_id: true,
+        ..Default::default()
+    });
+    let report = move_across(std::slice::from_ref(&source), other.path());
+    crate::safe_remove::HOOKS.set(Default::default());
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!source.path().exists());
+    let moved = other.path().join("tree/sub/deeper/a");
+    assert_eq!(fs::read(moved).unwrap(), b"alpha");
+}

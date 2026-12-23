@@ -87,6 +87,8 @@ pub struct JobHandle {
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
     /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
     moving: bool,
+    /// An undo brings an entry back: also the entry itself must not be a mount by now.
+    restoring: bool,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -101,6 +103,7 @@ impl JobHandle {
             reviewed: None,
             checked_names: None,
             moving: false,
+            restoring: false,
         }
     }
     /// Reads every copy back and compares its checksum.
@@ -651,20 +654,47 @@ fn open_directory_at(
     .map_err(|error| errno_error("Quellordner sicher öffnen", shown, error))
 }
 
-/// Whether the folder `child` inside `parent` is the root of another mount.
+/// The mount an open folder lies in: from `statx`, or where that names none (an old kernel, a
+/// filter) from the kernel's own note about the handle.
 #[cfg(target_os = "linux")]
-fn other_mount(parent: rustix::fd::BorrowedFd<'_>, child: &rustix::fd::OwnedFd) -> bool {
-    use rustix::fd::AsFd;
+fn mount_of(fd: rustix::fd::BorrowedFd<'_>) -> Option<u64> {
     use rustix::fs::{statx, AtFlags, StatxFlags};
-    let mount = |fd| {
-        let stat = statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok()?;
-        let known = StatxFlags::from_bits_truncate(stat.stx_mask).contains(StatxFlags::MNT_ID);
-        known.then_some(stat.stx_mnt_id)
+    use std::os::fd::AsRawFd;
+    #[cfg(test)]
+    let asked = !crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.no_mount_id);
+    #[cfg(not(test))]
+    let asked = true;
+    let stat = statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok();
+    let named = stat.filter(|stat| {
+        asked && StatxFlags::from_bits_truncate(stat.stx_mask).contains(StatxFlags::MNT_ID)
+    });
+    if let Some(stat) = named {
+        return Some(stat.stx_mnt_id);
+    }
+    let note = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+    let id = note.lines().find_map(|line| line.strip_prefix("mnt_id:"))?;
+    id.trim().parse().ok()
+}
+/// Whether the folder `child` is the root of another mount than the folder that holds it. An
+/// unknown mount counts as another one: a move must not empty what it cannot place.
+///
+/// Only mounts count. A nested Btrfs subvolume that is not mounted separately has its own
+/// device number but belongs to the folder like any other subfolder: as with `mv` its content
+/// is copied, read back and removed file by file with the same proofs as everything else.
+#[cfg(target_os = "linux")]
+fn other_mount(parent: Option<rustix::fd::BorrowedFd<'_>>, child: &rustix::fd::OwnedFd) -> bool {
+    use rustix::fd::AsFd;
+    use rustix::fs::{openat, Mode, OFlags};
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    // From the root of a mount `..` leads out of it.
+    let above = match parent {
+        Some(_) => None,
+        None => openat(child, "..", flags, Mode::empty()).ok(),
     };
-    match (mount(parent), mount(child.as_fd())) {
+    let parent = parent.or(above.as_ref().map(AsFd::as_fd));
+    match (parent.and_then(mount_of), mount_of(child.as_fd())) {
         (Some(parent), Some(child)) => parent != child,
-        // An old kernel: at least another file system shows in the device.
-        _ => Id::of(parent).map(|id| id.inode().0) != Id::of(child).map(|id| id.inode().0),
+        _ => true,
     }
 }
 
@@ -1390,8 +1420,15 @@ fn copy_dir(
     let handle = match origin {
         Origin::Handle { dir, name } => match open_directory_at(dir, name, src) {
             // A move takes nothing out of another drive that is mounted inside the folder.
-            // The chosen entry itself is named from the root, not from its parent.
-            Ok(handle) if job.moving && name.is_relative() && other_mount(dir, &handle) => {
+            // The chosen entry itself is named from the root, not from its parent; what the
+            // user chose may be a mount, what an undo brings back was never one.
+            Ok(handle)
+                if job.moving
+                    && match name.is_relative() {
+                        true => other_mount(Some(dir), &handle),
+                        false => job.restoring && other_mount(None, &handle),
+                    } =>
+            {
                 return Err((src.clone(), Error::MountPoint(src.path().into())));
             }
             Ok(handle) => Some(handle),
@@ -2000,6 +2037,7 @@ pub(crate) fn move_as(
     }
     let mut job = job.clone();
     job.moving = true;
+    job.restoring = true;
     let job = &job;
     let mut report = OpReport::default();
     if let Some(error) = dst
