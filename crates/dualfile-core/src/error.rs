@@ -43,6 +43,11 @@ pub enum Error {
     DestinationInsideSource,
     #[error("Quelle und Ziel sind dieselbe Datei")]
     SameFile,
+    /// One entry reached in two ways (a server connection and a mount of the same folder).
+    #[error("Quelle und Ziel sind dieselbe Datei, nur auf zwei Wegen erreicht. Nichts wurde ersetzt oder gelöscht")]
+    SameEntry,
+    #[error("Nicht ersetzt: Quelle und Ziel haben denselben Inhalt und könnten dieselbe Datei sein. Die Quelle bleibt")]
+    MaybeSameEntry,
     #[error("Ungültige Eingabe: {0}")]
     InvalidInput(&'static str),
     #[error("Der Vorgang wurde abgebrochen")]
