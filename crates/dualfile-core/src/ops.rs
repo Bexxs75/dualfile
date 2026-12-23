@@ -89,6 +89,8 @@ pub struct JobHandle {
     moving: bool,
     /// An undo brings an entry back: also the entry itself must not be a mount by now.
     restoring: bool,
+    /// Pairs of folders already tested for being one folder reached in two ways.
+    aliases: Arc<Mutex<HashMap<(VPath, VPath), Alias>>>,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -104,6 +106,7 @@ impl JobHandle {
             checked_names: None,
             moving: false,
             restoring: false,
+            aliases: Arc::default(),
         }
     }
     /// Reads every copy back and compares its checksum.
@@ -610,6 +613,129 @@ fn source_destination_error(src: &VPath, dst_dir: &VPath) -> Option<Error> {
     None
 }
 
+/// Whether two folders are one, reached in two ways.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Alias {
+    No,
+    Yes,
+    /// A view that answers from its own cache (FUSE, davfs) would not show it.
+    Unknown,
+}
+
+/// Whether the local folder lies on a file system matching `wanted` (mount table).
+#[cfg(target_os = "linux")]
+fn on_file_system(vfs: &dyn Vfs, dir: &VPath, wanted: impl Fn(&str) -> bool) -> bool {
+    if !vfs.is_local() {
+        return false;
+    }
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    std::fs::canonicalize(dir.path())
+        .ok()
+        .and_then(|path| crate::drives::mount_fstype(path.to_str()?, &table))
+        .is_some_and(|fs| wanted(&fs))
+}
+
+/// Whether the folders holding `src` and `dst` are one folder, as with a share that is open
+/// as a server connection and mounted locally as well, or two connections to one server.
+/// Paths and inodes cannot tell across such views. So an empty file with a random name is
+/// created in the target folder, looked for in the source folder and removed again. Replacing
+/// would otherwise put a file in its own place, and a move would then delete the only version.
+fn folder_alias(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    src: &VPath,
+    dst: &VPath,
+    job: &JobHandle,
+) -> Result<Alias> {
+    if src == dst {
+        return Ok(Alias::Yes);
+    }
+    let (Some(from), Some(to)) = (src.parent(), dst.parent()) else {
+        return Ok(Alias::No);
+    };
+    #[cfg(unix)]
+    if sv.is_local() && dv.is_local() {
+        use std::os::unix::fs::MetadataExt;
+        // On one device the inode decides; two mounts of one share are two devices.
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(from.path()), std::fs::metadata(to.path())) {
+            if a.dev() == b.dev() {
+                return Ok(match a.ino() == b.ino() {
+                    true => Alias::Yes,
+                    false => Alias::No,
+                });
+            }
+        }
+    }
+    let key = (from, to);
+    if let Some(known) = job.aliases.lock_unpoisoned().get(&key) {
+        return Ok(*known);
+    }
+    let (from, to) = &key;
+    // Two disks hold two folders. Only a mount of something else can show a folder twice.
+    #[cfg(target_os = "linux")]
+    {
+        let disk = |fs: &str| crate::drives::local_space_type(fs) && fs != "overlay";
+        if on_file_system(sv, from, disk) && on_file_system(dv, to, disk) {
+            job.aliases.lock_unpoisoned().insert(key.clone(), Alias::No);
+            return Ok(Alias::No);
+        }
+    }
+    // No leading dot: FTP servers leave such names out of their listings.
+    let name = format!("dualfile-probe-{:032x}", new_token());
+    let probe = to.join(&name)?;
+    // "Replace": the name is random, and some file systems cannot create without replacing.
+    dv.create_write(&probe, WriteMode::Replace)?.commit()?;
+    let seen = from.join(&name).and_then(|path| sv.stat_fresh(&path));
+    // Whatever the answer: the helper file goes. If it cannot, nothing is replaced.
+    dv.remove_permanent(&probe)?;
+    let alias = match seen {
+        Ok(_) => Alias::Yes,
+        Err(Error::NotFound(_)) => {
+            #[cfg(test)]
+            let cached = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.cached_view);
+            #[cfg(not(test))]
+            let cached = false;
+            #[cfg(target_os = "linux")]
+            let cached = cached || {
+                let caches =
+                    |fs: &str| fs == "fuse" || fs.starts_with("fuse.") || fs.starts_with("davfs");
+                let disk = crate::drives::local_space_type;
+                (on_file_system(sv, from, caches) && !on_file_system(dv, to, disk))
+                    || (on_file_system(dv, to, caches) && !on_file_system(sv, from, disk))
+            };
+            match cached {
+                true => Alias::Unknown,
+                false => Alias::No,
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    job.aliases.lock_unpoisoned().insert(key.clone(), alias);
+    Ok(alias)
+}
+
+/// Whether replacing `dst` by `src` would put a file in its own place. `Ok(None)`: it is safe
+/// to replace. Otherwise the reason to leave both alone.
+fn replaces_itself(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    (src, source_size): (&VPath, u64),
+    (dst, target_size): (&VPath, u64),
+    job: &JobHandle,
+) -> Result<Option<Error>> {
+    match folder_alias(sv, dv, src, dst, job)? {
+        Alias::No => Ok(None),
+        Alias::Yes => Ok(Some(Error::SameEntry)),
+        // One file has one size and one content. Only what differs is certainly another file.
+        Alias::Unknown if source_size != target_size => Ok(None),
+        Alias::Unknown => {
+            let (mut a, mut b) = (sv.open_read(src)?, dv.open_read(dst)?);
+            let same = crate::safe_remove::same_bytes(&mut a, &mut b, src, job)?;
+            Ok(same.then_some(Error::MaybeSameEntry))
+        }
+    }
+}
+
 /// Where the source entry is read from: through the `Vfs` trait, or (local Linux sources)
 /// relative to an already opened parent directory handle, so a path swap after opening
 /// cannot lead out of the source tree.
@@ -890,6 +1016,7 @@ fn decide(
     }
     let source_kind = source.kind;
     let dest_kind = dest.kind;
+    let (source_size, dest_size) = (source.size, dest.size);
     let resolution = resolver
         .map(|r| {
             r.resolve(&Conflict {
@@ -935,7 +1062,20 @@ fn decide(
         Resolution::Overwrite | Resolution::OverwriteAll if source_kind != dest_kind => {
             return Err((dst.clone(), Error::Exists(dst.path().to_path_buf())));
         }
-        Resolution::Overwrite | Resolution::OverwriteAll => Some((dst.clone(), true)),
+        Resolution::Overwrite | Resolution::OverwriteAll => {
+            let sides = ((src, source_size), (dst, dest_size));
+            match replaces_itself(src_vfs, dst_vfs, sides.0, sides.1, job) {
+                Ok(None) => Some((dst.clone(), true)),
+                // The same content is already there: a copy has nothing to do, a move must
+                // not delete what may be the only version.
+                Ok(Some(Error::MaybeSameEntry)) if !job.moving => {
+                    report.skipped.push(src.clone());
+                    job.emit(ProgressEvent::ItemSkipped(src.clone()));
+                    None
+                }
+                Ok(Some(error)) | Err(error) => return Err((src.clone(), error)),
+            }
+        }
     })
 }
 

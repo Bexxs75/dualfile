@@ -28,6 +28,8 @@ pub(crate) struct Hooks {
     /// `statx` names no mount, as on an old kernel or behind a filter.
     pub no_mount_id: bool,
     pub sync_fails: bool,
+    /// A side answers from its own cache, so a new name may stay unseen (as on FUSE).
+    pub cached_view: bool,
     /// Carried over instead of the mode of the source, which a test cannot make unreadable
     /// for its own user and still read.
     pub mode: Option<u32>,
@@ -306,7 +308,12 @@ fn open_parent(root: BorrowedFd<'_>, base: &Path, path: &VPath) -> Result<OwnedF
     Ok(dir)
 }
 
-fn same_bytes(a: &mut dyn Read, b: &mut dyn Read, path: &VPath, job: &JobHandle) -> Result<bool> {
+pub(crate) fn same_bytes(
+    a: &mut dyn Read,
+    b: &mut dyn Read,
+    path: &VPath,
+    job: &JobHandle,
+) -> Result<bool> {
     let fail = |error| from_io("Datei vergleichen", path.path(), error);
     let (mut left, mut right) = (vec![0; 1 << 18], vec![0; 1 << 18]);
     loop {
