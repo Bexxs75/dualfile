@@ -2209,8 +2209,14 @@ impl AppState {
         }
     }
 
-    /// Starts the program the UI was given `token` for.
-    pub fn program_run(&self, path: &str, token: &str) -> Result<(), UiError> {
+    /// Starts the program the UI was given `token` for. `make_executable` is the user's consent
+    /// to add the missing permission.
+    pub fn program_run(
+        &self,
+        path: &str,
+        token: &str,
+        make_executable: bool,
+    ) -> Result<(), UiError> {
         use dualfile_core::packaging::{packaging, Packaging};
         use dualfile_core::run_file::RunError;
         if packaging() == Packaging::Flatpak {
@@ -2218,10 +2224,13 @@ impl AppState {
         }
         let changed = || UiError::new("runChanged", "");
         let path = self.program_path(path)?.ok_or_else(changed)?;
-        dualfile_core::run_file::run(&path, token).map_err(|error| {
+        dualfile_core::run_file::run(&path, token, make_executable).map_err(|error| {
             log::warn!("Program start failed: {error:?}");
             match error {
                 RunError::Changed => changed(),
+                RunError::NotExecutable => UiError::new("runNotExecutable", ""),
+                RunError::Permission(reason) => UiError::new("runPermission", reason),
+                RunError::Drive => UiError::new("runDrive", ""),
                 RunError::Interpreter => UiError::new("runInterpreter", ""),
                 RunError::Format => UiError::new("runFormat", ""),
                 RunError::Start(reason) => UiError::new("runStart", reason),

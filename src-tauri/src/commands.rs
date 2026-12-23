@@ -1284,9 +1284,13 @@ pub async fn program_run(
     window: tauri::WebviewWindow,
     path: String,
     token: String,
+    make_executable: bool,
 ) -> Result<(), UiError> {
     job_main_window(window.label())?;
-    run(state, move |s| s.program_run(&path, &token)).await
+    run(state, move |s| {
+        s.program_run(&path, &token, make_executable)
+    })
+    .await
 }
 
 #[tauri::command]
