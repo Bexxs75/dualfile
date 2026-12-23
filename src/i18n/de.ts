@@ -599,6 +599,7 @@ const de = {
   "tools.side.l": "Links",
   "tools.side.c": "Aktiv",
   "tools.side.r": "Rechts",
+  "tools.row.marked": "Alles Markierte",
   "tools.row.files": "Markierte Dateien",
   "tools.row.dirs": "Markierte Ordner",
   "tools.row.folder": "Geöffneter Ordner",

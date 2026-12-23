@@ -453,7 +453,7 @@ export interface FilterChips {
   modified?: "today" | "week" | "month" | "year";
   extensions?: string[];
 }
-/** Eigenes Programm mit Platzhaltern in `args` (`%fl`, `%dc` …); Befehls-ID ist `tool:<id>`. */
+/** Eigenes Programm mit Platzhaltern in `args` (`%fl`, `%mr`, `%dc` …); Befehls-ID ist `tool:<id>`. */
 export interface ExternalTool { id: string; name: string; program: string; args: string[]; shortcut: string }
 export interface ToolPane { dir: string; files: string[]; dirs: string[] }
 export interface ToolContext { active: "l" | "r"; left: ToolPane; right: ToolPane }

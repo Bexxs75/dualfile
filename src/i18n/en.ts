@@ -600,6 +600,7 @@ const en: Record<keyof typeof de, string> = {
   "tools.side.l": "Left",
   "tools.side.c": "Active",
   "tools.side.r": "Right",
+  "tools.row.marked": "Everything selected",
   "tools.row.files": "Selected files",
   "tools.row.dirs": "Selected folders",
   "tools.row.folder": "Open folder",

@@ -35,6 +35,22 @@ test("placeholders are replaced once, per item, like in Rust", () => {
   expect(expand(tool(["%fl", "%sdl"]), c)).toEqual({ kind: "toolNothingSelected", side: "l" });
 });
 
+test("%m stands for everything selected, folders first like in the list", () => {
+  const run = (...args: string[]) => expand(tool(args), context());
+  expect(run("%ml", "%mr")).toEqual({ argv: ["x", "/l/sub", "/l/a 1", "/l/%fr", "/r/x", "/r/y", "/r/b"] });
+  expect(run("--in=%mc", "%%ml", "%mx")).toEqual({ argv: ["x", "--in=/r/x", "--in=/r/y", "--in=/r/b", "%ml", "%mx"] });
+  const c = context(); c.left = { dir: "/l", files: [], dirs: ["/l/sub"] };
+  expect(expand(tool(["%ml"]), c)).toEqual({ argv: ["x", "/l/sub"] });
+  c.left.dirs = ["/l/\uFFFD"];
+  expect(expand(tool(["%ml"]), c)).toEqual({ kind: "toolNameUnreadable", side: "l" });
+  c.left.dirs = [];
+  expect(expand(tool(["%ml"]), c)).toEqual({ kind: "toolNothingSelected", side: "l" });
+  expect(trimContext(["%mc"], context())).toEqual({ active: "r", left: { dir: "/l", files: [], dirs: [] }, right: context().right });
+  expect(trimContext(["%ml"], context())).toEqual({ active: "r", left: context().left, right: { dir: "/r", files: [], dirs: [] } });
+  expect(validate("A", "x", "%ml%fl")).toEqual({ args: "tools.err.twoLists" });
+  expect(scriptWarning("sh", "-c 'x %mc'")).toBe(true);
+});
+
 test("only used lists leave the front end", () => {
   expect(trimContext(["%fc", "%sdl"], context())).toEqual({
     active: "r", left: { dir: "/l", files: [], dirs: ["/l/sub"] }, right: { dir: "/r", files: ["/r/b"], dirs: [] },

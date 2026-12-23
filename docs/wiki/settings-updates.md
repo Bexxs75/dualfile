@@ -30,13 +30,14 @@ Placeholders in the arguments stand for files and folders:
 
 | | Left | Active | Right |
 |---|---|---|---|
+| Everything selected (files and folders) | `%ml` | `%mc` | `%mr` |
 | Selected files | `%fl` | `%fc` | `%fr` |
 | Selected folders | `%sdl` | `%sdc` | `%sdr` |
 | Open folder | `%dl` | `%dc` | `%dr` |
 
-`%%` is a plain percent sign. Examples: `bcompare` with `%fl %fr`, `konsole` with `--workdir %dc`.
+`%%` is a plain percent sign. Examples: `bcompare` with `%fl %fr`, `kdiff3` with `%ml %mr` for files as well as folders, `konsole` with `--workdir %dc`.
 
-- Without a selection the line under the cursor counts, as with copying. Several selected files become several arguments; `--file=%fl` is repeated for each file.
+- Without a selection the line under the cursor counts, as with copying. Several selected files become several arguments; `--file=%fl` is repeated for each file. `%ml`, `%mc` and `%mr` pass the folders first, then the files.
 - The program is a name found in `PATH`, or a path starting with `/` or `~/`. No shell is involved: `~`, `*` and `$VAR` in the arguments are passed on as they are. Use quotation marks for arguments with spaces.
 - If you start a shell or an interpreter yourself, do not put a placeholder into its program text (`sh -c 'mogrify %fc'`): a file name could then be run as a command. Write `sh` with `-c 'mogrify "$@"' sh %fc` instead.
 - Tools need local files. Servers, archives and the trash are refused with a message, as are names with unreadable characters.
@@ -88,13 +89,14 @@ Platzhalter in den Argumenten stehen für Dateien und Ordner:
 
 | | Links | Aktiv | Rechts |
 |---|---|---|---|
+| Alles Markierte (Dateien und Ordner) | `%ml` | `%mc` | `%mr` |
 | Markierte Dateien | `%fl` | `%fc` | `%fr` |
 | Markierte Ordner | `%sdl` | `%sdc` | `%sdr` |
 | Geöffneter Ordner | `%dl` | `%dc` | `%dr` |
 
-`%%` ist ein einfaches Prozentzeichen. Beispiele: `bcompare` mit `%fl %fr`, `konsole` mit `--workdir %dc`.
+`%%` ist ein einfaches Prozentzeichen. Beispiele: `bcompare` mit `%fl %fr`, `kdiff3` mit `%ml %mr` für Dateien wie für Ordner, `konsole` mit `--workdir %dc`.
 
-- Ohne Markierung zählt die Zeile unter dem Cursor, wie beim Kopieren. Mehrere markierte Dateien werden zu mehreren Argumenten; `--file=%fl` wird für jede Datei wiederholt.
+- Ohne Markierung zählt die Zeile unter dem Cursor, wie beim Kopieren. Mehrere markierte Dateien werden zu mehreren Argumenten; `--file=%fl` wird für jede Datei wiederholt. `%ml`, `%mc` und `%mr` übergeben zuerst die Ordner, dann die Dateien.
 - Das Programm ist ein Name aus dem `PATH` oder ein Pfad, der mit `/` oder `~/` beginnt. Eine Shell ist nicht beteiligt: `~`, `*` und `$VAR` in den Argumenten werden unverändert übergeben. Argumente mit Leerzeichen gehören in Anführungszeichen.
 - Startest du selbst eine Shell oder einen Interpreter, setze keinen Platzhalter in dessen Programmtext (`sh -c 'mogrify %fc'`): Ein Dateiname könnte dann als Befehl laufen. Schreibe stattdessen `sh` mit `-c 'mogrify "$@"' sh %fc`.
 - Werkzeuge brauchen lokale Dateien. Server, Archive und der Papierkorb werden mit einer Meldung abgelehnt, ebenso Namen mit nicht lesbaren Zeichen.
