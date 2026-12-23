@@ -16,7 +16,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       improved: [
         "Verschieben zwischen Laufwerken und mit Servern liest jede Kopie zurück und vergleicht sie, bevor die Quelle gelöscht wird, auch bei Prüfung „Nie“. Das dauert länger, vor allem auf FAT, exFAT und Netzlaufwerken; bei FTP und WebDAV wird die Datei dafür erneut heruntergeladen.",
         "Im Zweifel bleibt die Quelle erhalten, und Dualfile sagt, was an beiden Orten liegt. Beim Verschieben von WebDAV bleiben leere Quellordner auf dem Server, ohne sicheren Nachweis des Servers auch die Datei.",
-        "Hochladen rückgängig machen: Bei SFTP und SMB geht das nur noch, wenn die Datei nach dem Hochladen geprüft wurde (nicht bei „Nie“). Bei FTP und WebDAV geht es nicht mehr. Umbenennen und Verschieben innerhalb eines Servers bleibt rücknehmbar.",
+        "Hochladen rückgängig machen: Bei SFTP und SMB geht das nur noch, wenn die Datei nach dem Hochladen geprüft wurde (nicht bei „Nie“). Bei FTP, NFS und WebDAV geht es nicht mehr. Umbenennen und Verschieben innerhalb eines Servers bleibt rücknehmbar, außer bei WebDAV-Ordnern, deren leere Quellordner stehen bleiben.",
         "Duplizieren folgt der Prüfeinstellung. Die Platzprüfung zählt nur die ausgewählten Zeilen.",
         "Tasten: Wer seine Taste durch „Ersetzen“ verliert, hat danach keine mehr. Strg+Umschalt+Z und Umschalt+F10 sind fest vergeben.",
       ],
@@ -42,7 +42,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       improved: [
         "Moving between drives and to or from servers reads every copy back and compares it before the source is deleted, even with verification set to “Never”. This takes longer, most of all on FAT, exFAT and network drives; on FTP and WebDAV the file is downloaded again for the check.",
         "If in doubt, the source is kept and Dualfile says what is now in both places. Moving from WebDAV leaves empty source folders on the server, and the file too if the server gives no safe proof.",
-        "Undoing uploads: on SFTP and SMB this now only works if the file was verified after the upload (not with “Never”). On FTP and WebDAV it is no longer possible. Renaming and moving within a server can still be undone.",
+        "Undoing uploads: on SFTP and SMB this now only works if the file was verified after the upload (not with “Never”). On FTP, NFS and WebDAV it is no longer possible. Renaming and moving within a server can still be undone, except for WebDAV folders whose empty source folders stay behind.",
         "Duplicating follows the verification setting. The free space check counts only the selected rows.",
         "Keys: a command that loses its key through “Replace” has none afterwards. Ctrl+Shift+Z and Shift+F10 are reserved.",
       ],

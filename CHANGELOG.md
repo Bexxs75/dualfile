@@ -19,11 +19,11 @@ Please update if you move files between drives or to and from servers: this rele
 ### Changed
 
 - Moving between drives and to or from servers reads every copy back and compares it before the source is deleted, even if verification is set to ‘Never’. This takes longer, most of all on FAT, exFAT and network drives; files moved to FTP or WebDAV are downloaded again for the check.
-- If Dualfile cannot prove that source and copy still match, it keeps the source and says that the files are now in both places.
-- Uploads to SFTP and SMB can only be undone if they were verified after the upload, so not with verification set to ‘Never’. **Uploads and new files on WebDAV and uploads on FTP can no longer be undone** (0.8.0 allowed it), because these servers give no safe proof that a file is still yours. Renaming and moving within a server can still be undone.
+- If Dualfile cannot prove that source and copy still match, it keeps the source and says that the files are now in both places. On SFTP, FTP and SMB servers it recognizes a change to the source by size and time only.
+- Uploads to SFTP and SMB can only be undone if they were verified after the upload, so not with verification set to ‘Never’. **Uploads and new files on WebDAV and uploads on FTP and NFS can no longer be undone** (0.8.0 allowed it), because these servers give no safe proof that a file is still yours. Renaming and moving within a server can still be undone, except for moved WebDAV folders whose empty source folders stayed behind.
 - Moving from WebDAV leaves the empty source folders on the server. If the server does not provide a strong ETag for a file, the file stays there too. Moving to WebDAV keeps the source if the server sends no ETag at all.
 - Duplicating follows the verification setting.
-- The free space check counts only the selected rows, and moving within one drive no longer needs free space.
+- The free space check counts only the selected rows, and moving within one drive no longer needs free space unless the move is verified (then the files are copied).
 - A command that loses its key to another one through ‘Replace’ stays without a key instead of returning to its default. Ctrl+Shift+Z and Shift+F10 are reserved and can no longer be assigned.
 
 ### Fixed
