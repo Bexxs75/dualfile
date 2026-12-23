@@ -2426,3 +2426,85 @@ fn transfer_keeps_the_verify_mode_of_its_preview() {
     f.finish(id);
     assert_eq!(std::fs::metadata(f.p("out/a")).unwrap().ino(), inode);
 }
+
+/// A private folder on another file system than the fixture, for moves that cannot rename.
+#[cfg(target_os = "linux")]
+fn other_drive(f: &Fixture) -> tempfile::TempDir {
+    use std::os::unix::fs::MetadataExt;
+    let dev = fs::metadata(f.root.path()).unwrap().dev();
+    ["/dev/shm", "/var/tmp", env!("CARGO_MANIFEST_DIR")]
+        .into_iter()
+        .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.dev() != dev))
+        .find_map(|path| {
+            tempfile::Builder::new()
+                .prefix("dualfile-test-")
+                .tempdir_in(path)
+                .ok()
+        })
+        .expect("ein zweites beschreibbares Dateisystem (etwa /dev/shm)")
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_move_to_another_drive_is_undone_as_a_job() {
+    let f = fixture();
+    let other = other_drive(&f);
+    let file = f.file("src/a.txt", "alpha");
+    f.file("src/tree/sub/b.txt", "beta");
+    let tree = f.p("src/tree");
+    let dest = other.path().to_string_lossy().into_owned();
+    let job = f.state.move_items(&[file.clone(), tree], &dest).unwrap();
+    assert!(f.finish(job).report.unwrap().failed.is_empty());
+    assert!(!Path::new(&file).exists() && other.path().join("tree/sub/b.txt").exists());
+    let entry = f.state.undo_list().remove(0);
+    let result = f.state.undo_run(entry.id);
+    assert_eq!(result.errors, Vec::<&str>::new());
+    assert!(result.ok);
+    assert_eq!((result.done, result.remaining), (2, 0));
+    assert_eq!(f.read("src/a.txt"), "alpha");
+    assert_eq!(f.read("src/tree/sub/b.txt"), "beta");
+    assert!(fs::read_dir(other.path()).unwrap().next().is_none());
+    assert!(f.state.undo_list()[0].undone);
+    // It ran as a job of its own, which the job bar can show and cancel.
+    assert!(result.job_id > job);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_partly_failed_move_and_its_undo_name_the_copies_in_both_places() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let other = other_drive(&f);
+    f.file("src/tree/a.txt", "alpha");
+    let stuck = f.file("src/tree/locked/x.txt", "chi");
+    let locked = f.root.path().join("src/tree/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let dest = other.path().to_string_lossy().into_owned();
+    let job = f.state.move_items(&[f.p("src/tree")], &dest).unwrap();
+    // The user is asked about the file that cannot be deleted and skips it.
+    loop {
+        if let CoreEventDto::ItemError { error } = f.events.recv_timeout(WAIT).unwrap() {
+            let skip = crate::item_error::ErrorDecisionDto::Skip;
+            f.state.answer_item_error(error.job_id, skip).unwrap();
+            break;
+        }
+    }
+    let report = f.finish(job).report.unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert!(report
+        .warnings
+        .iter()
+        .any(|(_, code)| code == "partlyMoved"));
+    let copy = other.path().join("tree/locked/x.txt");
+    assert!(Path::new(&stuck).exists() && copy.exists());
+
+    let entry = f.state.undo_list().remove(0);
+    let result = f.state.undo_run(entry.id);
+    assert_eq!(result.errors, Vec::<&str>::new());
+    assert_eq!((result.done, result.kept_copies), (1, 1));
+    assert_eq!(f.read("src/tree/a.txt"), "alpha");
+    // Undo deletes nothing it did not move: the copy stays, and so does the original.
+    assert_eq!(fs::read(&copy).unwrap(), b"chi");
+    assert_eq!(f.read("src/tree/locked/x.txt"), "chi");
+}

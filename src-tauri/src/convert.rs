@@ -1229,6 +1229,11 @@ pub fn undo_error(error: dualfile_core::undo::UndoError) -> &'static str {
         Uncertain => "uncertain",
         NotLocal => "notLocal",
         Io => "io",
+        Denied => "denied",
+        NoSpace => "noSpace",
+        Retained => "retained",
+        Partial => "partlyBack",
+        Cancelled => "cancelled",
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1243,6 +1248,8 @@ pub struct UndoResultDto {
     pub items: Vec<UndoItemDto>,
     pub more: usize,
     pub removed_dirs: usize,
+    /// Copies a partly failed move left at its target; undo does not remove them.
+    pub kept_copies: usize,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UndoItemDto {
@@ -1265,6 +1272,7 @@ impl UndoResultDto {
                 errors: r.failed.iter().map(|(_, e)| undo_error(*e)).collect(),
                 more: r.items.len().saturating_sub(200),
                 removed_dirs: r.removed_dirs.len(),
+                kept_copies: r.kept_copies.len(),
                 items: r
                     .items
                     .into_iter()
@@ -1298,6 +1306,7 @@ impl UndoResultDto {
                 items: Vec::new(),
                 more: 0,
                 removed_dirs: 0,
+                kept_copies: 0,
             },
         }
     }

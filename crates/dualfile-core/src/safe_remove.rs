@@ -843,6 +843,11 @@ mod tests {
             .warnings
             .iter()
             .any(|(_, code)| code == "partlyMoved"));
+        // The copy of what stayed is named, so that undo can say it leaves that one.
+        assert_eq!(
+            report.kept_copies,
+            [VPath::local(m.out.join("tree/b")).unwrap()]
+        );
         // The files that did move can be moved back.
         let journal = crate::undo::UndoJournal::new();
         let (dirs, removed) = (report.created_dirs, report.removed_source_dirs);

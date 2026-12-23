@@ -1778,7 +1778,9 @@ mod tests {
         let (report, _out) = move_down(&vfs, "/tree");
         assert_eq!(report.failed.len(), 1);
         assert!(!server.files.lock().unwrap().contains_key("/dav/tree/sub/b"));
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        // Only that the file which stayed now lies in both places.
+        let root = VPath::webdav("id", "/tree").unwrap();
+        assert_eq!(report.warnings, [(root, "partlyMoved".to_owned())]);
     }
 
     #[test]

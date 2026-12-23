@@ -468,6 +468,8 @@ impl Plan {
                 && part.done.contains(src)
             {
                 if !self.parent_matches(dv) {
+                    let kept = super::kept_copies(&part.created, &part.created_dirs, &[]);
+                    report.kept_copies.extend(kept);
                     skip(&mut report, "sourceRetained");
                     continue;
                 }
@@ -481,6 +483,12 @@ impl Plan {
                 };
                 remove_successful_parts(sv, dv, &parts, &checked, &mut part);
                 removing = true;
+            }
+            if self.moving {
+                // Before the removal `done` names what was copied, afterwards what is gone.
+                let removed: &[VPath] = if removing { &part.done } else { &[] };
+                let kept = super::kept_copies(&part.created, &part.created_dirs, removed);
+                report.kept_copies.extend(kept);
             }
             let partly = removing && !part.done.is_empty() && !part.done.contains(src);
             if partly {

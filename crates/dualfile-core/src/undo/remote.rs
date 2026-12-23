@@ -127,6 +127,7 @@ impl UndoJournal {
                     fingerprint,
                     done: false,
                     verified: None,
+                    back: None,
                 });
                 Ok(())
             })();

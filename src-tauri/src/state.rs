@@ -1401,12 +1401,15 @@ impl AppState {
                                     .iter()
                                     .any(|(_, target)| dir.path.path().starts_with(target.path()))
                             });
-                            recorder.record(recorder.journal.record_move_with_dirs(
-                                &pairs,
-                                report.replaced,
-                                report_dirs,
-                                Vec::new(),
-                            ));
+                            recorder.record_move(
+                                recorder.journal.record_move_with_dirs(
+                                    &pairs,
+                                    report.replaced,
+                                    report_dirs,
+                                    Vec::new(),
+                                ),
+                                &report,
+                            );
                         } else {
                             // `created` lists only what left its source, also after a failure.
                             let directories: std::collections::HashSet<_> =
@@ -1417,12 +1420,15 @@ impl AppState {
                                 .filter(|(_, target)| !directories.contains(target))
                                 .cloned()
                                 .collect::<Vec<_>>();
-                            recorder.record(recorder.journal.record_move_with_dirs(
-                                &files,
-                                report.replaced,
-                                report_dirs,
-                                report.removed_source_dirs.clone(),
-                            ));
+                            recorder.record_move(
+                                recorder.journal.record_move_with_dirs(
+                                    &files,
+                                    report.replaced,
+                                    report_dirs,
+                                    report.removed_source_dirs.clone(),
+                                ),
+                                &report,
+                            );
                         }
                     } else if local
                         && sources

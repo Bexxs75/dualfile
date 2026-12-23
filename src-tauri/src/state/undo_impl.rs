@@ -63,6 +63,15 @@ impl Recorder {
         ));
     }
 
+    /// A move also notes the copies whose source stayed: undo leaves them and says so.
+    pub fn record_move(&self, result: Result<Option<UndoId>, UndoError>, report: &OpReport) {
+        if let Ok(Some(id)) = result {
+            self.journal
+                .note_kept_copies(id, report.kept_copies.clone());
+        }
+        self.record(result);
+    }
+
     pub fn record(&self, result: Result<Option<UndoId>, UndoError>) {
         match result {
             Ok(Some(id)) => {
@@ -207,6 +216,7 @@ impl AppState {
                     items: Vec::new(),
                     more: 0,
                     removed_dirs: 0,
+                    kept_copies: 0,
                 }
             }
         };
@@ -228,6 +238,7 @@ impl AppState {
             items: Vec::new(),
             more: 0,
             removed_dirs: 0,
+            kept_copies: 0,
         });
         answer.job_id = job_id;
         answer

@@ -87,6 +87,9 @@ pub struct JobHandle {
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
     /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
     moving: bool,
+    /// An undo brings entries back: a copy that could not be read back completely is taken
+    /// away again, so that the next attempt finds its name free.
+    restoring: bool,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -101,6 +104,7 @@ impl JobHandle {
             reviewed: None,
             checked_names: None,
             moving: false,
+            restoring: false,
         }
     }
     /// Reads every copy back and compares its checksum.
@@ -353,6 +357,8 @@ pub struct OpReport {
     pub proofs: HashMap<VPath, Proof>,
     /// Device and inode of every local file this operation wrote, by its name.
     pub written: HashMap<VPath, (u64, u64)>,
+    /// New copies of a move whose source could not be removed: these exist in both places.
+    pub kept_copies: Vec<VPath>,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -1799,6 +1805,9 @@ fn copy_file(
             Ok(())
         })();
         if let Err(e) = result {
+            if let Some(file) = output.handle().filter(|_| job.restoring && dv.is_local()) {
+                let _ = crate::safe_remove::remove_own(target.path(), file);
+            }
             if matches!(e, Error::Cancelled) {
                 report.cancelled = true;
             } else {
@@ -1949,28 +1958,83 @@ pub fn move_with_strategy(
             }
         }
         let copied = copy(sv, std::slice::from_ref(src), dv, dir, resolver, job);
-        let complete_copy = copied.failed.is_empty();
-        let skipped_copy = !copied.skipped.is_empty();
-        report.replaced |= copied.replaced;
-        report.created_dirs.extend(copied.created_dirs);
-        let done_start = report.done.len();
-        let retained_paths = copied
-            .failed
-            .iter()
-            .map(|(path, _)| path.clone())
-            .chain(copied.skipped.iter().cloned())
-            .collect::<Vec<_>>();
-        report.failed.extend(copied.failed);
-        report.skipped.extend(copied.skipped);
-        report.warnings.extend(copied.warnings);
-        report.cancelled |= copied.cancelled;
-        // A partial directory copy is safe to keep, but is not enough evidence to
-        // remove any part of its source tree.
-        if copied.cancelled
-            || (job.verify == VerifyMode::Sha256 && (!complete_copy || skipped_copy))
-        {
-            continue;
+        remove_copied(sv, dv, src, copied, job, &mut report);
+    }
+    report
+}
+/// Brings a moved entry back under its old name `dst`, which may be on another drive: the same
+/// copy, read-back and proven removal as a move, and never a replacement. `earlier` holds the
+/// proofs of a previous attempt: what that one copied is not copied again, only removed if both
+/// sides still are what it saw. The proofs of this attempt are in the report.
+pub(crate) fn move_as(
+    sv: &dyn Vfs,
+    src: &VPath,
+    dv: &dyn Vfs,
+    dst: &VPath,
+    earlier: &HashMap<VPath, Proof>,
+    job: &JobHandle,
+) -> OpReport {
+    if sv.is_read_only() || dv.is_read_only() {
+        return reject_read_only(std::slice::from_ref(src), job);
+    }
+    let mut job = job.clone();
+    job.moving = true;
+    job.restoring = true;
+    let job = &job;
+    let mut report = OpReport::default();
+    if let Some(error) = dst
+        .parent()
+        .and_then(|parent| source_destination_error(src, &parent))
+    {
+        failed(&mut report, src, error, job);
+        return report;
+    }
+    let mut copied = OpReport::default();
+    // No resolver: whatever lies at a name is skipped, never replaced.
+    copy_one(sv, src, dv, dst, None, job, &mut copied);
+    let mut known = Vec::new();
+    copied.skipped.retain(|path| {
+        let proof = earlier.get(path).filter(|proof| !proof.source.is_dir());
+        if let Some(proof) = proof {
+            copied.proofs.insert(path.clone(), proof.clone());
+            known.push(path.clone());
         }
+        proof.is_none()
+    });
+    // Files before the folders that hold them.
+    known.append(&mut copied.done);
+    copied.done = known;
+    report.proofs = copied.proofs.clone();
+    remove_copied(sv, dv, src, copied, job, &mut report);
+    report
+}
+
+/// Second half of a move by copy: removes what `copied` proves and takes over its outcome.
+fn remove_copied(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    src: &VPath,
+    copied: OpReport,
+    job: &JobHandle,
+    report: &mut OpReport,
+) {
+    let complete_copy = copied.failed.is_empty();
+    let skipped_copy = !copied.skipped.is_empty();
+    report.replaced |= copied.replaced;
+    let done_start = report.done.len();
+    let retained_paths = copied
+        .failed
+        .iter()
+        .map(|(path, _)| path.clone())
+        .chain(copied.skipped.iter().cloned())
+        .collect::<Vec<_>>();
+    report.failed.extend(copied.failed);
+    report.skipped.extend(copied.skipped);
+    report.warnings.extend(copied.warnings);
+    report.cancelled |= copied.cancelled;
+    // A partial directory copy is safe to keep, but is not enough evidence to
+    // remove any part of its source tree.
+    if !copied.cancelled && (job.verify != VerifyMode::Sha256 || (complete_copy && !skipped_copy)) {
         // Skipped paths need the same ancestor protection as failed copies.
         let parts = MovedParts {
             root: src,
@@ -1978,7 +2042,7 @@ pub fn move_with_strategy(
             bad_paths: &retained_paths,
             proofs: &copied.proofs,
         };
-        remove_successful_parts(sv, dv, &parts, job, &mut report);
+        remove_successful_parts(sv, dv, &parts, job, report);
         // A completely moved source counts as one item.
         if complete_copy
             && !skipped_copy
@@ -1988,15 +2052,44 @@ pub fn move_with_strategy(
             report.done.truncate(done_start);
             report.done.push(src.clone());
         }
-        report
-            .created
-            .extend(copied.created.into_iter().filter(|(source, _)| {
-                report.done[done_start..]
-                    .iter()
-                    .any(|done| source.path().starts_with(done.path()))
-            }));
     }
-    report
+    let removed = &report.done[done_start..];
+    let left = |source: &VPath| !left_its_place(source, removed);
+    // Also a replaced file, which is not among the new ones, lies in both places now.
+    let folders: std::collections::HashSet<_> = copied.copied_dirs.iter().collect();
+    if copied
+        .done
+        .iter()
+        .any(|source| !folders.contains(source) && left(source))
+    {
+        report.warnings.push((src.clone(), "partlyMoved".into()));
+    }
+    let kept = kept_copies(&copied.created, &copied.created_dirs, removed);
+    report.kept_copies.extend(kept);
+    let moved = copied
+        .created
+        .into_iter()
+        .filter(|(source, _)| !left(source));
+    report.created.extend(moved);
+    report.created_dirs.extend(copied.created_dirs);
+}
+fn left_its_place(source: &VPath, removed: &[VPath]) -> bool {
+    removed
+        .iter()
+        .any(|done| source.path().starts_with(done.path()))
+}
+/// The new files and links among `created` whose source is not below anything `removed`.
+pub(crate) fn kept_copies(
+    created: &[(VPath, VPath)],
+    created_dirs: &[crate::vfs::CreatedDir],
+    removed: &[VPath],
+) -> Vec<VPath> {
+    let folders: std::collections::HashSet<_> = created_dirs.iter().map(|dir| &dir.path).collect();
+    created
+        .iter()
+        .filter(|(source, target)| !folders.contains(target) && !left_its_place(source, removed))
+        .map(|(_, target)| target.clone())
+        .collect()
 }
 /// What copying one moved item left to remove.
 struct MovedParts<'a> {
