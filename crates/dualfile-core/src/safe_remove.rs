@@ -22,6 +22,8 @@ pub(crate) struct Hooks {
     pub before_check: Option<Hook>,
     /// Runs with the target when its content is published, before its attributes are set.
     pub published: Option<Hook>,
+    /// Runs with the source of a file before its first byte is read.
+    pub reading: Option<Hook>,
     pub unreliable: bool,
     pub sync_fails: bool,
     /// Carried over instead of the mode of the source, which a test cannot make unreadable
@@ -846,7 +848,10 @@ mod tests {
         // The copy of what stayed is named, so that undo can say it leaves that one.
         assert_eq!(
             report.kept_copies,
-            [VPath::local(m.out.join("tree/b")).unwrap()]
+            [(
+                VPath::local(m.tree.join("b")).unwrap(),
+                VPath::local(m.out.join("tree/b")).unwrap()
+            )]
         );
         // The files that did move can be moved back.
         let journal = crate::undo::UndoJournal::new();

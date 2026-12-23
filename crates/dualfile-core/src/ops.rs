@@ -87,9 +87,6 @@ pub struct JobHandle {
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
     /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
     moving: bool,
-    /// An undo brings entries back: a copy that could not be read back completely is taken
-    /// away again, so that the next attempt finds its name free.
-    restoring: bool,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -104,7 +101,6 @@ impl JobHandle {
             reviewed: None,
             checked_names: None,
             moving: false,
-            restoring: false,
         }
     }
     /// Reads every copy back and compares its checksum.
@@ -358,7 +354,7 @@ pub struct OpReport {
     /// Device and inode of every local file this operation wrote, by its name.
     pub written: HashMap<VPath, (u64, u64)>,
     /// New copies of a move whose source could not be removed: these exist in both places.
-    pub kept_copies: Vec<VPath>,
+    pub kept_copies: Vec<(VPath, VPath)>,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -653,6 +649,23 @@ fn open_directory_at(
         Mode::empty(),
     )
     .map_err(|error| errno_error("Quellordner sicher öffnen", shown, error))
+}
+
+/// Whether the folder `child` inside `parent` is the root of another mount.
+#[cfg(target_os = "linux")]
+fn other_mount(parent: rustix::fd::BorrowedFd<'_>, child: &rustix::fd::OwnedFd) -> bool {
+    use rustix::fd::AsFd;
+    use rustix::fs::{statx, AtFlags, StatxFlags};
+    let mount = |fd| {
+        let stat = statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok()?;
+        let known = StatxFlags::from_bits_truncate(stat.stx_mask).contains(StatxFlags::MNT_ID);
+        known.then_some(stat.stx_mnt_id)
+    };
+    match (mount(parent), mount(child.as_fd())) {
+        (Some(parent), Some(child)) => parent != child,
+        // An old kernel: at least another file system shows in the device.
+        _ => Id::of(parent).map(|id| id.inode().0) != Id::of(child).map(|id| id.inode().0),
+    }
 }
 
 /// What of the source is read once to be carried over to the copy.
@@ -1376,6 +1389,11 @@ fn copy_dir(
     #[cfg(target_os = "linux")]
     let handle = match origin {
         Origin::Handle { dir, name } => match open_directory_at(dir, name, src) {
+            // A move takes nothing out of another drive that is mounted inside the folder.
+            // The chosen entry itself is named from the root, not from its parent.
+            Ok(handle) if job.moving && name.is_relative() && other_mount(dir, &handle) => {
+                return Err((src.clone(), Error::MountPoint(src.path().into())));
+            }
             Ok(handle) => Some(handle),
             Err(error) => {
                 return Err((src.clone(), error));
@@ -1636,6 +1654,10 @@ fn copy_file(
         Some(_) if job.moving => source_seen(),
         _ => before_open,
     };
+    #[cfg(test)]
+    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.reading.clone()) {
+        hook(src);
+    }
     // Asked now: a change in the same tick could also hit what has already been read.
     let settled = !matches!(&before, Some(Seen::Local(id)) if !id.settled());
     // A non-local source (a server or plugin) could advertise one size and then stream an
@@ -1719,6 +1741,10 @@ fn copy_file(
             return Err((target.clone(), e));
         }
         return Ok(false);
+    }
+    // From here on the name leads to a file of this job, proven or not.
+    if let Some(id) = output.handle().filter(|_| dv.is_local()).and_then(Id::of) {
+        report.written.insert(target.clone(), id.inode());
     }
     if verify && !hashing {
         match dv.stat(target) {
@@ -1805,9 +1831,6 @@ fn copy_file(
             Ok(())
         })();
         if let Err(e) = result {
-            if let Some(file) = output.handle().filter(|_| job.restoring && dv.is_local()) {
-                let _ = crate::safe_remove::remove_own(target.path(), file);
-            }
             if matches!(e, Error::Cancelled) {
                 report.cancelled = true;
             } else {
@@ -1833,9 +1856,6 @@ fn copy_file(
         if !crate::safe_remove::names(target.path(), file) {
             let changed = Error::ChangedSincePlan(target.path().to_path_buf());
             return Err((target.clone(), changed));
-        }
-        if let Some(id) = Id::of(file) {
-            report.written.insert(target.clone(), id.inode());
         }
     }
     if !replace && target.scheme().is_server() {
@@ -1964,8 +1984,9 @@ pub fn move_with_strategy(
 }
 /// Brings a moved entry back under its old name `dst`, which may be on another drive: the same
 /// copy, read-back and proven removal as a move, and never a replacement. `earlier` holds the
-/// proofs of a previous attempt: what that one copied is not copied again, only removed if both
-/// sides still are what it saw. The proofs of this attempt are in the report.
+/// proofs of a previous attempt: what that one copied is not copied again, only removed once
+/// both sides are compared anew. Nothing is ever deleted at `dst`. The proofs of this attempt
+/// are in the report, also for a copy it wrote without being able to prove it.
 pub(crate) fn move_as(
     sv: &dyn Vfs,
     src: &VPath,
@@ -1979,7 +2000,6 @@ pub(crate) fn move_as(
     }
     let mut job = job.clone();
     job.moving = true;
-    job.restoring = true;
     let job = &job;
     let mut report = OpReport::default();
     if let Some(error) = dst
@@ -1996,7 +2016,9 @@ pub(crate) fn move_as(
     copied.skipped.retain(|path| {
         let proof = earlier.get(path).filter(|proof| !proof.source.is_dir());
         if let Some(proof) = proof {
-            copied.proofs.insert(path.clone(), proof.clone());
+            copied
+                .proofs
+                .insert(path.clone(), again(sv, dv, path, proof));
             known.push(path.clone());
         }
         proof.is_none()
@@ -2005,8 +2027,50 @@ pub(crate) fn move_as(
     known.append(&mut copied.done);
     copied.done = known;
     report.proofs = copied.proofs.clone();
+    // A copy without proof (its check was cancelled, or its source changed meanwhile) stays.
+    // It is this job's own file, so the next attempt compares it instead of skipping it.
+    for (target, inode) in &copied.written {
+        let rest = target.path().strip_prefix(dst.path()).ok();
+        let source = rest.and_then(|rest| match rest.as_os_str().is_empty() {
+            true => Some(src.clone()),
+            false => VPath::local(src.path().join(rest)).ok(),
+        });
+        let Some(source) = source.filter(|source| !report.proofs.contains_key(source)) else {
+            continue;
+        };
+        if let (Ok(seen), Ok(Seen::Local(id))) = (look(sv, &source), look(dv, target)) {
+            if id.inode() == *inode {
+                report.proofs.insert(
+                    source,
+                    Proof {
+                        source: seen,
+                        target: Seen::Local(id),
+                        settled: false,
+                        unproven: true,
+                        target_path: target.clone(),
+                    },
+                );
+            }
+        }
+    }
     remove_copied(sv, dv, src, copied, job, &mut report);
     report
+}
+/// The proof of an earlier attempt, for a file that is still the one that attempt wrote: both
+/// sides as they are now, to be compared byte by byte before the source goes. They may have
+/// changed alike since.
+fn again(sv: &dyn Vfs, dv: &dyn Vfs, source: &VPath, earlier: &Proof) -> Proof {
+    let target = &earlier.target_path;
+    match (&earlier.target, look(dv, target), look(sv, source)) {
+        (Seen::Local(was), Ok(Seen::Local(now)), Ok(seen)) if was.inode() == now.inode() => Proof {
+            source: seen,
+            target: Seen::Local(now),
+            settled: false,
+            unproven: true,
+            target_path: target.clone(),
+        },
+        _ => earlier.clone(),
+    }
 }
 
 /// Second half of a move by copy: removes what `copied` proves and takes over its outcome.
@@ -2078,17 +2142,18 @@ fn left_its_place(source: &VPath, removed: &[VPath]) -> bool {
         .iter()
         .any(|done| source.path().starts_with(done.path()))
 }
-/// The new files and links among `created` whose source is not below anything `removed`.
+/// The new files and links among `created` whose source is not below anything `removed`,
+/// each with that source.
 pub(crate) fn kept_copies(
     created: &[(VPath, VPath)],
     created_dirs: &[crate::vfs::CreatedDir],
     removed: &[VPath],
-) -> Vec<VPath> {
+) -> Vec<(VPath, VPath)> {
     let folders: std::collections::HashSet<_> = created_dirs.iter().map(|dir| &dir.path).collect();
     created
         .iter()
         .filter(|(source, target)| !folders.contains(target) && !left_its_place(source, removed))
-        .map(|(_, target)| target.clone())
+        .cloned()
         .collect()
 }
 /// What copying one moved item left to remove.

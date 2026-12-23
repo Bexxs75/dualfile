@@ -160,8 +160,18 @@ struct Record {
     items: Vec<Item>,
     created_dirs: Vec<CreatedDir>,
     restore_dirs: HashMap<VPath, RestoreDir>,
-    kept_copies: Vec<VPath>,
+    /// Source and copy of what a move left in both places, as they were right after it.
+    kept_copies: Vec<(VPath, VPath, [Option<Stamp>; 2])>,
 }
+/// Inode, size and time of a local entry, enough to see that it is still the same one.
+type Stamp = (u64, u64, u64, i64, i64);
+fn stamp(path: &VPath) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path.path()).ok()?;
+    let (size, time) = (meta.size(), (meta.mtime(), meta.mtime_nsec()));
+    Some((meta.dev(), meta.ino(), size, time.0, time.1))
+}
+
 fn present_record(record: &Record) -> UndoEntry {
     let mut entry = record.entry.clone();
     if entry.blocked.is_some() && record.items.is_empty() {
@@ -519,8 +529,16 @@ impl UndoJournal {
         }
         Ok(Some(id))
     }
-    /// `copies`: what a partly failed move `id` copied without removing the source.
-    pub fn note_kept_copies(&self, id: UndoId, copies: Vec<VPath>) {
+    /// `copies`: the sources a partly failed move `id` could not remove, each with its copy.
+    /// Call it right after the move: both are remembered as they are now.
+    pub fn note_kept_copies(&self, id: UndoId, copies: Vec<(VPath, VPath)>) {
+        let copies = copies
+            .into_iter()
+            .map(|(source, copy)| {
+                let seen = [stamp(&source), stamp(&copy)];
+                (source, copy, seen)
+            })
+            .collect();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(record) = state.records.iter_mut().find(|r| r.entry.id == id) {
             record.kept_copies = copies;
@@ -698,8 +716,15 @@ impl UndoJournal {
             }
         }
         record.entry.undone = report.remaining.is_empty() && !report.cancelled;
-        let lies = |path: &&VPath| std::fs::symlink_metadata(path.path()).is_ok();
-        report.kept_copies = record.kept_copies.iter().filter(lies).cloned().collect();
+        // Only what is certain: both still are what the move left.
+        report.kept_copies = record
+            .kept_copies
+            .iter()
+            .filter(|(source, copy, seen)| {
+                seen.iter().all(Option::is_some) && [stamp(source), stamp(copy)] == *seen
+            })
+            .map(|(_, copy, _)| copy.clone())
+            .collect();
         Ok(report)
     }
 }
@@ -823,6 +848,8 @@ fn move_back(
     let reason = match report.failed.into_iter().next() {
         // Something new lies in the folder at the target.
         Some((_, Error::DirectoryNotEmpty(_))) => UndoError::Partial,
+        // Another drive is mounted in it: that one stays where it is.
+        Some((_, Error::MountPoint(_))) => UndoError::Partial,
         Some((_, Error::SourceRetained(_))) => UndoError::Retained,
         Some((_, Error::PermissionDenied(_))) => UndoError::Denied,
         Some((_, Error::Io { source, .. }))

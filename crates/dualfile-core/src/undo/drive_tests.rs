@@ -221,9 +221,9 @@ fn a_cancelled_undo_removes_nothing_and_can_be_repeated() {
     };
     let result = m.undo(hooks, &job);
     assert!(result.cancelled);
-    assert!(result.failed.is_empty(), "{:?}", result.failed);
-    // The copy that was not read back to its end is gone again.
-    assert!(!m.here("a").exists());
+    // The copy that was not read back to its end stays: nothing is deleted on a mere guess.
+    assert_eq!(result.failed, [(m.target.clone(), UndoError::Partial)]);
+    let copy = fs::metadata(m.here("a")).unwrap().ino();
     assert_eq!(result.remaining, std::slice::from_ref(&m.target));
     assert!(!m.undone());
     assert_eq!(fs::read(m.there("a")).unwrap(), b"alpha");
@@ -233,6 +233,78 @@ fn a_cancelled_undo_removes_nothing_and_can_be_repeated() {
     assert!(m.undone() && !m.target.path().exists());
     assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha");
     assert_eq!(fs::read(m.here("b")).unwrap(), b"beta");
+    // It was compared with the one at the target, not written a second time.
+    assert_eq!(fs::metadata(m.here("a")).unwrap().ino(), copy);
+}
+
+#[test]
+fn what_someone_wrote_into_a_copy_before_its_check_was_cancelled_is_kept() {
+    use std::io::Write;
+    let m = Moved::new(|_| {});
+    let job = JobHandle::silent();
+    let stop = job.clone();
+    let hooks = crate::safe_remove::Hooks {
+        published: Some(std::rc::Rc::new(move |path| {
+            let mut file = fs::OpenOptions::new().append(true).open(path.path());
+            file.as_mut().unwrap().write_all(b" and mine").unwrap();
+            stop.cancel()
+        })),
+        ..Default::default()
+    };
+    assert!(m.undo(hooks, &job).cancelled);
+    assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha and mine");
+    assert_eq!(fs::read(m.there("a")).unwrap(), b"alpha");
+    // The two differ, so repeating it keeps both.
+    let result = m.undo(Default::default(), &JobHandle::silent());
+    let reasons: Vec<_> = result.failed.iter().map(|(_, reason)| *reason).collect();
+    assert_eq!(reasons, [UndoError::Retained, UndoError::Partial]);
+    assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha and mine");
+    assert_eq!(fs::read(m.there("a")).unwrap(), b"alpha");
+    assert_eq!(fs::read(m.here("b")).unwrap(), b"beta");
+}
+
+#[test]
+fn a_file_that_changed_while_it_was_copied_back_goes_with_the_next_attempt() {
+    let m = Moved::new(|_| {});
+    let hooks = crate::safe_remove::Hooks {
+        reading: Some(std::rc::Rc::new(move |path| {
+            if path.path().ends_with("a") {
+                fs::write(path.path(), "alpha, newer").unwrap();
+            }
+        })),
+        ..Default::default()
+    };
+    let result = m.undo(hooks, &JobHandle::silent());
+    let reasons: Vec<_> = result.failed.iter().map(|(_, reason)| *reason).collect();
+    assert_eq!(reasons, [UndoError::Retained, UndoError::Partial]);
+    assert_eq!(fs::read(m.there("a")).unwrap(), b"alpha, newer");
+    let copy = fs::metadata(m.here("a")).unwrap().ino();
+    // Both are compared again: they match, so the one at the target may go.
+    let result = m.undo(Default::default(), &JobHandle::silent());
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert!(m.undone() && !m.target.path().exists());
+    assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha, newer");
+    assert_eq!(fs::metadata(m.here("a")).unwrap().ino(), copy);
+}
+
+#[test]
+fn copies_that_differed_and_match_again_go_with_the_next_attempt() {
+    let m = Moved::new(|_| {});
+    let changing = m.there("a");
+    let hooks = crate::safe_remove::Hooks {
+        before_check: Some(std::rc::Rc::new(move |path| {
+            if path.path().ends_with("a") {
+                fs::write(&changing, "alpha and more").unwrap();
+            }
+        })),
+        ..Default::default()
+    };
+    assert!(!m.undo(hooks, &JobHandle::silent()).failed.is_empty());
+    fs::write(m.here("a"), "alpha and more").unwrap();
+    let result = m.undo(Default::default(), &JobHandle::silent());
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert!(m.undone() && !m.target.path().exists());
+    assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha and more");
 }
 
 #[test]
@@ -304,7 +376,9 @@ fn a_cancelled_undo_says_what_lies_in_both_places() {
     assert_eq!(result.failed, [(m.target.clone(), UndoError::Partial)]);
     assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha");
     assert_eq!(fs::read(m.there("a")).unwrap(), b"alpha");
-    assert!(!m.here("b").exists());
+    // Its check was cancelled: it stays, as does the one at the target.
+    assert_eq!(fs::read(m.here("b")).unwrap(), b"beta");
+    assert_eq!(fs::read(m.there("b")).unwrap(), b"beta");
     let copy = fs::metadata(m.here("a")).unwrap().ino();
     let result = m.undo(Default::default(), &JobHandle::silent());
     assert!(result.failed.is_empty(), "{:?}", result.failed);
@@ -472,7 +546,8 @@ fn a_partly_failed_move_says_that_copies_lie_in_both_places() {
     assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
     assert!(tmp.path().join("in/tree/locked/x").exists());
     let kept = p(tmp.path().join("out/tree/locked/x"));
-    assert_eq!(report.kept_copies, [kept]);
+    let left = p(tmp.path().join("in/tree/locked/x"));
+    assert_eq!(report.kept_copies, [(left, kept)]);
     let source = p(tmp.path().join("in/tree"));
     assert_eq!(report.warnings, [(source, "partlyMoved".to_owned())]);
 }
@@ -564,4 +639,122 @@ fn what_an_earlier_attempt_brought_back_is_remembered_over_a_cancelled_one() {
     assert!(m.undone() && !m.target.path().exists());
     assert_eq!(fs::metadata(m.here("b")).unwrap().ino(), copy);
     assert_eq!(fs::read(m.here("0-new")).unwrap(), b"new");
+}
+
+/// Runs the calling test once more in a user and mount namespace of its own, where it may
+/// mount. Says whether this already is that run; where such namespaces are off, it is skipped.
+fn in_namespace(test: &str) -> bool {
+    use std::process::Command;
+    if std::env::var_os("DUALFILE_TEST_NAMESPACE").is_some() {
+        return true;
+    }
+    let unshare = || {
+        let mut command = Command::new("unshare");
+        command.arg("-Urm");
+        command
+    };
+    if !unshare().arg("true").status().is_ok_and(|s| s.success()) {
+        eprintln!("übersprungen: keine eigenen Namensräume ({test})");
+        return false;
+    }
+    let status = unshare()
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("DUALFILE_TEST_NAMESPACE", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{test} im eigenen Namensraum");
+    false
+}
+/// Another drive at `path`, holding one file `x`.
+fn mount_drive(path: &Path) {
+    let mount = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "none"])
+        .arg(path)
+        .status();
+    assert!(mount.unwrap().success());
+    fs::write(path.join("x"), "chi").unwrap();
+}
+/// What `x` on that drive holds now; the drive goes, so that the folders can be cleared.
+fn unmount_drive(path: &Path) -> Option<Vec<u8>> {
+    let content = fs::read(path.join("x")).ok();
+    let unmount = std::process::Command::new("umount").arg(path).status();
+    assert!(unmount.unwrap().success());
+    content
+}
+
+#[test]
+fn a_move_takes_nothing_out_of_a_drive_mounted_inside_the_folder() {
+    if !in_namespace(
+        "undo::drive_tests::a_move_takes_nothing_out_of_a_drive_mounted_inside_the_folder",
+    ) {
+        return;
+    }
+    let (home, other) = two_drives();
+    let source = p(home.path().join("tree"));
+    let stick = source.path().join("stick");
+    fs::create_dir_all(&stick).unwrap();
+    fs::write(source.path().join("a"), "alpha").unwrap();
+    mount_drive(&stick);
+    let report = move_across(std::slice::from_ref(&source), other.path());
+    assert_eq!(unmount_drive(&stick).unwrap(), b"chi");
+    assert!(!other.path().join("tree/stick").exists());
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    assert_eq!(report.failed[0].0, p(&stick));
+    assert!(matches!(report.failed[0].1, Error::MountPoint(_)));
+    // Everything else has moved; nothing lies in both places.
+    assert!(stick.is_dir() && !source.path().join("a").exists());
+    assert_eq!(fs::read(other.path().join("tree/a")).unwrap(), b"alpha");
+    assert!(report.warnings.is_empty() && report.kept_copies.is_empty());
+}
+
+#[test]
+fn undo_takes_nothing_out_of_a_drive_mounted_into_the_moved_folder_since() {
+    if !in_namespace(
+        "undo::drive_tests::undo_takes_nothing_out_of_a_drive_mounted_into_the_moved_folder_since",
+    ) {
+        return;
+    }
+    let m = Moved::new(|_| {});
+    fs::create_dir(m.there("stick")).unwrap();
+    mount_drive(&m.there("stick"));
+    let result = m.undo(Default::default(), &JobHandle::silent());
+    assert_eq!(unmount_drive(&m.there("stick")).unwrap(), b"chi");
+    assert!(!m.here("stick").exists());
+    assert_eq!(result.failed, [(m.target.clone(), UndoError::Partial)]);
+    assert!(!m.undone());
+    // Everything else is back; nothing lies in both places.
+    assert_eq!(fs::read(m.here("a")).unwrap(), b"alpha");
+    assert!(m.there("stick").is_dir() && !m.there("a").exists());
+    // Without the drive the rest follows.
+    let result = m.undo(Default::default(), &JobHandle::silent());
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert!(m.undone() && !m.target.path().exists());
+}
+
+#[test]
+fn a_kept_copy_is_only_mentioned_while_both_are_what_the_move_left() {
+    for original_goes in [false, true] {
+        let (tmp, report) = partly_moved(ops::MoveStrategy::ForceCopy);
+        let moved = (
+            p(tmp.path().join("in/tree/a")),
+            p(tmp.path().join("out/tree/a")),
+        );
+        let journal = UndoJournal::new();
+        let id = journal.record_move(&[moved], false).unwrap().unwrap();
+        journal.note_kept_copies(id, report.kept_copies);
+        if original_goes {
+            fs::remove_file(tmp.path().join("in/tree/locked/x")).unwrap();
+        } else {
+            // Something else lies under the name of the copy now.
+            set_mode(&tmp.path().join("out/tree/locked"), 0o700);
+            fs::write(tmp.path().join("out/tree/locked/y"), "other").unwrap();
+            let copy = tmp.path().join("out/tree/locked/x");
+            fs::rename(tmp.path().join("out/tree/locked/y"), copy).unwrap();
+        }
+        let result = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        assert_eq!(result.kept_copies, [], "{original_goes}");
+        set_mode(&tmp.path().join("out/tree/locked"), 0o700);
+    }
 }

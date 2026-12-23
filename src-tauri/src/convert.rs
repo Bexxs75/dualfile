@@ -210,6 +210,7 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::ChangedSincePlan(_) => "changedSincePlan",
         Error::LinkTargetUnsupported(_) => "linkTarget",
         Error::SourceRetained(_) => "sourceRetained",
+        Error::MountPoint(_) => "mountPoint",
         Error::IncompletePlan => "incompletePlan",
         Error::RenameLeftover(_) => "renameLeftover",
         Error::Io { .. } => "io",
