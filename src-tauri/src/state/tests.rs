@@ -2641,10 +2641,10 @@ fn only_the_checked_local_program_is_started() {
     f.dir("in");
     let tool = script("in/tool");
     let program = f.state.program_check(&tool).unwrap().unwrap();
-    let kind = |path: &str, token: &str| f.state.program_run(path, token).unwrap_err().kind;
+    let kind = |path: &str, token: &str| f.state.program_run(path, token, false).unwrap_err().kind;
     assert_eq!(kind(&tool, "1:2:3"), "runChanged");
     assert!(!Path::new(&f.p("in/out")).exists());
-    f.state.program_run(&tool, &program.token).unwrap();
+    f.state.program_run(&tool, &program.token, false).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while f.read("in/out") != "started\n" {
         assert!(std::time::Instant::now() < end, "did not run");

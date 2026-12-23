@@ -2,8 +2,9 @@
 //! No shell is involved and nothing but the file itself is passed on.
 use crate::external_tool::{spawn_detached, tool_env_of_process};
 use crate::helpers::is_executable_file;
+use std::fs::{File, Metadata, Permissions};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +20,8 @@ pub enum ProgramKind {
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 pub struct Program {
     pub kind: ProgramKind,
+    /// Whether the file may be started as it is; otherwise the user has to agree to the change.
+    pub executable: bool,
     /// Stands for exactly this file with this content; opaque to the UI.
     pub token: String,
 }
@@ -27,6 +30,12 @@ pub struct Program {
 pub enum RunError {
     /// Not the file that was checked any more, or no program any more.
     Changed,
+    /// The permission is missing and nobody agreed to add it.
+    NotExecutable,
+    /// The permission could not be added (another owner, or a file system without it).
+    Permission(String),
+    /// The drive does not allow starting programs (`noexec`).
+    Drive,
     /// The file is there, but the interpreter or loader it names is not.
     Interpreter,
     /// Not a program for this system.
@@ -66,25 +75,88 @@ fn kind_of(head: &[u8]) -> Option<ProgramKind> {
     matches!(kind, 2 | 3).then_some(ProgramKind::Binary)
 }
 
-/// The program at `path` (links followed), or `None` if the file is to be opened normally. The
-/// permission alone says nothing on FAT, NTFS or SMB, so the content has to match as well.
-pub fn check(path: &Path) -> Option<Program> {
-    inspect(path).map(|(program, _)| program)
+/// Whether an ELF file without the permission says itself that it is a program: an AppImage, a
+/// file with a fixed address or a loader, or a static position-independent program. Everything
+/// else of that type is a library or a plugin.
+fn declares_program(file: &File, head: &[u8]) -> bool {
+    if matches!(head.get(8..11), Some(b"AI\x01" | b"AI\x02")) {
+        return true;
+    }
+    if head[16..18] == [2, 0] || head[16..18] == [0, 2] {
+        return true;
+    }
+    // From here on only what runs on our systems: 64 bit, little endian.
+    if head.len() < 64 || head[4..6] != [2, 1] {
+        return false;
+    }
+    let number = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .rev()
+            .fold(0u64, |value, byte| value << 8 | u64::from(*byte))
+    };
+    let read = |at: u64, size: usize| {
+        let mut data = vec![0; size];
+        file.read_exact_at(&mut data, at).ok().map(|()| data)
+    };
+    let table = number(&head[32..40]);
+    let (size, count) = (number(&head[54..56]), number(&head[56..58]));
+    (0..count.min(128)).any(|index| {
+        let entry = table.checked_add(index * size);
+        let Some(entry) = entry.and_then(|at| read(at, 56)) else {
+            return false;
+        };
+        match number(&entry[..4]) {
+            // PT_INTERP
+            3 => true,
+            // PT_DYNAMIC with DT_FLAGS_1 and DF_1_PIE
+            2 => read(
+                number(&entry[8..16]),
+                number(&entry[32..40]).min(1 << 16) as usize,
+            )
+            .is_some_and(|dynamic| {
+                dynamic.as_chunks::<16>().0.iter().any(|pair| {
+                    number(&pair[..8]) == 0x6fff_fffb && number(&pair[8..]) & 0x0800_0000 != 0
+                })
+            }),
+            _ => false,
+        }
+    })
 }
 
-/// `check` together with the real path of the file that was looked at.
-fn inspect(path: &Path) -> Option<(Program, PathBuf)> {
+/// The program at `path` (links followed), or `None` if the file is to be opened normally. The
+/// permission alone says nothing on FAT, NTFS or SMB, so the content has to match as well.
+/// Binaries are also found without the permission: downloads never have it.
+pub fn check(path: &Path) -> Option<Program> {
+    inspect(path).map(|found| found.program)
+}
+
+/// `check` together with the file that was looked at.
+struct Found {
+    program: Program,
+    real: PathBuf,
+    file: File,
+    meta: Metadata,
+}
+
+fn inspect(path: &Path) -> Option<Found> {
     let real = path.canonicalize().ok()?;
-    if excluded(path) || excluded(&real) || !is_executable_file(&real) {
+    if excluded(path) || excluded(&real) {
         return None;
     }
     // Opens without following links or waiting for a pipe.
     let file = crate::scan_fs::open_file(&real).ok()?;
     let meta = file.metadata().ok()?;
     let mut head = Vec::new();
-    file.take(256).read_to_end(&mut head).ok()?;
+    (&file).take(256).read_to_end(&mut head).ok()?;
+    let kind = kind_of(&head)?;
+    let executable = is_executable_file(&real);
+    if !executable && (kind == ProgramKind::Script || !declares_program(&file, &head)) {
+        return None;
+    }
     let program = Program {
-        kind: kind_of(&head)?,
+        kind,
+        executable,
         token: format!(
             "{}:{}:{}:{}.{}:{}.{}:{:o}",
             meta.dev(),
@@ -97,21 +169,57 @@ fn inspect(path: &Path) -> Option<(Program, PathBuf)> {
             meta.mode()
         ),
     };
-    Some((program, real))
+    Some(Found {
+        program,
+        real,
+        file,
+        meta,
+    })
+}
+
+/// Adds the permission for the owner to exactly the file that was looked at, never by its path.
+fn make_executable(path: &Path, found: Found) -> Result<Found, RunError> {
+    let failed = |error: std::io::Error| RunError::Permission(error.to_string());
+    let drive = rustix::fs::fstatvfs(&found.file).map_err(|error| failed(error.into()))?;
+    if drive.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC) {
+        return Err(RunError::Drive);
+    }
+    let mode = found.meta.mode() & 0o7777 | 0o100;
+    found
+        .file
+        .set_permissions(Permissions::from_mode(mode))
+        .map_err(failed)?;
+    // The change itself renews ctime and mode; everything else has to be as before.
+    let same = |m: &Metadata| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec());
+    let now = inspect(path)
+        .filter(|now| same(&now.meta) == same(&found.meta))
+        .ok_or(RunError::Changed)?;
+    if !now.program.executable {
+        // Some file systems accept the change without keeping it.
+        return Err(failed(std::io::ErrorKind::Unsupported.into()));
+    }
+    Ok(now)
 }
 
 /// Starts the program `check` returned `token` for, in its folder and without arguments. It runs
-/// on its own; only its first moment is watched.
+/// on its own; only its first moment is watched. With `consent` the permission to run it is
+/// added first if it is missing.
 ///
 /// The real path is started, so a link cannot lead elsewhere any more. The kernel still opens
 /// that path once more right after this last check. Starting the open descriptor instead would
 /// not help scripts, whose interpreter needs a path, and would break programs handled by a
 /// binfmt interpreter (AppImageLauncher, qemu), which only gets `/proc/self/fd/N`.
-pub fn run(path: &Path, token: &str) -> Result<(), RunError> {
-    let (_, real) = inspect(path)
-        .filter(|(program, _)| program.token == token)
+pub fn run(path: &Path, token: &str, consent: bool) -> Result<(), RunError> {
+    let mut found = inspect(path)
+        .filter(|found| found.program.token == token)
         .ok_or(RunError::Changed)?;
-    let mut command = Command::new(real);
+    if !found.program.executable {
+        if !consent {
+            return Err(RunError::NotExecutable);
+        }
+        found = make_executable(path, found)?;
+    }
+    let mut command = Command::new(found.real);
     command.arg0(path);
     tool_env_of_process().apply(&mut command);
     command.current_dir(path.parent().unwrap_or(Path::new("/")));
@@ -133,7 +241,6 @@ pub fn run(path: &Path, token: &str) -> Result<(), RunError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
 
     /// Written by a child: a parallel test forking here would inherit our writable descriptor,
@@ -167,7 +274,7 @@ mod tests {
         }
     }
     fn run_now(path: &Path) -> Result<(), RunError> {
-        run(path, &check(path).expect("a program").token)
+        run(path, &check(path).expect("a program").token, false)
     }
 
     #[test]
@@ -185,8 +292,7 @@ mod tests {
             kind("env", "755", "#! /usr/bin/env python3\\n"),
             Some(Script)
         );
-        // Without the permission nothing changes.
-        assert_eq!(kind("tool-644", "644", &exec), None);
+        // Scripts without the permission are documents.
         assert_eq!(kind("script-644", "644", "#!/bin/sh\\n"), None);
         // On FAT, NTFS and SMB every file carries the permission: the content decides.
         assert_eq!(kind("notes.txt", "777", "echo hello\\n"), None);
@@ -261,7 +367,7 @@ mod tests {
             .status()
             .unwrap();
         std::fs::rename(&other, &path).unwrap();
-        assert_eq!(run(&path, &asked), Err(RunError::Changed));
+        assert_eq!(run(&path, &asked, false), Err(RunError::Changed));
 
         // Written into the same file, time put back.
         let path = file(dir.path(), "tool2", "755", body);
@@ -275,7 +381,7 @@ mod tests {
             .unwrap()
             .set_modified(old)
             .unwrap();
-        assert_eq!(run(&path, &asked), Err(RunError::Changed));
+        assert_eq!(run(&path, &asked, false), Err(RunError::Changed));
 
         // A link that points elsewhere now.
         let link = dir.path().join("link");
@@ -284,14 +390,14 @@ mod tests {
         let asked = check(&link).unwrap().token;
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert_eq!(run(&link, &asked), Err(RunError::Changed));
+        assert_eq!(run(&link, &asked, false), Err(RunError::Changed));
 
         // The permission was taken away, or the file is gone.
         let asked = check(&good).unwrap().token;
         std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(run(&good, &asked), Err(RunError::Changed));
+        assert_eq!(run(&good, &asked, false), Err(RunError::Changed));
         std::fs::remove_file(&good).unwrap();
-        assert_eq!(run(&good, &asked), Err(RunError::Changed));
+        assert_eq!(run(&good, &asked, false), Err(RunError::Changed));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!dir.path().join("evil").exists() && !dir.path().join("good").exists());
     }
@@ -324,6 +430,110 @@ mod tests {
         run_now(&link).unwrap();
         assert!(!folder.join("evil").exists());
         wait_for(&folder.join("good"));
+    }
+
+    /// A copy without the permission; written by a child, see `file`.
+    fn plain_copy(dir: &Path, name: &str, source: &Path) -> PathBuf {
+        let path = dir.join(name);
+        let status = Command::new("/bin/sh")
+            .args(["-c", "cat \"$1\" > \"$2\" && chmod 640 \"$2\"", "sh"])
+            .args([source, &path])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        path
+    }
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_program_without_the_permission_is_recognised_by_its_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let found = |path: &Path| check(path).map(|p| (p.kind, p.executable));
+        let offered = Some((ProgramKind::Binary, false));
+        let tool = plain_copy(dir.path(), "tool", Path::new("/bin/true"));
+        assert_eq!(found(&tool), offered);
+        assert_eq!(
+            found(&file(dir.path(), "old", "644", &elf("\\02"))),
+            offered
+        );
+        // Both AppImage types, whatever the name; the runtime may be a static program.
+        for (name, version) in [("a.AppImage", "1"), ("b", "2")] {
+            let head = elf("\\03").replacen(
+                "\\01\\01\\0\\0\\0\\0",
+                &format!("\\01\\01\\0AI\\0{version}"),
+                1,
+            );
+            assert_eq!(found(&file(dir.path(), name, "644", &head)), offered);
+        }
+        // A static, position-independent program names no loader but says what it is.
+        let elf64 = |flags: u64| {
+            let mut data = vec![0u8; 0x100];
+            data[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            data[16] = 3;
+            data[32] = 64;
+            data[54] = 56;
+            data[56] = 1;
+            data[64] = 2;
+            data[72] = 0x80;
+            data[96] = 32;
+            data[0x80..0x88].copy_from_slice(&0x6fff_fffb_u64.to_le_bytes());
+            data[0x88..0x90].copy_from_slice(&flags.to_le_bytes());
+            data
+        };
+        let pie = dir.path().join("static");
+        std::fs::write(&pie, elf64(0x0800_0000)).unwrap();
+        assert_eq!(found(&pie), offered);
+        // Libraries and plugins, also under a harmless name, and the name alone.
+        let plugin = dir.path().join("plugin");
+        std::fs::write(&plugin, elf64(0)).unwrap();
+        assert_eq!(found(&plugin), None);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let library = maps
+            .lines()
+            .filter_map(|line| line.split_whitespace().last())
+            .find(|path| path.contains("libgcc_s"))
+            .unwrap();
+        let library = Path::new(library);
+        assert_eq!(found(&plain_copy(dir.path(), "module", library)), None);
+        assert_eq!(found(&plain_copy(dir.path(), "x.so", library)), None);
+        let fake = file(dir.path(), "fake.AppImage", "644", "just text\\n");
+        assert_eq!(found(&fake), None);
+        // Nothing of this changed a file.
+        assert_eq!(mode(&tool), 0o640);
+    }
+
+    #[test]
+    fn the_permission_is_added_only_after_consent_and_only_for_the_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        // Ends with 1, which proves that it ran.
+        let path = plain_copy(dir.path(), "tool", Path::new("/bin/false"));
+        let token = check(&path).unwrap().token;
+        assert_eq!(run(&path, &token, false), Err(RunError::NotExecutable));
+        assert_eq!(mode(&path), 0o640);
+        assert_eq!(
+            run(&path, &token, true),
+            Err(RunError::Ended("Code 1".into()))
+        );
+        assert_eq!(mode(&path), 0o740);
+        assert!(check(&path).unwrap().executable);
+    }
+
+    #[test]
+    fn a_file_replaced_after_the_question_keeps_its_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = plain_copy(dir.path(), "asked", Path::new("/bin/true"));
+        let other = plain_copy(dir.path(), "other", Path::new("/bin/false"));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&asked, &link).unwrap();
+        let token = check(&link).unwrap().token;
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert_eq!(run(&link, &token, true), Err(RunError::Changed));
+        std::fs::rename(&other, &asked).unwrap();
+        assert_eq!(run(&asked, &token, true), Err(RunError::Changed));
+        assert_eq!(mode(&asked), 0o640);
     }
 
     #[test]

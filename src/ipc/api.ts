@@ -208,8 +208,8 @@ export interface DualfileApi extends SystemApi {
   openExternal(path: string): Promise<void>; // nur xdg-open
   /** Lokale Datei, die sich starten lässt? `null`: ganz normal öffnen. */
   programCheck(path: string): Promise<import("./types").Program | null>;
-  /** Startet genau den geprüften Stand der Datei in ihrem Ordner, ohne Argumente (`run…`-Fehler). */
-  programRun(path: string, token: string): Promise<void>;
+  /** Startet genau den geprüften Stand der Datei in ihrem Ordner, ohne Argumente (`run…`-Fehler). `makeExecutable`: Der Nutzer hat zugestimmt, das fehlende Ausführen-Recht zu ergänzen. */
+  programRun(path: string, token: string, makeExecutable: boolean): Promise<void>;
   /** Öffnet eine https-Adresse im Standardbrowser. */
   openUrl(url: string): Promise<void>;
   logInfo(): Promise<import("./types").LogInfo>;

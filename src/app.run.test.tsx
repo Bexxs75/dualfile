@@ -6,10 +6,10 @@ import type { Program } from "./ipc/types";
 import { archiveRootOf } from "./state/paths";
 import { DOCS, DOWNLOADS, setupApp, type SetupOptions } from "./test-utils";
 
-const program: Program = { kind: "binary", token: "stand-1" };
+const program: Program = { kind: "binary", executable: true, token: "stand-1" };
 
 async function setup(options: SetupOptions = {}, found: Program | null = program) {
-  const run = vi.fn<(path: string, token: string) => Promise<void>>(async () => {});
+  const run = vi.fn<(path: string, token: string, makeExecutable: boolean) => Promise<void>>(async () => {});
   const open = vi.fn<(path: string) => Promise<void>>(async () => {});
   const check = vi.fn<(path: string) => Promise<Program | null>>(async () => found);
   const app = await setupApp({ left: DOCS, right: DOWNLOADS, ...options, wrap: api => ({ ...api, programCheck: check, programRun: run, openExternal: open }) });
@@ -28,7 +28,7 @@ test("double click asks first: the dialog names the file, Cancel has the focus, 
   expect(within(box).getByRole("button", { name: "Abbrechen" })).toHaveFocus();
   expect(app.run).not.toHaveBeenCalled();
   await app.user.click(within(box).getByRole("button", { name: "Starten" }));
-  await waitFor(() => expect(app.run.mock.calls).toEqual([[app.path, "stand-1"]]));
+  await waitFor(() => expect(app.run.mock.calls).toEqual([[app.path, "stand-1", false]]));
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(app.open).not.toHaveBeenCalled();
   await waitFor(() => expect(app.toasts().join()).toContain(`„${app.name}“ gestartet`));
@@ -189,4 +189,35 @@ test("a search hit behind a link stays blocked if the tab changes while the link
   await settle();
   expect(app.run).not.toHaveBeenCalled();
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+const download: Program = { ...program, executable: false };
+
+test.each([true, false])("a program without the permission always asks, says what will change and does it only on consent (confirmRun %s)", async confirmRun => {
+  const app = await setup({ settings: { confirmRun } }, download);
+  await app.user.click(app.row(0, app.name));
+  await app.user.keyboard("{Enter>}");
+  const box = await dialog();
+  expect(box).toHaveTextContent(`„${app.name}“ ausführbar machen und starten?`);
+  expect(box).toHaveTextContent("Ausführen-Recht");
+  expect(within(box).getByRole("button", { name: "Abbrechen" })).toHaveFocus();
+  await app.user.keyboard("{/Enter}{Enter}");
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(app.run).not.toHaveBeenCalled();
+  await app.user.dblClick(app.row(0, app.name));
+  await app.user.click(within(await dialog()).getByRole("button", { name: "Mit Standardprogramm öffnen" }));
+  await waitFor(() => expect(app.open).toHaveBeenCalledWith(app.path));
+  expect(app.run).not.toHaveBeenCalled();
+  await app.user.dblClick(app.row(0, app.name));
+  await app.user.click(within(await dialog()).getByRole("button", { name: "Ausführbar machen und starten" }));
+  await waitFor(() => expect(app.run.mock.calls).toEqual([[app.path, "stand-1", true]]));
+});
+
+test.each([["runPermission", "Operation not permitted", "Operation not permitted"], ["runDrive", "", "noexec"], ["runNotExecutable", "", "Ausführen-Recht"]])("a permission that cannot be added is explained (%s)", async (kind, reason, text) => {
+  const app = await setup({}, download);
+  app.run.mockRejectedValue(new CoreError(reason, kind));
+  await app.user.dblClick(app.row(0, app.name));
+  await app.user.click(within(await dialog()).getByRole("button", { name: /starten/i }));
+  await waitFor(() => expect(app.toasts().join()).toContain(text));
+  expect(app.toasts().join()).not.toContain("Unbekannter Fehler");
 });

@@ -771,7 +771,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       // Inzwischen woanders oder in einem Dialog: weder eine Frage darüberlegen noch etwas starten.
       const now = activeTabOf(get(), w);
       if (disposed || get().dialog || now.identity !== tab.identity || now.path !== tab.path) return true;
-      if (get().settings.confirmRun !== false) dispatch({ type: "dialog", dialog: { kind: "runProgram", path, program } });
+      // Ein fehlendes Ausführen-Recht ergänzt Dualfile nie ungefragt.
+      if (get().settings.confirmRun !== false || !program.executable) dispatch({ type: "dialog", dialog: { kind: "runProgram", path, program } });
       else await startProgram(path, program);
     } catch (error) {
       toast(describeError(error, { name: baseName(path) }), "error");
@@ -782,7 +783,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function startProgram(path: string, program: Program): Promise<void> {
-    await api.programRun(path, program.token);
+    await api.programRun(path, program.token, !program.executable);
     toast(tr("run.started", { name: baseName(path) }));
   }
 
