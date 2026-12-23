@@ -83,6 +83,7 @@ export function JobsPanel() {
               ) : null}
               {job.state === "running" && job.bytesPerSecond > 0 ? <span>{tr("jobs.speed", { speed: formatBytes(job.bytesPerSecond, language) })}</span> : null}
             </div>
+            {finished && job.warnings.some(warning => warning.message === "partlyMoved") ? <p className="job-note">{tr("jobs.bothPlaces")}</p> : null}
             {failedText ? (
               <details className="job-errors" open={finished}>
                 <summary>{job.nameProblemCount

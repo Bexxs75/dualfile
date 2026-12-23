@@ -1197,12 +1197,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (disposed) return;
       dispatch({ type: "undoState", patch: { undoResults: { ...get().undoResults, [entry.id]: result } } });
       const summary = formatJobPresentation({ undo: result }, tr).counter;
-      toast([summary, result.cancelled ? tr("undo.cancelled") : "", ...[...new Set(result.errors)].map((error) => tr(`undoError.${error}`))].filter(Boolean).join(". "), result.errors.length ? "error" : "info");
+      toast([summary, result.cancelled ? tr("undo.cancelled") : "", ...[...new Set(result.errors)].map((error) => tr(`undoError.${error}`)), result.keptCopies > 0 ? tr("undo.keptCopies", { count: result.keptCopies }) : ""].filter(Boolean).join(". "), result.errors.length ? "error" : "info");
       await refreshHistory();
-      if (result.done) await Promise.all([reload(0), reload(1)]);
+      // A failed or cancelled undo across drives may have copied entries back all the same.
+      if (result.done || result.errors.length || result.cancelled) await Promise.all([reload(0), reload(1)]);
     } catch {
       if (!disposed) {
-        dispatch({ type: "undoState", patch: { undoResults: { ...get().undoResults, [entry.id]: { jobId: 0, ok: false, done: 0, remaining: 0, cancelled: false, errors: ["io"], items: [], more: 0, removedDirs: 0 } } } });
+        dispatch({ type: "undoState", patch: { undoResults: { ...get().undoResults, [entry.id]: { jobId: 0, ok: false, done: 0, remaining: 0, cancelled: false, errors: ["io"], items: [], more: 0, removedDirs: 0, keptCopies: 0 } } } });
         toast(tr("undoError.io"), "error");
       }
     } finally {
@@ -2096,7 +2097,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         if (["done", "failed", "cancelled"].includes(status.state)) rememberedErrors.delete(status.id);
         if (status.state === "done") { void refreshPlaces(); trashChanged(); }
         if (isFinished(status.state) && status.warnings.some(w => w.message === "webdavFoldersKept")) toast(tr("toast.webdavFoldersKept"));
-        if (status.state === "done" && status.failed.length === 0) {
+        // What lies in both places has to stay readable until the user closes the job.
+        if (status.state === "done" && status.failed.length === 0 && !status.warnings.some(w => w.message === "partlyMoved")) {
           later(() => dispatch({ type: "closeJob", id: status.id }), jobDismissMs);
         }
         return;

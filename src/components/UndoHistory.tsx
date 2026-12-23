@@ -44,6 +44,7 @@ export function UndoHistory() {
               })}
               {result.more > 0 ? <p>{tr("dialog.delete.more", { count: result.more })}</p> : null}
               {result.removedDirs > 0 ? <p>{tr("undo.removedDirs", { count: result.removedDirs })}</p> : null}
+              {result.keptCopies > 0 ? <p>{tr("undo.keptCopies", { count: result.keptCopies })}</p> : null}
               {result.cancelled ? <p>{tr("undo.cancelled")}</p> : null}
               {[...new Set(result.errors)].map((error) => <p key={error}>{tr(`undoError.${error}`)}</p>)}
             </div> : null}

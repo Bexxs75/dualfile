@@ -1671,7 +1671,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   };
   const runUndo = async (id: number): Promise<UndoResult> => {
     const job = newJob("Rückgängig", 0);
-    const result: UndoResult = { jobId: job.id, ok: false, done: 0, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0 };
+    const result: UndoResult = { jobId: job.id, ok: false, done: 0, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0, keptCopies: 0 };
     const record = history.find((r) => r.entry.id === id);
     if (!record) result.errors.push("notFound");
     else if (record.entry.undone) result.errors.push("alreadyUndone");

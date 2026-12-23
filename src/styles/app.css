@@ -161,7 +161,9 @@ code { font-family: var(--font-mono); font-size: .92em; }
 .job-state, .job-meta { color: var(--muted); }
 .job-meta { display: flex; flex-wrap: wrap; gap: 12px; }
 .job progress { width: 100%; height: 6px; accent-color: var(--accent); }
-.job-errors summary { cursor: pointer; color: var(--warn); }
+.job-errors summary, .job-note { color: var(--warn); }
+.job-errors summary { cursor: pointer; }
+.job-note { margin: 4px 0 0; }
 .job-errors ul { margin: 4px 0 0; padding-left: 18px; max-height: 120px; overflow: auto; }
 
 /* F-Tasten */

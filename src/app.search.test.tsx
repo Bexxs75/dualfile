@@ -447,7 +447,7 @@ describe("Befunde der Prüfung", () => {
 
   test("Rückgängig über Verlauf und Meldung ist im Such-Tab gesperrt, im normalen Fenster frei", async () => {
     const undone: number[] = [];
-    const app = await results("notizen*", "", { wrap: api => ({ ...api, undoRun: async id => { undone.push(id); return { jobId: 1, ok: true, done: 1, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0 }; } }) });
+    const app = await results("notizen*", "", { wrap: api => ({ ...api, undoRun: async id => { undone.push(id); return { jobId: 1, ok: true, done: 1, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0, keptCopies: 0 }; } }) });
     const seed = () => act(() => app.runtime.store.dispatch({ type: "undoState", patch: { history: history as never } }));
     seed();
     await act(() => app.runtime.controller.undo(7));
