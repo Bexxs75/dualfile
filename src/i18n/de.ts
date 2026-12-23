@@ -883,7 +883,7 @@ const de = {
   "itemError.linkTarget": "Das Ziel der Verknüpfung enthält Zeichen, die sich an diesem Speicherort nicht darstellen lassen. Die Verknüpfung wurde nicht übertragen.",
   "itemError.mountPoint": "Hier ist ein anderes Laufwerk eingehängt. Es bleibt, wo es ist; sein Inhalt wurde nicht verschoben.",
   "itemError.sourceRetained": "Kopie angelegt. Die Quelle bleibt, weil nicht sicher ist, dass Quelle und Kopie noch übereinstimmen.",
-  "itemError.sameEntry": "Quelle und Ziel sind dieselbe Datei, nur auf zwei Wegen geöffnet (zum Beispiel als Server-Verbindung und als eingehängter Ordner). Nichts wurde ersetzt oder gelöscht.",
+  "itemError.sameEntry": "Quelle und Ziel sind dasselbe Element, nur auf zwei Wegen geöffnet (zum Beispiel als Server-Verbindung und als eingehängter Ordner). Nichts wurde ersetzt oder gelöscht.",
   "itemError.maybeSameEntry": "Nicht ersetzt. Am Ziel liegt schon derselbe Inhalt, und es lässt sich nicht ausschließen, dass Quelle und Ziel dieselbe Datei sind. Die Quelle bleibt.",
   "itemError.verifyFailed": "Die Prüfsumme stimmt nach dem Übertragen nicht überein",
   "jobs.state.paused": "Pausiert",

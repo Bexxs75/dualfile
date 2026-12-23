@@ -604,7 +604,7 @@ export type LoadOutcome =
 
 /** Ereignisse vom Kern an die Oberfläche. */
 export type ItemErrorDecision = "skip" | "retry" | "abort";
-export interface ItemErrorInfo { jobId: number; name: string; kind: "permission" | "verifyFailed" | "io" | "disconnected"; message: string }
+export interface ItemErrorInfo { jobId: number; name: string; kind: "permission" | "verifyFailed" | "io" | "disconnected" | "sameEntry" | "maybeSameEntry"; message: string }
 
 export type CoreEvent =
   | { type: "placesChanged" }

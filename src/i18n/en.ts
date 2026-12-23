@@ -885,7 +885,7 @@ const en: Record<keyof typeof de, string> = {
   "itemError.linkTarget": "The link target contains characters that cannot be represented at this location. The link was not transferred.",
   "itemError.mountPoint": "Another drive is mounted here. It stays where it is; its content was not moved.",
   "itemError.sourceRetained": "Copied. The source was kept because it is not certain that the source and the copy still match.",
-  "itemError.sameEntry": "Source and destination are the same file, opened in two ways (for example as a server connection and as a mounted folder). Nothing was replaced or deleted.",
+  "itemError.sameEntry": "Source and destination are the same item, opened in two ways (for example as a server connection and as a mounted folder). Nothing was replaced or deleted.",
   "itemError.maybeSameEntry": "Not replaced. The destination already holds the same content, and it cannot be ruled out that source and destination are the same file. The source was kept.",
   "itemError.verifyFailed": "The checksum does not match after transfer",
 

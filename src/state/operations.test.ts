@@ -232,8 +232,8 @@ describe("Auftragsnamen und Fehlergründe aus i18n", () => {
     expect(failureReason({ path: "/p", message: "Zugriff verweigert: /p", kind: "permission" }, de)).toBe("Zugriff verweigert.");
     expect(failureReason({ path: "/p", message: "Roher Text", kind: "io" }, en)).toBe("Roher Text");
     // #154: dieselbe Datei auf zwei Wegen, in beiden Sprachen aus der festen Tabelle
-    expect(failureReason({ path: "/p", message: "Kerntext", kind: "sameEntry" }, de)).toMatch(/^Quelle und Ziel sind dieselbe Datei, nur auf zwei Wegen geöffnet/);
-    expect(failureReason({ path: "/p", message: "Kerntext", kind: "sameEntry" }, en)).toMatch(/^Source and destination are the same file, opened in two ways/);
+    expect(failureReason({ path: "/p", message: "Kerntext", kind: "sameEntry" }, de)).toMatch(/^Quelle und Ziel sind dasselbe Element, nur auf zwei Wegen geöffnet/);
+    expect(failureReason({ path: "/p", message: "Kerntext", kind: "sameEntry" }, en)).toMatch(/^Source and destination are the same item, opened in two ways/);
     expect(failureReason({ path: "/p", message: "Kerntext", kind: "maybeSameEntry" }, de)).toMatch(/^Nicht ersetzt\./);
     expect(failureReason({ path: "/p", message: "Kerntext", kind: "maybeSameEntry" }, en)).toMatch(/^Not replaced\./);
     expect(failureReason({ path: "/p", message: "Roher Text" }, en)).toBe("Roher Text");
