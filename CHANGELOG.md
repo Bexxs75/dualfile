@@ -7,7 +7,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [0.9.1] - 2026-12-23
 
-Please update if you open the same folder both as a server connection and as a mounted folder, or through two connections: ‘Replace’ could delete files there, see “Fixed”.
+Please update if you open the same folder both as a server connection and as a mounted folder, or through two connections: ‘Overwrite’ could delete files there, see “Fixed”.
 
 ### Added
 
@@ -17,13 +17,13 @@ Please update if you open the same folder both as a server connection and as a m
 
 ### Changed
 
-- Replacing files takes longer with servers and mounted network folders: before each replacement, Dualfile checks whether source and destination are the same folder. For this it briefly creates a small file named `dualfile-probe-…` in the destination folder.
-- If that cannot be ruled out and the content is the same, nothing is replaced, and a move keeps the source. When merging folders in such a case, the source folder stays as well.
+- Overwriting files takes longer with servers and mounted network folders: before each file, Dualfile checks whether source and destination are the same folder. For this it briefly creates a small file named `dualfile-probe-…` in the destination folder.
+- If that cannot be ruled out and the content is the same, nothing is overwritten, and a move keeps the source. When merging folders in such a case, the source folder stays as well.
 - Your own tools no longer pass on relative paths in `LD_PRELOAD` and `LD_AUDIT`.
 
 ### Fixed
 
-- Data loss, also present in 0.9.0 and earlier: if the same folder was open in two ways, for example as an SFTP connection and as a mounted folder, moving a file onto itself with ‘Replace’ deleted the only copy. Moving an empty folder onto itself deleted the folder. Dualfile now recognizes this and changes nothing.
+- Data loss, also present in 0.9.0 and earlier: if the same folder was open in two ways, for example as an SFTP connection and as a mounted folder, moving a file onto itself with ‘Overwrite’ deleted the only copy. Moving an empty folder onto itself deleted the folder. Dualfile now recognizes this and changes nothing.
 - Your own tools no longer use a selection you cannot see: if quick view covers the other pane, that pane is shown again first.
 - The date in search results is no longer cut off.
 

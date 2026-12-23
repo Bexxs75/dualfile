@@ -13,11 +13,11 @@ export const releaseNotes: Record<string, ReleaseNote> = {
         "Volle Breite: Ein Knopf in der Werkzeugleiste zieht das aktive Fenster auf die ganze Breite, praktisch bei langen Pfaden in Suchtreffern. Befehle wie Kopieren holen das andere Fenster zurück.",
       ],
       improved: [
-        "Ersetzen dauert mit Servern und eingehängten Netzwerkordnern länger: Dualfile prüft vorher jedes Mal, ob Quelle und Ziel derselbe Ordner sind. Dafür liegt kurz eine kleine Datei „dualfile-probe-…“ im Zielordner.",
-        "Lässt sich das nicht ausschließen und ist der Inhalt gleich, wird nichts ersetzt, und beim Verschieben bleibt die Quelle erhalten.",
+        "Überschreiben dauert mit Servern und eingehängten Netzwerkordnern länger: Dualfile prüft vorher jedes Mal, ob Quelle und Ziel derselbe Ordner sind. Dafür liegt kurz eine kleine Datei „dualfile-probe-…“ im Zielordner.",
+        "Lässt sich das nicht ausschließen und ist der Inhalt gleich, wird nichts überschrieben, und beim Verschieben bleibt die Quelle erhalten.",
       ],
       fixed: [
-        "Datenverlust (auch in 0.9.0): War derselbe Ordner auf zwei Wegen geöffnet, etwa als SFTP-Verbindung und als eingehängter Ordner, konnte Verschieben mit „Ersetzen“ die einzige Fassung einer Datei löschen. Auch leere Ordner waren betroffen. Jetzt erkennt Dualfile das und ändert nichts.",
+        "Datenverlust (auch in 0.9.0): War derselbe Ordner auf zwei Wegen geöffnet, etwa als SFTP-Verbindung und als eingehängter Ordner, konnte Verschieben mit „Überschreiben“ die einzige Fassung einer Datei löschen. Auch leere Ordner waren betroffen. Jetzt erkennt Dualfile das und ändert nichts.",
         "Eigene Werkzeuge nehmen keine unsichtbare Auswahl mehr: Verdeckt die Schnellansicht das andere Fenster, wird es zuerst wieder gezeigt.",
         "Das Datum in Suchtreffern wird nicht mehr abgeschnitten.",
       ],
@@ -29,11 +29,11 @@ export const releaseNotes: Record<string, ReleaseNote> = {
         "Full width: a toolbar button stretches the active pane across the window, handy for long paths in search results. Commands such as copying bring the other pane back.",
       ],
       improved: [
-        "Replacing takes longer with servers and mounted network folders: each time, Dualfile first checks whether source and destination are the same folder. For this a small file named “dualfile-probe-…” briefly appears in the destination folder.",
-        "If that cannot be ruled out and the content is the same, nothing is replaced, and a move keeps the source.",
+        "Overwriting takes longer with servers and mounted network folders: each time, Dualfile first checks whether source and destination are the same folder. For this a small file named “dualfile-probe-…” briefly appears in the destination folder.",
+        "If that cannot be ruled out and the content is the same, nothing is overwritten, and a move keeps the source.",
       ],
       fixed: [
-        "Data loss (also in 0.9.0): if the same folder was open in two ways, for example as an SFTP connection and as a mounted folder, moving with “Replace” could delete the only copy of a file. Empty folders were affected as well. Dualfile now recognizes this and changes nothing.",
+        "Data loss (also in 0.9.0): if the same folder was open in two ways, for example as an SFTP connection and as a mounted folder, moving with “Overwrite” could delete the only copy of a file. Empty folders were affected as well. Dualfile now recognizes this and changes nothing.",
         "Your own tools no longer use a selection you cannot see: if quick view covers the other pane, it is shown again first.",
         "The date in search results is no longer cut off.",
       ],
