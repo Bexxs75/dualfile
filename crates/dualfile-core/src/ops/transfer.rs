@@ -476,10 +476,12 @@ impl Plan {
                 }
                 let copied = std::mem::take(&mut part.done);
                 let proofs = std::mem::take(&mut part.proofs);
+                let unsure = std::mem::take(&mut part.unsure_dirs);
                 let parts = MovedParts {
                     root: src,
                     done: &copied,
                     bad_paths: &[],
+                    unsure: &unsure,
                     proofs: &proofs,
                 };
                 remove_successful_parts(sv, dv, &parts, &checked, &mut part);

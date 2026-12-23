@@ -361,6 +361,8 @@ pub struct OpReport {
     pub written: HashMap<VPath, (u64, u64)>,
     /// New copies of a move whose source could not be removed: these exist in both places.
     pub kept_copies: Vec<(VPath, VPath)>,
+    /// Merged source folders of a move that may be the target folder itself: they stay.
+    pub unsure_dirs: Vec<VPath>,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -698,7 +700,19 @@ impl<'a> Helper<'a> {
         if let Some(file) = self.writer.handle().filter(|_| self.vfs.is_local()) {
             return crate::safe_remove::remove_own(self.path.path(), file).map_err(|_| foreign());
         }
-        // A server has no handle to compare. What the name leads to must hold our name.
+        // A server has no handle to compare. What the name leads to must hold our name. Where
+        // the server names a revision (WebDAV), only that revision is removed. It is asked for
+        // before the content, and a fresh file may get it a moment late. Without one the file
+        // stays where it is.
+        let mut revision = self.vfs.revision(&self.path);
+        for _ in 0..6 {
+            if !matches!(revision, Err(Error::SourceRetained(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            revision = self.vfs.revision(&self.path);
+        }
+        let revision = revision?;
         let mut content = Vec::new();
         self.vfs
             .open_read(&self.path)?
@@ -708,21 +722,11 @@ impl<'a> Helper<'a> {
         if content != self.name.as_bytes() {
             return Err(foreign());
         }
-        self.vfs.remove_permanent(&self.path)
+        match revision {
+            Some(revision) => self.vfs.remove_unchanged(&self.path, &revision),
+            None => self.vfs.remove_permanent(&self.path),
+        }
     }
-}
-
-/// Whether a file that was just created in `dir` shows up there. FTP answers from listings,
-/// and a server may leave names out of them; a plugin is not known at all.
-fn shows_new_names(vfs: &dyn Vfs, dir: &VPath) -> bool {
-    if !matches!(dir.scheme(), Scheme::Ftp | Scheme::Plugin) {
-        return true;
-    }
-    let Ok(Some(helper)) = Helper::create(vfs, dir) else {
-        return false;
-    };
-    let seen = vfs.stat_fresh(&helper.path).is_ok();
-    helper.remove().is_ok() && seen
 }
 
 /// Whether `from` and `to` are one folder, as with a share that is open as a server
@@ -751,10 +755,8 @@ fn same_folder(
         }
     }
     // An answer holds for the folders it was found for, not for their paths: a link may lead
-    // elsewhere by the next file. Two servers show no such identity, so they are asked anew.
-    let known = sv.is_local() == ids.0.is_some()
-        && dv.is_local() == ids.1.is_some()
-        && (sv.is_local() || dv.is_local());
+    // elsewhere by the next file. A server shows no such identity, so it is asked each time.
+    let known = ids.0.is_some() && ids.1.is_some();
     let key = (from.clone(), to.clone(), ids.0, ids.1);
     if let Some(alias) = job.aliases.lock_unpoisoned().get(&key).filter(|_| known) {
         return Ok(*alias);
@@ -799,7 +801,10 @@ fn look_for_helper(sv: &dyn Vfs, dv: &dyn Vfs, from: &VPath, to: &VPath) -> Resu
                 (on_file_system(sv, from, caches) && !on_file_system(dv, to, disk))
                     || (on_file_system(dv, to, caches) && !on_file_system(sv, from, disk))
             };
-            Ok(match cached || !shows_new_names(sv, from) {
+            // FTP answers from listings, and a server may leave names out of them, also only
+            // those of other users. A plugin is not known at all.
+            let hides = matches!(from.scheme(), Scheme::Ftp | Scheme::Plugin);
+            Ok(match cached || hides {
                 true => Alias::Unknown,
                 false => Alias::No,
             })
@@ -1785,6 +1790,9 @@ fn copy_dir(
     if created_dir {
         preserve_metadata(dv, target, source_mode, source_modified, report);
     }
+    if merged == Alias::Unknown {
+        report.unsure_dirs.push(src.clone());
+    }
     if job.moving && merged == Alias::No {
         #[cfg(target_os = "linux")]
         let source = match &handle {
@@ -2385,6 +2393,7 @@ fn remove_copied(
             root: src,
             done: &copied.done,
             bad_paths: &retained_paths,
+            unsure: &copied.unsure_dirs,
             proofs: &copied.proofs,
         };
         remove_successful_parts(sv, dv, &parts, job, report);
@@ -2442,6 +2451,8 @@ struct MovedParts<'a> {
     root: &'a VPath,
     done: &'a [VPath],
     bad_paths: &'a [VPath],
+    /// Folders that stay without being a failure of the copy; what lies in them may go.
+    unsure: &'a [VPath],
     proofs: &'a HashMap<VPath, Proof>,
 }
 /// Removes the copied sources, children before their folders. One mismatch before the first
@@ -2454,6 +2465,11 @@ fn remove_successful_parts(
     report: &mut OpReport,
 ) {
     let mut kept = parts.bad_paths.to_vec();
+    // Such a folder keeps itself and the folders above it, nothing else.
+    for path in parts.unsure {
+        failed(report, path, Error::SourceRetained(path.path().into()), job);
+        kept.push(path.clone());
+    }
     let mut folders_kept = false;
     let holds = |kept: &[VPath], path: &VPath| {
         kept.iter()
@@ -2462,7 +2478,7 @@ fn remove_successful_parts(
     let items: Vec<_> = parts
         .done
         .iter()
-        .filter(|path| !holds(&kept, path))
+        .filter(|path| !holds(&kept, path) && !parts.unsure.contains(path))
         .map(|path| (path, parts.proofs.get(path)))
         .collect();
     if items.is_empty() {
