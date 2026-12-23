@@ -5,6 +5,28 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-23
+
+Please update if you open the same folder both as a server connection and as a mounted folder, or through two connections: ‘Replace’ could delete files there, see “Fixed”.
+
+### Added
+
+- Double click, Enter or Open starts executable files: programs, AppImages and scripts. Dualfile asks first and shows the full path; you can switch the question off under Settings → File list. The file needs the execute permission, otherwise it opens as before. Nothing is started from search results, archives and servers, or in the Flatpak version (GitHub #30).
+- New placeholders for your own tools: `%ml`, `%mr` and `%mc` stand for everything selected on the left, on the right or in the active pane, files and folders together.
+- A toolbar button stretches the active pane to the full width, for example for long paths in search results. Commands that need the other pane, such as copying, show it again.
+
+### Changed
+
+- Replacing files takes longer with servers and mounted network folders: before each replacement, Dualfile checks whether source and destination are the same folder. For this it briefly creates a small file named `dualfile-probe-…` in the destination folder.
+- If that cannot be ruled out and the content is the same, nothing is replaced, and a move keeps the source. When merging folders in such a case, the source folder stays as well.
+- Your own tools no longer pass on relative paths in `LD_PRELOAD` and `LD_AUDIT`.
+
+### Fixed
+
+- Data loss, also present in 0.9.0 and earlier: if the same folder was open in two ways, for example as an SFTP connection and as a mounted folder, moving a file onto itself with ‘Replace’ deleted the only copy. Moving an empty folder onto itself deleted the folder. Dualfile now recognizes this and changes nothing.
+- Your own tools no longer use a selection you cannot see: if quick view covers the other pane, that pane is shown again first.
+- The date in search results is no longer cut off.
+
 ## [0.9.0] - 2026-12-23
 
 Please update if you move files between drives or to and from servers: this release fixes cases in which 0.8.0 could lose data, see “Fixed”.

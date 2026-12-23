@@ -4,6 +4,41 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.9.1": {
+    date: "2026-12-23",
+    de: {
+      new: [
+        "Programme starten: Doppelklick oder Enter startet ausführbare Dateien, also Programme, AppImages und Skripte. Dualfile fragt vorher nach; abschalten kannst du das unter Einstellungen → Dateiliste. Ohne Ausführen-Recht öffnet sich die Datei wie bisher. Im Suchergebnis und in der Flatpak-Fassung startet nichts.",
+        "Eigene Werkzeuge: Die Platzhalter %ml, %mr und %mc stehen für alles Markierte links, rechts oder im aktiven Fenster, Dateien und Ordner zusammen.",
+        "Volle Breite: Ein Knopf in der Werkzeugleiste zieht das aktive Fenster auf die ganze Breite, praktisch bei langen Pfaden in Suchtreffern. Befehle wie Kopieren holen das andere Fenster zurück.",
+      ],
+      improved: [
+        "Ersetzen dauert mit Servern und eingehängten Netzwerkordnern länger: Dualfile prüft vorher jedes Mal, ob Quelle und Ziel derselbe Ordner sind. Dafür liegt kurz eine kleine Datei „dualfile-probe-…“ im Zielordner.",
+        "Lässt sich das nicht ausschließen und ist der Inhalt gleich, wird nichts ersetzt, und beim Verschieben bleibt die Quelle erhalten.",
+      ],
+      fixed: [
+        "Datenverlust (auch in 0.9.0): War derselbe Ordner auf zwei Wegen geöffnet, etwa als SFTP-Verbindung und als eingehängter Ordner, konnte Verschieben mit „Ersetzen“ die einzige Fassung einer Datei löschen. Auch leere Ordner waren betroffen. Jetzt erkennt Dualfile das und ändert nichts.",
+        "Eigene Werkzeuge nehmen keine unsichtbare Auswahl mehr: Verdeckt die Schnellansicht das andere Fenster, wird es zuerst wieder gezeigt.",
+        "Das Datum in Suchtreffern wird nicht mehr abgeschnitten.",
+      ],
+    },
+    en: {
+      new: [
+        "Start programs: a double click or Enter starts executable files, that is programs, AppImages and scripts. Dualfile asks first; you can switch that off under Settings → File list. Without the execute permission the file opens as before. Nothing starts from search results or in the Flatpak version.",
+        "Your own tools: the placeholders %ml, %mr and %mc stand for everything selected on the left, on the right or in the active pane, files and folders together.",
+        "Full width: a toolbar button stretches the active pane across the window, handy for long paths in search results. Commands such as copying bring the other pane back.",
+      ],
+      improved: [
+        "Replacing takes longer with servers and mounted network folders: each time, Dualfile first checks whether source and destination are the same folder. For this a small file named “dualfile-probe-…” briefly appears in the destination folder.",
+        "If that cannot be ruled out and the content is the same, nothing is replaced, and a move keeps the source.",
+      ],
+      fixed: [
+        "Data loss (also in 0.9.0): if the same folder was open in two ways, for example as an SFTP connection and as a mounted folder, moving with “Replace” could delete the only copy of a file. Empty folders were affected as well. Dualfile now recognizes this and changes nothing.",
+        "Your own tools no longer use a selection you cannot see: if quick view covers the other pane, it is shown again first.",
+        "The date in search results is no longer cut off.",
+      ],
+    },
+  },
   "0.9.0": {
     date: "2026-12-23",
     de: {
