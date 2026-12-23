@@ -16,7 +16,7 @@ The optional `last_seen_version` in `settings.json` records the last acknowledge
 
 ### Start with the system
 
-**Settings → System → Start with the system** offers three choices: **Off** (default), **Start minimized** and **Start and show the window**. Dualfile also asks once at startup; **Not now** or Escape means off, and the question does not return. An autostart entry that already exists counts as an answer.
+**Settings → General → Start with the system** offers three choices: **Off** (default), **Start minimized** and **Start and show the window**. Dualfile also asks once at startup; **Not now** or Escape means off, and the question does not return. An autostart entry that already exists counts as an answer.
 
 Dualfile writes a per-user XDG autostart entry, `~/.config/autostart/de.thebexxs.dualfile.desktop` (or below `$XDG_CONFIG_HOME` when that is set). No administrator privileges are needed. The entry starts the AppImage file itself; if you move the AppImage, Dualfile corrects the path the next time it runs from the new place. **Off** removes the entry. A file of the same name that Dualfile did not create is left untouched and reported as an error next to the setting, as is a directory that cannot be written. The setting always shows what the entry on disk says: if you delete the entry or switch it off with your desktop's autostart settings, it reads **Off**.
 
@@ -100,7 +100,7 @@ Das optionale Feld `last_seen_version` in `settings.json` speichert die zuletzt 
 
 ### Mit dem System starten
 
-**Einstellungen → System → Mit dem System starten** bietet drei Möglichkeiten: **Aus** (Standard), **Minimiert starten** und **Starten und Fenster zeigen**. Dualfile fragt außerdem einmal beim Start; **Nicht jetzt** oder Escape bedeutet Aus, und die Frage kommt nicht wieder. Ein bereits vorhandener Autostart-Eintrag gilt als Antwort.
+**Einstellungen → Allgemein → Mit dem System starten** bietet drei Möglichkeiten: **Aus** (Standard), **Minimiert starten** und **Starten und Fenster zeigen**. Dualfile fragt außerdem einmal beim Start; **Nicht jetzt** oder Escape bedeutet Aus, und die Frage kommt nicht wieder. Ein bereits vorhandener Autostart-Eintrag gilt als Antwort.
 
 Dualfile legt einen XDG-Autostart-Eintrag für deinen Benutzer an: `~/.config/autostart/de.thebexxs.dualfile.desktop` (oder unterhalb von `$XDG_CONFIG_HOME`, wenn das gesetzt ist). Administratorrechte sind nicht nötig. Der Eintrag startet die AppImage-Datei selbst; verschiebst du die AppImage, berichtigt Dualfile den Pfad, sobald es das nächste Mal vom neuen Ort aus läuft. **Aus** entfernt den Eintrag. Eine gleichnamige Datei, die nicht von Dualfile stammt, bleibt unangetastet und wird neben der Einstellung als Fehler gemeldet, ebenso ein nicht beschreibbarer Ordner. Die Einstellung zeigt immer, was der Eintrag auf der Platte sagt: Löschst du ihn oder schaltest ihn in den Autostart-Einstellungen deines Desktops ab, steht dort **Aus**.
 

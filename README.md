@@ -16,7 +16,7 @@
 
 ## Why Dualfile
 
-- **Move files safely.** Copy and move run as background jobs with optional SHA-256 verification, and Undo checks every item before it touches anything, then lists what was restored and what was skipped and why.
+- **Move files safely.** Copy and move run as background jobs, moves between drives and to or from servers are read back and compared before the source is deleted, and Undo checks every item before it touches anything, then lists what was restored and what was skipped and why.
 - **One view for everything you work with.** Local folders, archives (ZIP, 7Z, TAR, RAR) and servers (SFTP, FTP/FTPS, SMB, WebDAV) open in the same two panes, so copying between local folders and servers is just F5.
 - **Keyboard first, at home on modern Linux.** Function keys, rebindable shortcuts and a command palette; runs on Wayland and X11 with KDE Plasma and GNOME. MIT-licensed, with a Rust core.
 
@@ -45,16 +45,25 @@ The layout and the keys will feel familiar: two panes, F3 view, F4 edit, F5 copy
 **Move and organize files**
 
 - Copy, move, rename and delete in background jobs with pause/resume and progress; optional SHA-256 verification of transfers (since 0.1.0).
-- Undo with a per-item check and a report of restored and skipped items (0.6.0).
+- Moving between drives and to or from servers reads every copy back and compares it before the source is deleted; if that cannot be proven, the source stays (0.9.0).
+- Review a copy or move before it starts: one row per selected item, editable target names, conflicts marked. By default it appears on conflicts; Shift+F5 / Shift+F6 always show it (0.8.0).
+- Undo with a per-item check and a report of restored and skipped items (0.6.0), also on SFTP, FTP, SMB and WebDAV connections (0.8.0). Uploads to FTP, NFS and WebDAV cannot be undone, and uploads to SFTP and SMB only if they were verified (0.9.0).
 - Review before anything changes: multi-rename, folder sync and duplicate cleanup show one row per item with source and target, conflicts are marked, and rows can be deselected (0.6.0).
-- Sort files into folders by rules (extension, name pattern, file type, date, size), with a review first. Unclear files stay unassigned and are never guessed; a template sorts photos by EXIF capture date (0.6.0).
+- Sort files into folders by rules (extension, name pattern, file type, date, size), with a review first. Unclear files stay unassigned and are never guessed; a template sorts photos by EXIF capture date (0.6.0). Sorting also works across local drives, with verified copies (0.8.0).
 - Multi-rename with a preview, including EXIF capture date and ID3 tag placeholders (0.2.0, 0.5.3).
 - Create files and folders, duplicate a file in place, and use a built-in Trash view with restore (0.3.6, 0.4.4, 0.4.9).
+
+**Start programs and your own tools**
+
+- Start programs, AppImages and scripts that have the execute permission with a double click or Enter. Dualfile asks first and shows the full path (this can be switched off), and offers to add the missing permission to a downloaded AppImage or program. Local files only; not in the Flatpak version (0.9.1).
+- Your own tools: run external programs with files and folders from both panes, with placeholders such as `%fl`, `%dr` or `%mc` and an optional key. Local files only; not in the Flatpak version yet (0.9.0, 0.9.1).
+- Your own toolbar buttons with an icon and a text for any command, including your tools, bookmarks and saved filters (0.9.0).
 
 **Connect and compare**
 
 - Native SFTP, FTP/FTPS, SMB, WebDAV and NFS connections with saved profiles and server-certificate and host-key confirmation (0.1.0, 0.2.0, 0.2.5).
-- Network locations known to your desktop (Dolphin places, GNOME Files bookmarks) appear in the sidebar; optional discovery of SMB, NFS, SFTP and WebDAV services on the local network via Avahi (off by default) (0.3.5, 0.3.8).
+- Network locations known to your desktop (Dolphin places, GNOME Files bookmarks) appear in the sidebar; optional discovery of SMB, NFS, SFTP and WebDAV services on the local network (built-in mDNS, Avahi optional; off by default) (0.3.5, 0.3.8, 0.8.0).
+- Turn a network location mounted by your desktop (GVfs, KIO-FUSE) into a Dualfile connection and continue in the same folder; no password is copied (0.8.0).
 - Compare and synchronize two folders, compare two text files (0.1.0).
 - Browse ZIP, 7Z, TAR (including GZ/BZ2/XZ) and RAR archives like folders, open a file inside an archive without unpacking, and extract with a right-click (0.4.5 to 0.4.13). The AppImage ships its own 7-Zip for RAR.
 
@@ -62,16 +71,21 @@ The layout and the keys will feel familiar: two panes, F3 view, F4 edit, F5 copy
 
 - Thumbnail view with three sizes, remembered per folder; previews for common image formats, SVG, TIFF, RAW (embedded JPEG) and, if ffmpeg is installed, video (0.5.0, 0.5.1).
 - Internal viewer with text, hex and image/media modes, and a quick view (0.1.0).
-- Filter chips (type, size, modified, extension) with saved filters; global content search across many files; duplicate-file and similar-image search; disk usage by file type (0.2.0, 0.5.3, 0.6.0).
+- Find files by name and content (Ctrl+Shift+S). Results open in their own tab where you can sort, filter, open, view and compare them; copying, moving or deleting from the results and searching on servers are not possible yet (0.9.0).
+- Filter chips (type, size, modified, extension) with saved filters; duplicate-file and similar-image search; disk usage by file type (0.2.0, 0.5.3, 0.6.0).
+- File properties show the kind of file and, on request, check it against the content (0.8.0).
 - Shared exclusion rules for duplicates, disk usage, similar images and folder comparison (0.6.0).
 
 **Work your way**
 
-- Drag files out of Dualfile into other Linux apps, and drop files from other apps into a pane (0.3.6, 0.7.0); drag tabs to reorder them or onto the other pane; lock tabs to a folder (0.2.0, 0.7.2).
+- Drag files out of Dualfile into other Linux apps, and drop files from other apps into a pane (0.3.6, 0.7.0); drag tabs to reorder them or onto the other pane; lock tabs to a folder, marked with a pin in the path bar (0.2.0, 0.7.2, 0.9.0).
+- Stretch the active pane to the full width, for example for long paths in search results (0.9.1).
+- Dualfile's own title bar on Wayland with KDE and GNOME, so minimizing to the tray leaves no task bar entry (0.8.0).
 - Command palette (`Ctrl+K`), rebindable shortcuts, bookmarks, and an embedded terminal below the panes (Ctrl+`) (0.2.0, 0.2.2).
 - Places sidebar with mounts, XDG folders, bookmarks, connections and removable devices (0.3.5).
 - Optional setting to open folders from other programs, such as "Show in folder" in a browser, in Dualfile (0.4.14, 0.4.15).
 - Themes (Slate, Paper, Workshop, White, Spaceship), accent colors, font and density settings, per-pane tint; English and German interface.
+- A system check for optional helper programs, with install commands for your distribution (0.8.0).
 - A log file for troubleshooting with an anonymizing viewer (Settings → Info & Help).
 
 ## Download
@@ -129,6 +143,7 @@ Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound 
 | F3 / Ctrl+Q | Viewer / quick view |
 | F4 | Edit |
 | F5 / F6 | Copy / move |
+| Shift+F5 / Shift+F6 | Copy / move, always with the review |
 | F7 / Shift+F7 | New folder / new empty file |
 | F8 / Delete | Move to trash |
 | Shift+F8 / Shift+Delete | Permanent deletion dialog |
@@ -138,7 +153,7 @@ Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound 
 | Ctrl+L | Edit path |
 | Ctrl+R / Ctrl+H | Refresh / show hidden files |
 | Ctrl+U | Swap panes |
-| Ctrl+Z | Undo |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / undo history |
 | Ctrl+M | Multi-rename |
 | Ctrl+Shift+P | Pack |
 | Ctrl+Shift+D / Ctrl+Shift+F | Compare directories / compare files |
