@@ -857,6 +857,7 @@ const de = {
   "itemError.disconnected": "Die Verbindung zum Server ist abgebrochen.",
   "itemError.io": "Die Datei konnte nicht verarbeitet werden (zum Beispiel gesperrt oder Datenträger voll).",
   "itemError.linkTarget": "Das Ziel der Verknüpfung enthält Zeichen, die sich an diesem Speicherort nicht darstellen lassen. Die Verknüpfung wurde nicht übertragen.",
+  "itemError.mountPoint": "Hier ist ein anderes Laufwerk eingehängt. Es bleibt, wo es ist; sein Inhalt wurde nicht verschoben.",
   "itemError.sourceRetained": "Kopie angelegt. Die Quelle bleibt, weil nicht sicher ist, dass Quelle und Kopie noch übereinstimmen.",
   "itemError.verifyFailed": "Die Prüfsumme stimmt nach dem Übertragen nicht überein",
   "jobs.state.paused": "Pausiert",

@@ -264,6 +264,8 @@ export function failureReason(failure: { path: string; message: string; kind?: s
       return tr("itemError.linkTarget");
     case "sourceRetained":
       return tr("itemError.sourceRetained");
+    case "mountPoint":
+      return tr("itemError.mountPoint");
     case "notFound":
       return tr("error.notFound", { path: failure.path });
     case "cancelled":

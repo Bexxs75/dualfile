@@ -859,6 +859,7 @@ const en: Record<keyof typeof de, string> = {
   "itemError.disconnected": "The connection to the server was lost.",
   "itemError.io": "The file could not be processed (for example, locked or disk full).",
   "itemError.linkTarget": "The link target contains characters that cannot be represented at this location. The link was not transferred.",
+  "itemError.mountPoint": "Another drive is mounted here. It stays where it is; its content was not moved.",
   "itemError.sourceRetained": "Copied. The source was kept because it is not certain that the source and the copy still match.",
   "itemError.verifyFailed": "The checksum does not match after transfer",
 
