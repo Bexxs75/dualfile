@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-program-run"
+description = "Enables the program_run command without any pre-configured scope."
+commands.allow = ["program_run"]
+
+[[permission]]
+identifier = "deny-program-run"
+description = "Denies the program_run command without any pre-configured scope."
+commands.deny = ["program_run"]

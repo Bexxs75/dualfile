@@ -2,9 +2,9 @@
 import type { ExternalTool, ToolContext } from "../ipc/types";
 import { effectiveBindings } from "./keymap";
 
-export const PLACEHOLDER = /%(?:%|sd[lrc]|f[lrc]|d[lrc])/g;
-export const GRID = [["files", ["%fl", "%fc", "%fr"]], ["dirs", ["%sdl", "%sdc", "%sdr"]], ["folder", ["%dl", "%dc", "%dr"]]] as const;
-const isList = (placeholder: string) => /^%(f|sd)/.test(placeholder);
+export const PLACEHOLDER = /%(?:%|sd[lrc]|[fdm][lrc])/g;
+export const GRID = [["marked", ["%ml", "%mc", "%mr"]], ["files", ["%fl", "%fc", "%fr"]], ["dirs", ["%sdl", "%sdc", "%sdr"]], ["folder", ["%dl", "%dc", "%dr"]]] as const;
+const isList = (placeholder: string) => /^%(f|sd|m)/.test(placeholder);
 export const MAX_TOOLS = 50;
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 /** Nur Anführungszeichen und \ ; keine Variablen, kein ~, kein *. */
@@ -26,13 +26,14 @@ export function splitArgs(text: string): { args: string[]; error?: "quote" } {
 export const joinArgs = (args: readonly string[]) => args.map(a => a && !/[\s"'\\]/.test(a) ? a : `'${a.replaceAll("'", `'\\''`)}'`).join(" ");
 export type ExpandError = { kind: "toolNoFiles" | "toolNoDirs" | "toolNothingSelected" | "toolNotLocal" | "toolNameUnreadable"; side: "l" | "r" | "c" };
 const usedBy = (args: readonly string[]) => new Set(args.flatMap(a => a.match(PLACEHOLDER) ?? []));
+export const usesSide = (args: readonly string[], side: "l" | "r") => [...usedBy(args)].some(p => p.endsWith(side));
 const paneOf = (context: ToolContext, side: string) => side === "r" || side === "c" && context.active === "r" ? context.right : context.left;
 /** Nur was das Werkzeug wirklich braucht: nicht benutzte Listen bleiben leer. */
 export function trimContext(args: readonly string[], context: ToolContext): ToolContext {
   const used = usedBy(args);
   const pane = (side: "l" | "r", { dir, files, dirs }: ToolContext["left"]) => {
     const needs = (kind: string) => used.has(`%${kind}${side}`) || context.active === side && used.has(`%${kind}c`);
-    return { dir, files: needs("f") ? files : [], dirs: needs("sd") ? dirs : [] };
+    return { dir, files: needs("f") || needs("m") ? files : [], dirs: needs("sd") || needs("m") ? dirs : [] };
   };
   return { active: context.active, left: pane("l", context.left), right: pane("r", context.right) };
 }
@@ -40,7 +41,7 @@ export function trimContext(args: readonly string[], context: ToolContext): Tool
 export function expand(tool: Pick<ExternalTool, "program" | "args">, context: ToolContext): { argv: string[] } | ExpandError {
   const used = usedBy(tool.args);
   for (const side of ["l", "c", "r"] as const) {
-    const files = used.has(`%f${side}`), dirs = used.has(`%sd${side}`), pane = paneOf(context, side);
+    const marked = used.has(`%m${side}`), files = marked || used.has(`%f${side}`), dirs = marked || used.has(`%sd${side}`), pane = paneOf(context, side);
     if (!files && !dirs && !used.has(`%d${side}`)) continue;
     if (!pane.dir.startsWith("/")) return { kind: "toolNotLocal", side };
     if (files && dirs ? !pane.files.length && !pane.dirs.length : files && !pane.files.length || dirs && !pane.dirs.length) return { kind: files && dirs ? "toolNothingSelected" : files ? "toolNoFiles" : "toolNoDirs", side };
@@ -51,7 +52,8 @@ export function expand(tool: Pick<ExternalTool, "program" | "args">, context: To
     const list = (arg.match(PLACEHOLDER) ?? []).find(isList);
     if (!list) return [one(arg, "")];
     const pane = paneOf(context, list.at(-1)!);
-    return (list.startsWith("%f") ? pane.files : pane.dirs).map(item => one(arg, item));
+    // Ordner zuerst, wie in der Liste.
+    return [...(list.startsWith("%f") ? [] : pane.dirs), ...(list.startsWith("%sd") ? [] : pane.files)].map(item => one(arg, item));
   });
   return { argv: [tool.program, ...argv] };
 }

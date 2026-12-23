@@ -52,6 +52,24 @@ test("menu, palette and key start the same tool with the selection of both panes
   for (const call of app.run.mock.calls) expect(call).toEqual(expected);
 });
 
+test("one tool with %ml %mr gets files and folders, and the form offers both", async () => {
+  const app = await setup({ left: HOME, settings: { externalTools: [{ ...compare, args: ["%ml", "%mr"] }] } });
+  await app.user.click(app.row(1, file(app, 1)));
+  await app.user.click(app.row(0, "Dokumente"));
+  const loose = app.names(0).find(n => /\w\.\w+$/.test(n))!;
+  await app.user.keyboard("{Control>}");
+  await app.user.click(app.row(0, loose));
+  await app.user.keyboard("{/Control}");
+  fireEvent.keyDown(document.body, { key: "F10" });
+  await waitFor(() => expect(app.run).toHaveBeenCalledTimes(1));
+  expect(app.run.mock.calls[0]![1]).toMatchObject({ left: { files: [`${HOME}/${loose}`], dirs: [DOCS] }, right: { files: [`${DOWNLOADS}/${file(app, 1)}`], dirs: [] } });
+  await openPage(app);
+  await app.user.click(screen.getByRole("button", { name: "Vergleich: Bearbeiten" }));
+  fireEvent.change(screen.getByLabelText("Argumente"), { target: { value: "" } });
+  await app.user.click(screen.getByRole("button", { name: "%mc: Alles Markierte, Aktiv" }));
+  expect(screen.getByLabelText("Argumente")).toHaveValue("%mc");
+});
+
 test("holding the key does not start more processes, and a text field keeps its keys", async () => {
   const app = await setup();
   await choose(app);

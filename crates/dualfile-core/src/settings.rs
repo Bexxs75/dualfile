@@ -172,6 +172,8 @@ pub struct Settings {
     pub accent_automatic: bool,
     pub show_parent_entry: bool,
     pub show_mount_banner: bool,
+    /// Ask before an executable file is started.
+    pub confirm_run: bool,
     pub spring_load: bool,
     pub spring_load_delay_ms: u32,
     /// Tile size of the thumbnail view: "s", "m" or "l".
@@ -275,6 +277,7 @@ impl Default for Settings {
             accent_automatic: true,
             show_parent_entry: true,
             show_mount_banner: true,
+            confirm_run: true,
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
@@ -705,6 +708,7 @@ pub fn load_with_diagnostics(
         spring_load_delay_ms: spring_delay.clamp(500, 3000) as u32,
         show_parent_entry: field(&mut obj, "show_parent_entry", true, &mut fixes),
         show_mount_banner: field(&mut obj, "show_mount_banner", true, &mut fixes),
+        confirm_run: field(&mut obj, "confirm_run", true, &mut fixes),
         thumb_size: field(&mut obj, "thumb_size", d.thumb_size.clone(), &mut fixes),
         thumb_remember_view: field(&mut obj, "thumb_remember_view", true, &mut fixes),
         thumb_max_file_mb: field(&mut obj, "thumb_max_file_mb", 256, &mut fixes),
@@ -1462,6 +1466,27 @@ mod tests {
         let (settings, outcome) = load(dir.path());
         assert!(settings.spring_load);
         assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+    }
+
+    #[test]
+    fn starting_programs_asks_unless_it_was_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        for (text, asks) in [
+            (r#"{"version":10}"#, true),
+            (r#"{"version":10,"confirm_run":"no"}"#, true),
+            (r#"{"version":10,"confirm_run":null}"#, true),
+            (r#"{"version":10,"confirm_run":false}"#, false),
+        ] {
+            write(dir.path(), text);
+            assert_eq!(load(dir.path()).0.confirm_run, asks, "{text}");
+        }
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().confirm_run);
+        let settings = Settings {
+            confirm_run: false,
+            ..Settings::default()
+        };
+        save(dir.path(), &settings, false).unwrap();
+        assert!(!load(dir.path()).0.confirm_run);
     }
 
     #[test]

@@ -6,7 +6,7 @@ import { activeTabOf } from "./state";
 import { isModalOpen } from "../components/Modal";
 
 type GlobalAction = "palette" | "connections" | "settings" | "filter" | "pin" | "undoHistory";
-export const SIDEBAR_COMMANDS = new Set<Command | GlobalAction>(["palette", "connections", "settings", "filter", "pin", "undo", "undoHistory", "toggleSidebar", "toggleSidebarIcons", "focusSidebar", "switchPane", "newTab", "closeTab", "nextTab", "prevTab", "pathInput", "refresh", "toggleHidden", "swapPanes", "terminal", "quickView", "bookmark1", "bookmark2", "bookmark3", "bookmark4", "bookmark5", "bookmark6", "bookmark7", "bookmark8", "bookmark9"]);
+export const SIDEBAR_COMMANDS = new Set<Command | GlobalAction>(["palette", "connections", "settings", "filter", "pin", "undo", "undoHistory", "toggleSidebar", "toggleSidebarIcons", "focusSidebar", "switchPane", "newTab", "closeTab", "nextTab", "prevTab", "pathInput", "refresh", "toggleHidden", "swapPanes", "terminal", "quickView", "widePane", "bookmark1", "bookmark2", "bookmark3", "bookmark4", "bookmark5", "bookmark6", "bookmark7", "bookmark8", "bookmark9"]);
 const CTRL_ACTIONS: Partial<Record<string, GlobalAction | "undo">> = { k: "palette", p: "palette", n: "connections", ",": "settings", f: "filter", d: "pin", z: "undo" };
 const INPUT_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
@@ -127,6 +127,8 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       const command = mapKey(event, context, state.settings.keybindings);
       if (command) {
         event.preventDefault();
+        // Gehaltenes Enter öffnet nur einmal: Es soll kein Programm mehrfach oder im nächsten Ordner starten.
+        if (command === "open" && event.repeat) return;
         controller.command(command);
         return;
       }

@@ -69,6 +69,8 @@ code { font-family: var(--font-mono); font-size: .92em; }
 .list-body[data-tint] { color: var(--fg); background: var(--panel); }
 .list-body { flex: 1 0 auto; display: flex; flex-direction: column; position: relative; }
 .list-body > .row, .list-body > .row-spacer { flex-shrink: 0; }
+.pane.wide { grid-column: 1 / -1; }
+.pane[hidden] { display: none; }
 .pane.active { border-color: var(--accent); box-shadow: none; }
 .pane.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .row.drop-into { outline: 2px dashed var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 14%, transparent); }
@@ -189,6 +191,7 @@ code { font-family: var(--font-mono); font-size: .92em; }
 .dlg .body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 .dlg .body p { margin: 0; }
 .dlg-text { display: contents; }
+.run-path { overflow-wrap: anywhere; white-space: pre-wrap; }
 .dlg footer { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .form { display: flex; flex-direction: column; gap: 10px; }
 .fld { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; }
@@ -513,8 +516,8 @@ input[type="checkbox"], input[type="range"], progress { accent-color: var(--acce
 .search-what > span { color: var(--muted); }
 .search-note { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); color: var(--muted); }
 .search-note strong { color: var(--fg); font-weight: var(--fw-strong); }
-.list.hits > .head, .list.hits .row { grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.1fr) 72px 122px; }
-.list.hits.content > .head, .list.hits.content .row { grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.1fr) 72px 122px minmax(150px, 1.7fr); }
+.list.hits > .head, .list.hits .row { grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.1fr) 72px calc(var(--fs) * 10.5); }
+.list.hits.content > .head, .list.hits.content .row { grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.1fr) 72px calc(var(--fs) * 10.5) minmax(150px, 1.7fr); }
 .list.hits .head > span, .list.hits .row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list.hits .head button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Lange Ordner kürzen vorn: das Ende unterscheidet die Treffer. */

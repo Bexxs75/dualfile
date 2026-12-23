@@ -2621,3 +2621,49 @@ fn a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone()
         }
     }
 }
+
+#[test]
+fn only_the_checked_local_program_is_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let body = "#!/bin/sh\necho started > out\n";
+    // Written by a child process, otherwise a parallel test may cause ETXTBSY.
+    let script = |rel: &str| {
+        let path = f.p(rel);
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .args([&path, body])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        path
+    };
+    f.dir("in");
+    let tool = script("in/tool");
+    let program = f.state.program_check(&tool).unwrap().unwrap();
+    let kind = |path: &str, token: &str| f.state.program_run(path, token, false).unwrap_err().kind;
+    assert_eq!(kind(&tool, "1:2:3"), "runChanged");
+    assert!(!Path::new(&f.p("in/out")).exists());
+    f.state.program_run(&tool, &program.token, false).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while f.read("in/out") != "started\n" {
+        assert!(std::time::Instant::now() < end, "did not run");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let text = f.file("in/a.txt", "a");
+    fs::set_permissions(&text, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(f.state.program_check(&text).unwrap(), None);
+    // A name the listing could not read may mean another file.
+    let unclear = script("in/x\u{fffd}");
+    assert_eq!(f.state.program_check(&unclear).unwrap(), None);
+    assert_eq!(kind(&unclear, &program.token), "runChanged");
+    // Only local files: never what lies in an archive or on a server.
+    let inside = format!("archive:{}!/tool", f.p("in/x.zip"));
+    assert_eq!(f.state.program_check(&inside).unwrap(), None);
+    assert_eq!(kind(&inside, &program.token), "runChanged");
+    assert!(!matches!(
+        f.state.program_check("sftp:1!/bin/sh"),
+        Ok(Some(_))
+    ));
+}

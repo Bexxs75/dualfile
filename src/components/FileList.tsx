@@ -352,10 +352,12 @@ export function FileList({ w }: { w: WinIdx }) {
   };
   // Re-read the position after the list changed (filter shortened it, folder changed, density changed).
   useLayoutEffect(syncScroll, [entries, rowHeight]);
+  const syncRef = useRef(syncScroll);
+  syncRef.current = syncScroll;
   useEffect(() => {
     const list = ref.current;
     if (!list || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setViewport(list.clientHeight));
+    const observer = new ResizeObserver(() => syncRef.current()); // also when a hidden pane is shown again
     observer.observe(list);
     return () => observer.disconnect();
   }, []);

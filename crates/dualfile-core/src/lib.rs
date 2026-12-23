@@ -20,6 +20,7 @@ pub mod plugins;
 pub mod poison;
 pub mod resume;
 pub mod router;
+pub mod run_file;
 mod safe_remove;
 mod scan_fs;
 pub mod search;

@@ -533,7 +533,7 @@ describe("Such-Tab ist nur lesend", () => {
     home: "allowed", end: "allowed", pageUp: "allowed", pageDown: "allowed", extendUp: "allowed", extendDown: "allowed",
     extendHome: "allowed", extendEnd: "allowed", extendPageUp: "allowed", extendPageDown: "allowed",
     toggleSelection: "allowed", selectByPattern: "allowed", deselectByPattern: "allowed", invertSelection: "allowed", selectAll: "allowed", escape: "allowed",
-    open: "allowed", goUp: "allowed", view: "allowed", edit: "allowed", quickView: "allowed", compareFiles: "allowed",
+    open: "allowed", goUp: "allowed", view: "allowed", edit: "allowed", quickView: "allowed", widePane: "allowed", compareFiles: "allowed",
     newTab: "allowed", closeTab: "allowed", nextTab: "allowed", prevTab: "allowed", switchPane: "allowed", swapPanes: "allowed",
     refresh: "allowed", search: "allowed", toggleHidden: "allowed", terminal: "allowed",
     toggleSidebar: "allowed", toggleSidebarIcons: "allowed", focusSidebar: "allowed",
@@ -677,7 +677,7 @@ describe("Such-Tab ist nur lesend", () => {
     await app.user.click(app.row(0, "notizen.txt"));
     const commands = createCommands(state(app), app.runtime.controller, app.runtime.controller.tr, () => {});
     const free = commands.filter(c => c.enabled(state(app)) && c.group === "actions").map(c => c.id).filter(id => !id.startsWith("theme:"));
-    expect(free.sort()).toEqual(["closeTab", "connections", "customizeToolbar", "edit", "focusSidebar", "goUp", "history", "import", "new", "newTab", "open", "quickView", "search", "selectAll", "settings", "swapPanes", "system", "terminal", "toggleHidden", "toggleSidebar", "toggleSidebarIcons", "view", "view:clear", "whatsNew"].sort());
+    expect(free.sort()).toEqual(["closeTab", "connections", "customizeToolbar", "edit", "focusSidebar", "goUp", "history", "import", "new", "newTab", "open", "quickView", "search", "selectAll", "settings", "swapPanes", "system", "terminal", "toggleHidden", "toggleSidebar", "toggleSidebarIcons", "view", "view:clear", "whatsNew", "widePane"].sort());
     expect(commands.find(c => c.group === "tabs" && c.title.includes("Suche: notizen*"))).toBeDefined();
     await app.user.click(screen.getByRole("button", { name: "Werkzeuge" }));
     expect(screen.getByRole("menuitem", { name: /Speicherbelegung/ }).outerHTML).toContain(REASON);

@@ -215,3 +215,8 @@ export function extensionOnlyReason(path: string): "remote" | "archive" | "trash
 
 /** Name für eine einzeilige Anzeige: Leerzeichen bleiben, ein Zeilenumbruch im Namen wird zum Leerzeichen. */
 export const oneLine = (name: string): string => name.replace(/[\r\n]/g, " ");
+
+/** Name für Sicherheitsfragen: Was unsichtbar ist, umbricht oder die Leserichtung dreht, erscheint als `⟨U+202E⟩`. */
+export const unmasked = (name: string): string =>
+  name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/gu,
+    c => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);

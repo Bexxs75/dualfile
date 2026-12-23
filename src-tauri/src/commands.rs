@@ -1269,6 +1269,31 @@ pub async fn external_tool_run(
 }
 
 #[tauri::command]
+pub async fn program_check(
+    state: Shared<'_>,
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<Option<dualfile_core::run_file::Program>, UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| s.program_check(&path)).await
+}
+
+#[tauri::command]
+pub async fn program_run(
+    state: Shared<'_>,
+    window: tauri::WebviewWindow,
+    path: String,
+    token: String,
+    make_executable: bool,
+) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    run(state, move |s| {
+        s.program_run(&path, &token, make_executable)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn sort_plan(
     state: Shared<'_>,
     source: String,

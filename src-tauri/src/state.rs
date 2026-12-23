@@ -2180,6 +2180,65 @@ impl AppState {
         })
     }
 
+    /// The local file behind `path`, if it may be started at all.
+    fn program_path(&self, path: &str) -> Result<Option<PathBuf>, UiError> {
+        let path = self.path(path)?;
+        // U+FFFD may stand for other bytes: the listing cannot say which file is meant.
+        let local = path.scheme() == Scheme::Local && !vpath_text(&path).contains('\u{fffd}');
+        Ok(local.then(|| path.path().to_path_buf()))
+    }
+
+    /// What to start when `path` is opened, or `None` for everything that is opened normally.
+    pub fn program_check(
+        &self,
+        path: &str,
+    ) -> Result<Option<dualfile_core::run_file::Program>, UiError> {
+        use dualfile_core::packaging::{packaging, Packaging};
+        use dualfile_core::run_file::ProgramKind;
+        let found = self
+            .program_path(path)?
+            .and_then(|path| dualfile_core::run_file::check(&path));
+        // Like for the user's own tools: the sandbox is not the system the file is meant for.
+        // Scripts still open as text there.
+        match found {
+            Some(program) if packaging() == Packaging::Flatpak => match program.kind {
+                ProgramKind::Binary => Err(UiError::new("runFlatpak", "")),
+                ProgramKind::Script => Ok(None),
+            },
+            found => Ok(found),
+        }
+    }
+
+    /// Starts the program the UI was given `token` for. `make_executable` is the user's consent
+    /// to add the missing permission.
+    pub fn program_run(
+        &self,
+        path: &str,
+        token: &str,
+        make_executable: bool,
+    ) -> Result<(), UiError> {
+        use dualfile_core::packaging::{packaging, Packaging};
+        use dualfile_core::run_file::RunError;
+        if packaging() == Packaging::Flatpak {
+            return Err(UiError::new("runFlatpak", ""));
+        }
+        let changed = || UiError::new("runChanged", "");
+        let path = self.program_path(path)?.ok_or_else(changed)?;
+        dualfile_core::run_file::run(&path, token, make_executable).map_err(|error| {
+            log::warn!("Program start failed: {error:?}");
+            match error {
+                RunError::Changed => changed(),
+                RunError::NotExecutable => UiError::new("runNotExecutable", ""),
+                RunError::Permission(reason) => UiError::new("runPermission", reason),
+                RunError::Drive => UiError::new("runDrive", ""),
+                RunError::Interpreter => UiError::new("runInterpreter", ""),
+                RunError::Format => UiError::new("runFormat", ""),
+                RunError::Start(reason) => UiError::new("runStart", reason),
+                RunError::Ended(reason) => UiError::new("runEnded", reason),
+            }
+        })
+    }
+
     /// Replaces the set of watched folders. An empty list stops watching.
     pub fn watch(&self, paths: &[String]) -> Result<(), UiError> {
         if paths.len() > MAX_WATCHED {

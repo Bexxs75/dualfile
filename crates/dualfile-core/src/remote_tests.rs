@@ -1358,3 +1358,859 @@ fn a_link_target_that_is_no_text_stays_local() {
     assert_eq!(std::fs::read_link(&link).unwrap(), raw);
     assert!(!server.has("/link"));
 }
+
+// ------------------------------------------------- the same folder reached in two ways (#154)
+
+type Meddle = Box<dyn Fn(&std::path::Path) + Send + Sync>;
+
+/// A fake server whose files lie in a local folder, as with a share that is opened as a
+/// connection and mounted locally as well. `in_place` writes a replaced file where it lies
+/// (as FTP does); otherwise a finished upload takes its place.
+struct DirServer {
+    scheme: Scheme,
+    id: String,
+    root: std::path::PathBuf,
+    in_place: bool,
+    /// Answers from an old listing: a name that was just created is not there yet.
+    stale: bool,
+    /// Which look at a file (counted from 0) reports it one byte longer than it is, as an
+    /// outdated cache may.
+    wrong_size: Option<usize>,
+    looks: std::sync::atomic::AtomicUsize,
+    /// Runs with the real path when a helper file is looked for: "another program" acts.
+    on_probe: Option<Meddle>,
+    /// Shows helper files only if they were created over this connection.
+    own_only: bool,
+    own: Mutex<Vec<std::path::PathBuf>>,
+    /// Runs with the real path after a helper file was opened for reading.
+    after_read: Option<Meddle>,
+}
+
+impl DirServer {
+    fn new(scheme: Scheme, id: &str, root: &std::path::Path, in_place: bool) -> Self {
+        Self {
+            scheme,
+            id: id.into(),
+            root: root.into(),
+            in_place,
+            stale: false,
+            wrong_size: None,
+            looks: 0.into(),
+            on_probe: None,
+            own_only: false,
+            own: Mutex::default(),
+            after_read: None,
+        }
+    }
+    fn vp(&self, path: &str) -> VPath {
+        match self.scheme {
+            Scheme::Sftp => VPath::sftp(&self.id, path).unwrap(),
+            Scheme::Smb => VPath::smb(&self.id, path).unwrap(),
+            Scheme::Webdav => VPath::webdav(&self.id, path).unwrap(),
+            _ => VPath::ftp(&self.id, path).unwrap(),
+        }
+    }
+    fn real(&self, p: &VPath) -> std::path::PathBuf {
+        self.root.join(p.path().strip_prefix("/").unwrap())
+    }
+    fn fail(p: &VPath, error: std::io::Error) -> Error {
+        crate::error::from_io("Server", p.path(), error)
+    }
+    fn entry(name: &std::ffi::OsStr, meta: &std::fs::Metadata) -> Entry {
+        Entry {
+            uid: None,
+            gid: None,
+            name: name.to_string_lossy().into_owned(),
+            kind: if meta.is_dir() {
+                EntryKind::Dir
+            } else {
+                EntryKind::File
+            },
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            mode: None,
+            hidden: false,
+            link_target: None,
+            broken_link: false,
+            target_kind: None,
+            error: None,
+        }
+    }
+}
+
+struct DirWrite {
+    file: std::fs::File,
+    written: std::path::PathBuf,
+    target: std::path::PathBuf,
+    shown: VPath,
+    mode: WriteMode,
+    modified: Option<SystemTime>,
+}
+
+impl Write for DirWrite {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.file.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl WriteFinish for DirWrite {
+    fn commit(&mut self) -> Result<()> {
+        if let Some(time) = self.modified {
+            self.file.set_modified(time).unwrap();
+        }
+        if self.written == self.target {
+            return Ok(());
+        }
+        if self.mode == WriteMode::NoReplace && self.target.exists() {
+            std::fs::remove_file(&self.written).unwrap();
+            return Err(Error::Exists(self.shown.path().into()));
+        }
+        std::fs::rename(&self.written, &self.target).map_err(|e| DirServer::fail(&self.shown, e))
+    }
+    fn set_modified(&mut self, modified: SystemTime) -> Result<()> {
+        self.modified = Some(modified);
+        Ok(())
+    }
+}
+
+impl Vfs for DirServer {
+    fn list(&self, p: &VPath) -> Result<Vec<Entry>> {
+        let mut entries = Vec::new();
+        for item in std::fs::read_dir(self.real(p)).map_err(|e| Self::fail(p, e))? {
+            let item = item.map_err(|e| Self::fail(p, e))?;
+            let meta = item.metadata().map_err(|e| Self::fail(p, e))?;
+            entries.push(Self::entry(&item.file_name(), &meta));
+        }
+        Ok(entries)
+    }
+    fn stat(&self, p: &VPath) -> Result<Entry> {
+        if p.path().to_string_lossy().contains("dualfile-probe-") {
+            if let Some(act) = &self.on_probe {
+                act(&self.real(p));
+            }
+            let foreign = self.own_only && !self.own.lock().unwrap().contains(&self.real(p));
+            if self.stale || foreign {
+                return Err(Error::NotFound(p.path().into()));
+            }
+        }
+        let meta = std::fs::symlink_metadata(self.real(p)).map_err(|e| Self::fail(p, e))?;
+        let mut entry = Self::entry(p.path().file_name().unwrap_or_default(), &meta);
+        if entry.kind == EntryKind::File {
+            let look = self
+                .looks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            entry.size += u64::from(self.wrong_size == Some(look));
+        }
+        Ok(entry)
+    }
+    fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>> {
+        let helper = p.path().to_string_lossy().contains("dualfile-probe-");
+        if let Some(act) = self.after_read.as_ref().filter(|_| helper) {
+            let content = std::fs::read(self.real(p)).map_err(|e| Self::fail(p, e))?;
+            act(&self.real(p));
+            return Ok(Box::new(Cursor::new(content)));
+        }
+        let file = std::fs::File::open(self.real(p)).map_err(|e| Self::fail(p, e))?;
+        Ok(Box::new(file))
+    }
+    /// As on WebDAV: a tag that changes with the file, and a removal bound to it.
+    fn revision(&self, p: &VPath) -> Result<Option<String>> {
+        if self.scheme != Scheme::Webdav {
+            return Ok(None);
+        }
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(self.real(p)).map_err(|e| Self::fail(p, e))?;
+        Ok(Some(format!("{}-{}", meta.ino(), meta.len())))
+    }
+    fn remove_unchanged(&self, p: &VPath, revision: &str) -> Result<()> {
+        if self.revision(p)?.as_deref() != Some(revision) {
+            return Err(Error::SourceRetained(p.path().into()));
+        }
+        std::fs::remove_file(self.real(p)).map_err(|e| Self::fail(p, e))
+    }
+    fn create_write(&self, p: &VPath, mode: WriteMode) -> Result<Box<dyn WriteFinish>> {
+        self.own.lock().unwrap().push(self.real(p));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let target = self.real(p);
+        let written = if self.in_place && mode == WriteMode::Replace {
+            target.clone()
+        } else {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.root.join(format!(".upload-{n}"))
+        };
+        Ok(Box::new(DirWrite {
+            file: std::fs::File::create(&written).map_err(|e| Self::fail(p, e))?,
+            written,
+            target,
+            shown: p.clone(),
+            mode,
+            modified: None,
+        }))
+    }
+    fn mkdir(&self, p: &VPath) -> Result<()> {
+        std::fs::create_dir(self.real(p)).map_err(|e| Self::fail(p, e))
+    }
+    fn rename(&self, from: &VPath, to: &VPath, mode: ReplaceMode) -> Result<()> {
+        if mode == ReplaceMode::NoReplace && self.real(to).exists() {
+            return Err(Error::Exists(to.path().into()));
+        }
+        std::fs::rename(self.real(from), self.real(to)).map_err(|e| Self::fail(from, e))
+    }
+    fn read_link(&self, _: &VPath) -> Result<String> {
+        Err(Error::Unsupported("Links"))
+    }
+    fn create_symlink(&self, _: &str, _: &VPath) -> Result<()> {
+        Err(Error::Unsupported("Links"))
+    }
+    fn trash(&self, _: &VPath) -> Result<()> {
+        Err(Error::Unsupported("Papierkorb"))
+    }
+    fn remove_permanent(&self, p: &VPath) -> Result<()> {
+        let real = self.real(p);
+        match real.is_dir() {
+            true => std::fs::remove_dir(real),
+            false => std::fs::remove_file(real),
+        }
+        .map_err(|e| Self::fail(p, e))
+    }
+    fn capabilities(&self) -> Caps {
+        Caps {
+            can_trash: false,
+            can_rename_in_place: true,
+        }
+    }
+    fn remote_endpoint(&self) -> Option<(Scheme, &str)> {
+        Some((self.scheme, &self.id))
+    }
+}
+
+/// Every name below `dir`, to show that nothing is left behind.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// One folder with a file, reachable as `/data` on two connections and as a local path.
+struct Shared {
+    tmp: tempfile::TempDir,
+    a: DirServer,
+    b: DirServer,
+}
+
+impl Shared {
+    fn new(scheme: Scheme, in_place: bool) -> Self {
+        let tmp = local_dir();
+        std::fs::create_dir_all(tmp.path().join("data/sub")).unwrap();
+        std::fs::write(tmp.path().join("data/f.txt"), b"the only version").unwrap();
+        std::fs::write(tmp.path().join("data/sub/g.txt"), b"also the only one").unwrap();
+        Self {
+            a: DirServer::new(scheme, "a", tmp.path(), in_place),
+            b: DirServer::new(scheme, "b", tmp.path(), in_place),
+            tmp,
+        }
+    }
+    fn local(&self, rest: &str) -> std::path::PathBuf {
+        self.tmp.path().join(rest)
+    }
+    /// The data is as it was, the items were refused and no helper file is left.
+    fn assert_untouched(&self, report: &ops::OpReport, what: &str) {
+        assert_eq!(
+            std::fs::read(self.local("data/f.txt")).ok().as_deref(),
+            Some(&b"the only version"[..]),
+            "{what}: the only version is gone or damaged"
+        );
+        assert_eq!(
+            std::fs::read(self.local("data/sub/g.txt")).ok().as_deref(),
+            Some(&b"also the only one"[..]),
+            "{what}: the only version below the folder is gone or damaged"
+        );
+        assert!(!report.failed.is_empty(), "{what}: nothing was refused");
+        assert!(
+            report
+                .failed
+                .iter()
+                .all(|(_, error)| matches!(error, Error::SameEntry)),
+            "{what}: {:?}",
+            report.failed
+        );
+        assert_eq!(names_in(&self.local("data")), ["f.txt", "sub"], "{what}");
+        assert_eq!(names_in(&self.local("data/sub")), ["g.txt"], "{what}");
+        assert_eq!(names_in(self.tmp.path()), ["data"], "{what}");
+    }
+}
+
+/// Moves or copies `name` (below the shared folder) into the folder it already lies in, in
+/// each direction: server to local, local to server, and between two connections.
+fn each_direction(scheme: Scheme, in_place: bool, name: &str, moving: bool) {
+    let replace = Choose(Resolution::OverwriteAll);
+    let job = JobHandle::silent();
+    let local = crate::vfs::LocalVfs;
+    let run = |sv: &dyn Vfs, src: VPath, dv: &dyn Vfs, dir: VPath| match moving {
+        true => ops::move_(sv, &[src], dv, &dir, Some(&replace), &job),
+        false => ops::copy(sv, &[src], dv, &dir, Some(&replace), &job),
+    };
+    let item = format!("/data/{name}");
+    let what = format!("{scheme:?} in_place={in_place} moving={moving} {name}");
+
+    let s = Shared::new(scheme, in_place);
+    let report = run(&s.a, s.a.vp(&item), &local, lp(&s.local("data")));
+    s.assert_untouched(&report, &format!("server to local, {what}"));
+
+    let s = Shared::new(scheme, in_place);
+    let source = lp(&s.local(&item[1..]));
+    let report = run(&local, source, &s.a, s.a.vp("/data"));
+    s.assert_untouched(&report, &format!("local to server, {what}"));
+
+    let s = Shared::new(scheme, in_place);
+    let report = run(&s.a, s.a.vp(&item), &s.b, s.b.vp("/data"));
+    s.assert_untouched(&report, &format!("server to server, {what}"));
+}
+
+#[test]
+fn replacing_between_two_views_of_one_folder_keeps_the_only_file() {
+    for scheme in [Scheme::Sftp, Scheme::Smb, Scheme::Ftp, Scheme::Webdav] {
+        for in_place in [false, true] {
+            for moving in [true, false] {
+                // The folder is merged into itself, so the file in it meets itself.
+                for name in ["f.txt", "sub"] {
+                    each_direction(scheme, in_place, name, moving);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_between_different_folders_still_works_and_leaves_no_helper_file() {
+    let replace = Choose(Resolution::OverwriteAll);
+    let job = JobHandle::silent();
+    let local = crate::vfs::LocalVfs;
+    for in_place in [false, true] {
+        let s = Shared::new(Scheme::Sftp, in_place);
+        let other = local_dir();
+        std::fs::write(other.path().join("f.txt"), b"old").unwrap();
+        std::fs::write(other.path().join("h.txt"), b"new on the server").unwrap();
+        std::fs::write(s.local("data/h.txt"), b"old").unwrap();
+
+        // Server to local.
+        let target = lp(other.path());
+        let report = ops::move_(
+            &s.a,
+            &[s.a.vp("/data/f.txt")],
+            &local,
+            &target,
+            Some(&replace),
+            &job,
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            std::fs::read(other.path().join("f.txt")).unwrap(),
+            b"the only version"
+        );
+        assert!(!s.local("data/f.txt").exists());
+        // Local to server.
+        let source = lp(&other.path().join("h.txt"));
+        let report = ops::move_(
+            &local,
+            &[source],
+            &s.a,
+            &s.a.vp("/data"),
+            Some(&replace),
+            &job,
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            std::fs::read(s.local("data/h.txt")).unwrap(),
+            b"new on the server"
+        );
+        assert_eq!(names_in(other.path()), ["f.txt"]);
+        assert_eq!(names_in(&s.local("data")), ["h.txt", "sub"]);
+        assert_eq!(names_in(s.tmp.path()), ["data"]);
+    }
+}
+
+/// A view that answers from its own cache (FUSE, davfs) does not show the helper file. Then
+/// only a different size or content proves two files; the same content keeps the source.
+#[test]
+fn a_view_that_hides_new_names_never_costs_the_only_file() {
+    let replace = Choose(Resolution::OverwriteAll);
+    let job = JobHandle::silent();
+    let local = crate::vfs::LocalVfs;
+    crate::safe_remove::HOOKS.with_borrow_mut(|hooks| hooks.cached_view = true);
+    for in_place in [false, true] {
+        for moving in [true, false] {
+            let run = |sv: &dyn Vfs, src: VPath, dv: &dyn Vfs, dir: VPath| match moving {
+                true => ops::move_(sv, &[src], dv, &dir, Some(&replace), &job),
+                false => ops::copy(sv, &[src], dv, &dir, Some(&replace), &job),
+            };
+            let what = format!("in_place={in_place} moving={moving}");
+            let intact = |s: &Shared| {
+                assert_eq!(
+                    std::fs::read(s.local("data/f.txt")).unwrap(),
+                    b"the only version",
+                    "{what}"
+                );
+                assert_eq!(names_in(&s.local("data")), ["f.txt", "sub"], "{what}");
+            };
+
+            // The same folder, seen through the hiding view as the source.
+            let mut s = Shared::new(Scheme::Sftp, in_place);
+            s.a.stale = true;
+            let report = run(&s.a, s.a.vp("/data/f.txt"), &local, lp(&s.local("data")));
+            intact(&s);
+            match moving {
+                true => assert!(
+                    matches!(report.failed[0].1, Error::MaybeSameEntry),
+                    "{what}"
+                ),
+                false => assert!(report.failed.is_empty() && report.done.is_empty(), "{what}"),
+            }
+            // The other way round the local side looks, and that one sees the helper file.
+            let report = run(&local, lp(&s.local("data/f.txt")), &s.a, s.a.vp("/data"));
+            intact(&s);
+            assert!(matches!(report.failed[0].1, Error::SameEntry), "{what}");
+
+            // Another folder with a file of the same size but other content: replaced.
+            let other = local_dir();
+            std::fs::write(other.path().join("f.txt"), b"THE OTHER VERSION").unwrap();
+            std::fs::write(s.local("data/f.txt"), b"the only version!").unwrap();
+            let report = run(&s.a, s.a.vp("/data/f.txt"), &local, lp(other.path()));
+            assert!(report.failed.is_empty(), "{what}: {:?}", report.failed);
+            assert_eq!(
+                std::fs::read(other.path().join("f.txt")).unwrap(),
+                b"the only version!",
+                "{what}"
+            );
+            assert_eq!(s.local("data/f.txt").exists(), !moving, "{what}");
+            assert_eq!(names_in(other.path()), ["f.txt"], "{what}");
+
+            // Another folder holding the same content already: nothing proves two files.
+            std::fs::write(s.local("data/f.txt"), b"the only version!").unwrap();
+            let report = run(&s.a, s.a.vp("/data/f.txt"), &local, lp(other.path()));
+            assert!(s.local("data/f.txt").exists(), "{what}");
+            assert_eq!(report.failed.len(), usize::from(moving), "{what}");
+        }
+    }
+    crate::safe_remove::HOOKS.with_borrow_mut(|hooks| hooks.cached_view = false);
+}
+
+// ------------------------------------------------- review of the first fix (0.9.1)
+
+/// An empty folder that meets itself is merged without a single file to refuse. It must
+/// stay all the same, also below the moved folder.
+#[test]
+fn an_empty_folder_reached_in_two_ways_is_not_removed() {
+    let job = JobHandle::silent();
+    let local = crate::vfs::LocalVfs;
+    let replace = Choose(Resolution::OverwriteAll);
+    for direction in 0..3 {
+        for top in [true, false] {
+            let s = Shared::new(Scheme::Sftp, false);
+            std::fs::create_dir_all(s.local("data/empty/inner")).unwrap();
+            let name = if top { "empty/inner" } else { "empty" };
+            let (item, into) = match top {
+                true => ("/data/empty/inner", "data/empty"),
+                false => ("/data/empty", "data"),
+            };
+            let server_dir = format!("/{into}");
+            let report = match direction {
+                0 => ops::move_(
+                    &s.a,
+                    &[s.a.vp(item)],
+                    &local,
+                    &lp(&s.local(into)),
+                    Some(&replace),
+                    &job,
+                ),
+                1 => ops::move_(
+                    &local,
+                    &[lp(&s.local(&item[1..]))],
+                    &s.a,
+                    &s.a.vp(&server_dir),
+                    Some(&replace),
+                    &job,
+                ),
+                _ => ops::move_(
+                    &s.a,
+                    &[s.a.vp(item)],
+                    &s.b,
+                    &s.b.vp(&server_dir),
+                    Some(&replace),
+                    &job,
+                ),
+            };
+            let what = format!("direction {direction}, {name}");
+            assert!(
+                s.local("data/empty/inner").is_dir(),
+                "{what}: the folder is gone"
+            );
+            assert!(
+                matches!(report.failed[..], [(_, Error::SameEntry)]),
+                "{what}: {:?}",
+                report.failed
+            );
+            assert_eq!(names_in(&s.local("data/empty/inner")), [""; 0], "{what}");
+        }
+    }
+}
+
+/// An FTP server that leaves the helper file out of its answers proves nothing.
+#[test]
+fn a_server_that_hides_the_helper_file_never_costs_the_only_file() {
+    let job = JobHandle::silent();
+    let local = crate::vfs::LocalVfs;
+    let replace = Choose(Resolution::OverwriteAll);
+    let mut s = Shared::new(Scheme::Ftp, false);
+    s.a.stale = true;
+    std::fs::create_dir(s.local("data/empty")).unwrap();
+    let target = lp(&s.local("data"));
+    let sources = [
+        s.a.vp("/data/f.txt"),
+        s.a.vp("/data/sub"),
+        s.a.vp("/data/empty"),
+    ];
+    let report = ops::move_(&s.a, &sources, &local, &target, Some(&replace), &job);
+    assert_eq!(
+        std::fs::read(s.local("data/f.txt")).unwrap(),
+        b"the only version"
+    );
+    assert_eq!(
+        std::fs::read(s.local("data/sub/g.txt")).unwrap(),
+        b"also the only one"
+    );
+    assert!(s.local("data/empty").is_dir());
+    assert_eq!(names_in(&s.local("data")), ["empty", "f.txt", "sub"]);
+    assert!(report.failed.len() >= 3, "{:?}", report.failed);
+
+    // From another folder an FTP source proves nothing either. Other content is replaced and
+    // moved; a merged folder is emptied, but stays.
+    let s = Shared::new(Scheme::Ftp, false);
+    let other = local_dir();
+    std::fs::write(other.path().join("f.txt"), b"an older version").unwrap();
+    std::fs::create_dir(other.path().join("sub")).unwrap();
+    let sources = [s.a.vp("/data/f.txt"), s.a.vp("/data/sub")];
+    let report = ops::move_(
+        &s.a,
+        &sources,
+        &local,
+        &lp(other.path()),
+        Some(&replace),
+        &job,
+    );
+    assert!(
+        matches!(&report.failed[..], [(path, Error::SourceRetained(_))] if *path == s.a.vp("/data/sub")),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(
+        std::fs::read(other.path().join("f.txt")).unwrap(),
+        b"the only version"
+    );
+    assert_eq!(
+        std::fs::read(other.path().join("sub/g.txt")).unwrap(),
+        b"also the only one"
+    );
+    assert_eq!(names_in(&s.local("data")), ["sub"]);
+    assert_eq!(names_in(&s.local("data/sub")), [""; 0]);
+    assert_eq!(names_in(other.path()), ["f.txt", "sub"]);
+    assert_eq!(names_in(s.tmp.path()), ["data"]);
+}
+
+/// What was found for a folder holds for that folder only, not for its path: a link that
+/// leads elsewhere by the next file is looked at again.
+#[test]
+fn a_target_link_bent_onto_the_source_folder_is_noticed() {
+    struct BendThenReplace(std::path::PathBuf, std::path::PathBuf);
+    impl ConflictResolver for BendThenReplace {
+        fn resolve(&self, conflict: &Conflict) -> Resolution {
+            if conflict.source_path.path().ends_with("2.txt") {
+                std::fs::remove_file(&self.0).unwrap();
+                std::os::unix::fs::symlink(&self.1, &self.0).unwrap();
+            }
+            Resolution::Overwrite
+        }
+    }
+    let tmp = local_dir();
+    let (data, other, link) = (
+        tmp.path().join("data"),
+        tmp.path().join("other"),
+        tmp.path().join("link"),
+    );
+    for dir in [&data, &other] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("1.txt"), format!("one in {dir:?}")).unwrap();
+        std::fs::write(dir.join("2.txt"), format!("two in {dir:?}")).unwrap();
+    }
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let server = DirServer::new(Scheme::Sftp, "a", tmp.path(), false);
+    let sources = [server.vp("/data/1.txt"), server.vp("/data/2.txt")];
+    let bend = BendThenReplace(link.clone(), data.clone());
+    let report = ops::move_(
+        &server,
+        &sources,
+        &crate::vfs::LocalVfs,
+        &lp(&link),
+        Some(&bend),
+        &JobHandle::silent(),
+    );
+    assert_eq!(
+        std::fs::read(other.join("1.txt")).unwrap(),
+        format!("one in {data:?}").as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(data.join("2.txt")).unwrap(),
+        format!("two in {data:?}").as_bytes()
+    );
+    assert!(
+        matches!(report.failed[..], [(_, Error::SameEntry)]),
+        "{:?}",
+        report.failed
+    );
+}
+
+/// A file that another program puts under the name of the helper file is not ours to remove.
+#[test]
+fn a_foreign_file_under_the_name_of_the_helper_file_stays() {
+    let job = JobHandle::silent();
+    let replace = Choose(Resolution::OverwriteAll);
+    for local_target in [true, false] {
+        let tmp = local_dir();
+        let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+        for dir in [&from, &to] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("f.txt"), format!("{dir:?}")).unwrap();
+        }
+        let mut source = DirServer::new(Scheme::Sftp, "a", tmp.path(), false);
+        let seen = to.clone();
+        // The helper file lies in `to`; it is looked for under the same name in `from`.
+        source.on_probe = Some(Box::new(move |looked_for| {
+            let helper = seen.join(looked_for.file_name().unwrap());
+            std::fs::remove_file(&helper).unwrap();
+            std::fs::write(&helper, b"somebody else's file").unwrap();
+        }));
+        let target = DirServer::new(Scheme::Sftp, "b", tmp.path(), false);
+        let sources = [source.vp("/from/f.txt")];
+        let report = match local_target {
+            true => ops::move_(
+                &source,
+                &sources,
+                &crate::vfs::LocalVfs,
+                &lp(&to),
+                Some(&replace),
+                &job,
+            ),
+            false => ops::move_(
+                &source,
+                &sources,
+                &target,
+                &target.vp("/to"),
+                Some(&replace),
+                &job,
+            ),
+        };
+        let names = names_in(&to);
+        let foreign = names.iter().find(|name| name.contains("dualfile-probe-"));
+        let foreign =
+            foreign.unwrap_or_else(|| panic!("local={local_target}: the foreign file was removed"));
+        assert_eq!(
+            std::fs::read(to.join(foreign)).unwrap(),
+            b"somebody else's file"
+        );
+        // Nothing is certain then: nothing is replaced, nothing deleted.
+        assert_eq!(report.failed.len(), 1, "local={local_target}");
+        assert_eq!(
+            std::fs::read(to.join("f.txt")).unwrap(),
+            format!("{to:?}").as_bytes()
+        );
+        assert!(from.join("f.txt").exists());
+    }
+}
+
+/// Behind a cache also the size may be old. Only the content proves two files.
+#[test]
+fn an_outdated_size_does_not_prove_two_files() {
+    crate::safe_remove::HOOKS.with_borrow_mut(|hooks| hooks.cached_view = true);
+    let mut s = Shared::new(Scheme::Sftp, false);
+    s.a.stale = true;
+    // The fourth look is the one the conflict is decided on; the copy saw the true size.
+    s.a.wrong_size = Some(3);
+    let report = ops::move_(
+        &s.a,
+        &[s.a.vp("/data/f.txt")],
+        &crate::vfs::LocalVfs,
+        &lp(&s.local("data")),
+        Some(&Choose(Resolution::OverwriteAll)),
+        &JobHandle::silent(),
+    );
+    crate::safe_remove::HOOKS.with_borrow_mut(|hooks| hooks.cached_view = false);
+    assert_eq!(
+        std::fs::read(s.local("data/f.txt")).ok().as_deref(),
+        Some(&b"the only version"[..])
+    );
+    assert!(
+        matches!(report.failed[..], [(_, Error::MaybeSameEntry)]),
+        "{:?}",
+        report.failed
+    );
+}
+
+// ------------------------------------------------- second review (0.9.1)
+
+/// A server shows no identity of a folder. So what was found for a path on it is not kept:
+/// a link on the server may lead to the target folder by the next file.
+#[test]
+fn a_source_link_on_the_server_bent_onto_the_target_folder_is_noticed() {
+    struct BendThenReplace(std::path::PathBuf, std::path::PathBuf);
+    impl ConflictResolver for BendThenReplace {
+        fn resolve(&self, conflict: &Conflict) -> Resolution {
+            if conflict.source_path.path().ends_with("2.txt") {
+                std::fs::remove_file(&self.0).unwrap();
+                std::os::unix::fs::symlink(&self.1, &self.0).unwrap();
+            }
+            Resolution::Overwrite
+        }
+    }
+    let tmp = local_dir();
+    let (data, target, link) = (
+        tmp.path().join("data"),
+        tmp.path().join("dest"),
+        tmp.path().join("link"),
+    );
+    for dir in [&data, &target] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("1.txt"), format!("one in {dir:?}")).unwrap();
+        std::fs::write(dir.join("2.txt"), format!("two in {dir:?}")).unwrap();
+    }
+    std::os::unix::fs::symlink(&data, &link).unwrap();
+    let server = DirServer::new(Scheme::Sftp, "a", tmp.path(), false);
+    let sources = [server.vp("/link/1.txt"), server.vp("/link/2.txt")];
+    let bend = BendThenReplace(link, target.clone());
+    let local = crate::vfs::LocalVfs;
+    let report = ops::move_(
+        &server,
+        &sources,
+        &local,
+        &lp(&target),
+        Some(&bend),
+        &JobHandle::silent(),
+    );
+    assert_eq!(
+        std::fs::read(target.join("2.txt")).ok(),
+        Some(format!("two in {target:?}").into_bytes()),
+        "the only version is gone"
+    );
+    assert!(
+        matches!(report.failed[..], [(_, Error::SameEntry)]),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(names_in(&target), ["1.txt", "2.txt"]);
+}
+
+/// An FTP server may show what was uploaded over the connection and hide all else. Not
+/// seeing the helper file proves nothing there, whatever the connection itself shows.
+#[test]
+fn an_ftp_server_that_shows_only_its_own_uploads_proves_nothing() {
+    let mut s = Shared::new(Scheme::Ftp, false);
+    s.a.own_only = true;
+    std::fs::create_dir(s.local("data/empty")).unwrap();
+    let report = ops::move_(
+        &s.a,
+        &[s.a.vp("/data/empty"), s.a.vp("/data/f.txt")],
+        &crate::vfs::LocalVfs,
+        &lp(&s.local("data")),
+        Some(&Choose(Resolution::OverwriteAll)),
+        &JobHandle::silent(),
+    );
+    assert!(s.local("data/empty").is_dir(), "the folder is gone");
+    assert_eq!(
+        std::fs::read(s.local("data/f.txt")).unwrap(),
+        b"the only version"
+    );
+    assert_eq!(report.failed.len(), 2, "{:?}", report.failed);
+    assert_eq!(names_in(&s.local("data")), ["empty", "f.txt", "sub"]);
+}
+
+/// On WebDAV the helper file goes only as the revision that was read. What another program
+/// put there after the read stays.
+#[test]
+fn a_helper_file_replaced_after_it_was_read_stays_on_webdav() {
+    let tmp = local_dir();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    for dir in [&from, &to] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("f.txt"), format!("{dir:?}")).unwrap();
+    }
+    let source = DirServer::new(Scheme::Webdav, "a", tmp.path(), false);
+    let mut target = DirServer::new(Scheme::Webdav, "b", tmp.path(), false);
+    target.after_read = Some(Box::new(|helper| {
+        std::fs::remove_file(helper).unwrap();
+        std::fs::write(helper, b"somebody else's file").unwrap();
+    }));
+    let report = ops::copy(
+        &source,
+        &[source.vp("/from/f.txt")],
+        &target,
+        &target.vp("/to"),
+        Some(&Choose(Resolution::OverwriteAll)),
+        &JobHandle::silent(),
+    );
+    let names = names_in(&to);
+    let foreign = names.iter().find(|name| name.contains("dualfile-probe-"));
+    let foreign = foreign.expect("the foreign file was removed");
+    assert_eq!(
+        std::fs::read(to.join(foreign)).unwrap(),
+        b"somebody else's file"
+    );
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(
+        std::fs::read(to.join("f.txt")).unwrap(),
+        format!("{to:?}").into_bytes()
+    );
+}
+
+/// A merged folder whose identity stays unknown holds back itself only. What was copied out
+/// of it with proof is moved.
+#[test]
+fn an_unsure_folder_keeps_only_itself() {
+    crate::safe_remove::HOOKS.with_borrow_mut(|hooks| hooks.cached_view = true);
+    let mut s = Shared::new(Scheme::Sftp, false);
+    s.a.stale = true;
+    std::fs::create_dir(s.local("data/sub/deep")).unwrap();
+    std::fs::write(s.local("data/sub/deep/new.txt"), b"new").unwrap();
+    let other = local_dir();
+    std::fs::create_dir(other.path().join("sub")).unwrap();
+    std::fs::write(other.path().join("sub/g.txt"), b"older").unwrap();
+    let report = ops::move_(
+        &s.a,
+        &[s.a.vp("/data/sub")],
+        &crate::vfs::LocalVfs,
+        &lp(other.path()),
+        Some(&Choose(Resolution::OverwriteAll)),
+        &JobHandle::silent(),
+    );
+    crate::safe_remove::HOOKS.with_borrow_mut(|hooks| hooks.cached_view = false);
+    assert_eq!(
+        std::fs::read(other.path().join("sub/g.txt")).unwrap(),
+        b"also the only one"
+    );
+    assert_eq!(
+        std::fs::read(other.path().join("sub/deep/new.txt")).unwrap(),
+        b"new"
+    );
+    // The files and the new folder below are gone from the source, the merged folder stays.
+    assert_eq!(names_in(&s.local("data")), ["f.txt", "sub"]);
+    assert_eq!(names_in(&s.local("data/sub")), [""; 0]);
+    assert!(
+        matches!(&report.failed[..], [(path, Error::SourceRetained(_))] if *path == s.a.vp("/data/sub")),
+        "{:?}",
+        report.failed
+    );
+}

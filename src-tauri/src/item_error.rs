@@ -78,6 +78,8 @@ impl ErrorResolver for BridgeErrorResolver {
             Error::Disconnected => ("disconnected", "Die Verbindung zum Server ist abgebrochen."),
             Error::VerifyFailed => ("verifyFailed", "Die Prüfsumme stimmt nach dem Übertragen nicht überein"),
             Error::PermissionDenied(_) => ("permission", "Zugriff verweigert."),
+            Error::SameEntry => ("sameEntry", "Quelle und Ziel sind dasselbe Element."),
+            Error::MaybeSameEntry => ("maybeSameEntry", "Quelle und Ziel sind vielleicht dieselbe Datei."),
             _ => ("io", "Die Datei konnte nicht verarbeitet werden (zum Beispiel gesperrt oder Datenträger voll)."),
         };
         self.sink.emit(CoreEventDto::ItemError {
@@ -125,8 +127,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn resolver_emits_only_basename_and_fixed_error_text() {
+    /// What the dialog is given for `error` at `path`.
+    fn shown(path: &'static str, error: fn(&VPath) -> Error) -> ItemErrorInfoDto {
         let (tx, rx) = channel();
         let bridge = Arc::new(ErrorBridge::default());
         let job = Arc::new(JobIdCell::default());
@@ -137,19 +139,36 @@ mod tests {
             sink: Arc::new(Capture(Mutex::new(tx))),
         };
         let worker = std::thread::spawn(move || {
-            let path = VPath::local("/private/host-secret/file.txt").unwrap();
-            resolver.resolve(&path, &Error::PermissionDenied(path.path().to_path_buf()))
+            let path = VPath::local(path).unwrap();
+            resolver.resolve(&path, &error(&path))
         });
         let CoreEventDto::ItemError { error } = rx.recv_timeout(Duration::from_secs(2)).unwrap()
         else {
             panic!("expected item error");
         };
         assert_eq!(error.job_id, 7);
+        assert!(bridge.answer(7, ErrorDecision::Skip));
+        assert_eq!(worker.join().unwrap(), ErrorDecision::Skip);
+        error
+    }
+
+    #[test]
+    fn resolver_emits_only_basename_and_fixed_error_text() {
+        let error = shown("/private/host-secret/file.txt", |path| {
+            Error::PermissionDenied(path.path().to_path_buf())
+        });
         assert_eq!(error.name, "file.txt");
         assert_eq!(error.kind, "permission");
         assert_eq!(error.message, "Zugriff verweigert.");
-        assert!(bridge.answer(7, ErrorDecision::Skip));
-        assert_eq!(worker.join().unwrap(), ErrorDecision::Skip);
+    }
+
+    #[test]
+    fn an_entry_that_would_replace_itself_is_named_as_the_reason() {
+        assert_eq!(shown("/a/folder", |_| Error::SameEntry).kind, "sameEntry");
+        assert_eq!(
+            shown("/a/file.txt", |_| Error::MaybeSameEntry).kind,
+            "maybeSameEntry"
+        );
     }
 
     #[test]

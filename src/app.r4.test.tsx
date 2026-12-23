@@ -19,6 +19,16 @@ for (const language of ["de", "en"] as const) {
     await waitFor(() => expect(status).toHaveTextContent(language === "de" ? "0 B frei" : "0 B free"));
   });
 
+  test(`an entry that would replace itself is explained, for files and folders (${language})`, async () => {
+    const app = await setupApp({ language });
+    const show = (kind: "sameEntry" | "maybeSameEntry") => act(() => app.runtime.store.dispatch({ type: "itemErrorAdd", error: { jobId: 42, name: "leer", kind, message: "raw" } }));
+    show("sameEntry");
+    expect(screen.getByRole("dialog")).toHaveTextContent(language === "de" ? "Quelle und Ziel sind dasselbe Element, nur auf zwei Wegen geöffnet" : "Source and destination are the same item, opened in two ways");
+    act(() => app.runtime.store.dispatch({ type: "itemErrorDone", jobId: 42 }));
+    show("maybeSameEntry");
+    expect(screen.getByRole("dialog")).toHaveTextContent(language === "de" ? "Die Quelle bleibt." : "The source was kept.");
+  });
+
   test(`connection loss reaches item and completed job dialogs (${language})`, async () => {
     const app = await setupApp({ language });
     act(() => app.runtime.store.dispatch({ type: "itemErrorAdd", error: {

@@ -21,6 +21,7 @@
   "accentAutomatic": true,
   "showParentEntry": true,
   "showMountBanner": true,
+  "confirmRun": true,
   "springLoad": true,
   "springLoadDelayMs": 1250,
   "terminalHeight": 260,

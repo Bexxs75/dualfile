@@ -2,6 +2,8 @@
 //! `host:port:user:pass:workdir` (SMB: `workdir` = `/share/folder`) in its variable; the folder
 //! must exist, be empty and hold nothing of value.
 //! Run with `cargo test -p dualfile-remote -- --ignored on_a_real`.
+//! The `one_folder` tests also need the local path of the same `workdir` (a mount of the share,
+//! or the folder a local test server serves) in `DUALFILE_SAME_FOLDER`.
 use crate::manager::{ConnectionInfo, ConnectionManager, ManagerConfig, SuppaConnector};
 use crate::profile::{FtpProfile, SftpAuth, SftpProfile, TlsMode, WebdavProfile};
 use crate::russh_transport::RusshConnector;
@@ -258,4 +260,220 @@ fn ftp_moves_on_a_real_server() {
         m.connect(profile, s.pass, Arc::new(Yes))
     });
     exercise(&*vfs, &info, false, Duration::ZERO);
+}
+
+// ------------------------------------------------- one folder reached in two ways (#154)
+
+struct ReplaceAll;
+impl ops::ConflictResolver for ReplaceAll {
+    fn resolve(&self, _: &ops::Conflict) -> ops::Resolution {
+        ops::Resolution::OverwriteAll
+    }
+}
+
+/// `work` on the server and `mount` are the same folder. Moving or copying a file onto
+/// itself with "replace" must leave it alone, whichever way it goes; a file from elsewhere
+/// is still replaced, and no helper file stays behind.
+fn one_folder(vfs: &dyn Vfs, second: &dyn Vfs, work: &VPath, work_again: &VPath, wait: Duration) {
+    let mount = std::path::PathBuf::from(std::env::var("DUALFILE_SAME_FOLDER").unwrap());
+    let job = JobHandle::silent();
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(&mount)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(), [""; 0], "the folder must be empty");
+    let file = mount.join("only.txt");
+    write_old(&file, b"the only version");
+    std::thread::sleep(wait);
+    let on_server = work.join("only.txt").unwrap();
+    assert_eq!(
+        vfs.stat_fresh(&on_server).unwrap().size,
+        16,
+        "not one folder"
+    );
+    let here = local(&mount);
+    let check = |what: &str, report: OpReport| {
+        let content = std::fs::read(&file).ok();
+        println!(
+            "{what}: {:?} {:?}",
+            content.as_ref().map(Vec::len),
+            report.failed
+        );
+        assert_eq!(content.as_deref(), Some(&b"the only version"[..]), "{what}");
+        assert!(
+            matches!(report.failed[..], [(_, Error::SameEntry)]),
+            "{what}"
+        );
+        assert_eq!(names(), ["only.txt"], "{what}");
+    };
+    let all = Some(&ReplaceAll as &dyn ops::ConflictResolver);
+    let from_server = std::slice::from_ref(&on_server);
+    let from_here = [local(&file)];
+    check(
+        "copy, server to local",
+        ops::copy(vfs, from_server, &LocalVfs, &here, all, &job),
+    );
+    check(
+        "copy, local to server",
+        ops::copy(&LocalVfs, &from_here, vfs, work, all, &job),
+    );
+    check(
+        "copy, server to server",
+        ops::copy(vfs, from_server, second, work_again, all, &job),
+    );
+    check(
+        "move, server to local",
+        ops::move_(vfs, from_server, &LocalVfs, &here, all, &job),
+    );
+    check(
+        "move, local to server",
+        ops::move_(&LocalVfs, &from_here, vfs, work, all, &job),
+    );
+    check(
+        "move, server to server",
+        ops::move_(vfs, from_server, second, work_again, all, &job),
+    );
+
+    // An empty folder met through both ways is merged without a file to refuse; it stays.
+    let empty = mount.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    std::thread::sleep(wait);
+    let folder = [work.join("empty").unwrap()];
+    for (what, report) in [
+        (
+            "server to local",
+            ops::move_(vfs, &folder, &LocalVfs, &here, all, &job),
+        ),
+        (
+            "local to server",
+            ops::move_(&LocalVfs, &[local(&empty)], vfs, work, all, &job),
+        ),
+        (
+            "server to server",
+            ops::move_(vfs, &folder, second, work_again, all, &job),
+        ),
+    ] {
+        println!(
+            "empty folder, {what}: {} {:?}",
+            empty.is_dir(),
+            report.failed
+        );
+        assert!(empty.is_dir(), "empty folder, {what}");
+        assert!(
+            matches!(report.failed[..], [(_, Error::SameEntry)]),
+            "{what}"
+        );
+    }
+    std::fs::remove_dir(&empty).unwrap();
+    std::thread::sleep(wait);
+    assert_eq!(names(), ["only.txt"]);
+
+    // From another folder the file is replaced as before, in both directions.
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("only.txt");
+    write_old(&other, b"newer");
+    let report = ops::move_(&LocalVfs, &[local(&other)], vfs, work, all, &job);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!other.exists());
+    std::thread::sleep(wait);
+    assert_eq!(std::fs::read(&file).unwrap(), b"newer");
+    write_old(&other, b"older one");
+    let report = ops::move_(vfs, from_server, &LocalVfs, &local(tmp.path()), all, &job);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(std::fs::read(&other).unwrap(), b"newer");
+    assert_eq!(names(), [""; 0], "moved away, and no helper file left");
+}
+
+#[test]
+#[ignore = "needs a real SFTP server and DUALFILE_SAME_FOLDER"]
+fn sftp_one_folder_on_a_real_server() {
+    let open = || {
+        let s = spec("DUALFILE_SFTP_SAFE");
+        connect(|m| {
+            let profile = SftpProfile {
+                transport: crate::profile::SshTransport::Builtin,
+                name: "it".into(),
+                host: s.host,
+                port: s.port,
+                user: s.user,
+                auth: SftpAuth::Password,
+                start_folder: Some(s.work),
+            };
+            m.connect_sftp(profile, s.pass, Arc::new(Yes))
+        })
+    };
+    let ((_m1, a, first), (_m2, b, second)) = (open(), open());
+    one_folder(&*a, &*b, &first.root, &second.root, Duration::ZERO);
+}
+
+#[test]
+#[ignore = "needs a real FTP server and DUALFILE_SAME_FOLDER"]
+fn ftp_one_folder_on_a_real_server() {
+    let open = || {
+        let s = spec("DUALFILE_FTP_SAFE");
+        connect(|m| {
+            let profile = FtpProfile {
+                name: "it".into(),
+                host: s.host,
+                port: s.port,
+                user: s.user,
+                tls: TlsMode::None,
+                allow_plaintext: true,
+                start_folder: Some(s.work),
+            };
+            m.connect(profile, s.pass, Arc::new(Yes))
+        })
+    };
+    let ((_m1, a, first), (_m2, b, second)) = (open(), open());
+    one_folder(&*a, &*b, &first.root, &second.root, Duration::ZERO);
+}
+
+#[test]
+#[ignore = "needs a real WebDAV server and DUALFILE_SAME_FOLDER"]
+fn webdav_one_folder_on_a_real_server() {
+    let open = || {
+        let s = spec("DUALFILE_WEBDAV_SAFE");
+        connect(|m| {
+            let profile = WebdavProfile {
+                name: "it".into(),
+                host: s.host,
+                port: s.port,
+                user: s.user,
+                base_path: s.work,
+                start_folder: None,
+                tls: false,
+                allow_plaintext: true,
+            };
+            m.connect_webdav(profile, s.pass, Arc::new(Yes))
+        })
+    };
+    let ((_m1, a, first), (_m2, b, second)) = (open(), open());
+    one_folder(&*a, &*b, &first.root, &second.root, Duration::from_secs(3));
+}
+
+#[test]
+#[ignore = "needs a real SMB server and DUALFILE_SAME_FOLDER"]
+fn smb_one_folder_on_a_real_server() {
+    let open = || {
+        let s = spec("DUALFILE_SMB_SAFE");
+        connect(|m| {
+            let profile = crate::smb::SmbProfile {
+                name: "it".into(),
+                host: s.host,
+                port: s.port,
+                user: s.user,
+                domain: "WORKGROUP".into(),
+                share: String::new(),
+                guest: false,
+                start_folder: Some(s.work),
+            };
+            m.connect_smb(profile, s.pass)
+        })
+    };
+    let ((_m1, a, first), (_m2, b, second)) = (open(), open());
+    one_folder(&*a, &*b, &first.root, &second.root, Duration::ZERO);
 }

@@ -34,6 +34,7 @@ export type Command =
   | "view"
   | "terminal"
   | "quickView"
+  | "widePane"
   | "edit"
   | "copy"
   | "move"
@@ -113,6 +114,8 @@ export const REBINDABLE: Record<RebindableCommand, string> = {
   undo: "Ctrl+Z",
   multiRename: "Ctrl+M",
   quickView: "Ctrl+Q",
+  // Ohne Standardtaste: Sie könnte schon einem eigenen Werkzeug gehören.
+  widePane: "",
   terminal: "Ctrl+`",
   pack: "Ctrl+Shift+P",
   compareDirs: "Ctrl+Shift+D",
@@ -124,7 +127,7 @@ export type RebindableCommand =
   | "toggleSidebar" | "toggleSidebarIcons" | "focusSidebar"
   | "rename" | "view" | "edit" | "copy" | "move" | "makeDir" | "makeFile" | "trash" | "deletePermanent"
   | "selectAll" | "pathInput" | "refresh" | "toggleHidden" | "swapPanes" | "newTab" | "closeTab"
-  | "undo" | "multiRename" | "terminal" | "quickView" | "pack" | "compareDirs" | "compareFiles" | "search";
+  | "undo" | "multiRename" | "terminal" | "quickView" | "widePane" | "pack" | "compareDirs" | "compareFiles" | "search";
 
 export const REBINDABLE_COMMANDS = Object.keys(REBINDABLE) as RebindableCommand[];
 

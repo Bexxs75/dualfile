@@ -1,5 +1,5 @@
 import * as availability from "../state/availability";
-import { isToolError, trimContext } from "../state/tools";
+import { isToolError, trimContext, usesSide } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
 import { transferSpace } from "../state/planReview";
 import { hasChips } from "../state/filter";
@@ -11,7 +11,7 @@ import { formatJobPresentation } from "../state/jobPresentation";
 // Verbindet Zustand, Zustandsmodule und die API: alle Abläufe, die etwas anstoßen (Laden, Kopieren,
 // Löschen …). Komponenten rufen nur diese Methoden und lesen den Zustand.
 import { CoreError, type DualfileApi, type NativeDropEvent } from "../ipc/api";
-import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, RenameItem, Resolution, Settings, ThumbSize } from "../ipc/types";
+import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, Program, RenameItem, Resolution, Settings, ThumbSize } from "../ipc/types";
 import { createTranslator, errorKey, resolveLanguage, type Language, type TranslationKey, type TranslationParams } from "../i18n";
 import type { Command } from "../state/keymap";
 import { bookmarkNumber } from "../state/keymap";
@@ -219,8 +219,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       catch (error) { placeFailure(error); return; }
       finally { dispatch({ type: "dialog", dialog: null }); }
     }
-    if (key.startsWith("trash:")) { openTrash(target === "other" ? otherWindow(state.active) : state.active); return; }
+    if (key.startsWith("trash:")) { if (target === "other") showBoth(); openTrash(target === "other" ? otherWindow(state.active) : state.active); return; }
     const w = target === "other" ? otherWindow(state.active) : state.active;
+    if (target === "other") showBoth();
     if (target === "tab") {
       newTab(w);
       dispatch({ type: "window", w, update: win => ({ ...win, tabs: win.tabs.map((t, i) => i === win.activeTab ? { ...t, lockRoot: undefined } : t) }) });
@@ -582,6 +583,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!tool) return refuse("toolUnknown");
     if (refuseInSearch(get().active)) return; // ein Werkzeug darf die Treffer ändern
     if (get().outcome.kind === "newerVersion") return refuse("toolUnsaved");
+    // Auch die Schnellansicht verdeckt die andere Liste: Niemand soll auf einer Auswahl arbeiten, die er nicht sieht.
+    if (usesSide(tool.args, get().active === 0 ? "r" : "l")) { showBoth(); if (get().quickView) dispatch({ type: "quickView", on: false }); }
     // Vor jedem `await` festhalten: Gestartet wird, was beim Auslösen markiert war.
     const pane = (w: WinIdx) => {
       const dir = activeTabOf(get(), w).path, names = new Set(targetNames(w));
@@ -716,7 +719,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   async function openEntry(w: WinIdx, entry: Entry | undefined): Promise<void> {
     if (!entry) return;
-    const dir = activeTabOf(get(), w).path;
+    const tab = activeTabOf(get(), w); // vor jedem `await`: Hier wurde geöffnet, auch wenn der Tab wechselt.
+    const dir = tab.path;
     if (entry.name === "..") return goUp(w);
     const path = joinPath(dir, entry.name);
     const name = entryLabel(entry);
@@ -733,6 +737,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (!entry.brokenLink && (await navigateTo(w, path))) return;
       if (entry.brokenLink) return toast(tr("error.openFailed", { name }), "error");
     }
+    if (path.startsWith("/") && (await openProgram(w, tab, path))) return;
     // Remote files are copied to a local temp file by the backend before opening; that fetch can
     // take a moment, so say what is happening.
     if (parseRemotePath(path)) toast(tr("info.openingRemote", { name }), "info");
@@ -740,6 +745,59 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       await launchExternal(path);
     } catch (error) {
       toast(`${tr("error.openFailed", { name })} ${describeError(error, { path })}`, "error");
+    }
+  }
+
+  /** Dateien, die gerade geprüft oder gestartet werden: Ein zweites Enter löst nichts Weiteres aus. */
+  const starting = new Set<string>();
+
+  /**
+   * Startet eine ausführbare lokale Datei, ab Werk erst nach Rückfrage. `false`: ganz normal öffnen.
+   * Im Suchergebnis startet nichts, wie bei den eigenen Werkzeugen; Skripte öffnen sich dort als Text.
+   */
+  async function openProgram(w: WinIdx, tab: ReturnType<typeof activeTabOf>, path: string): Promise<boolean> {
+    if (starting.has(path)) return true;
+    starting.add(path);
+    try {
+      const program = await api.programCheck(path).catch((error: unknown) => {
+        if (error instanceof CoreError && error.kind === "runFlatpak") throw error;
+        return null; // die Ursache nennt das normale Öffnen
+      });
+      if (!program) return false;
+      if (isSearchPath(tab.path)) {
+        if (program.kind === "script") return false;
+        toast(tr("run.search", { name: baseName(path) }), "error", false);
+        return true;
+      }
+      // Inzwischen woanders oder in einem Dialog: weder eine Frage darüberlegen noch etwas starten.
+      const now = activeTabOf(get(), w);
+      if (disposed || get().dialog || now.identity !== tab.identity || now.path !== tab.path) return true;
+      // Ein fehlendes Ausführen-Recht ergänzt Dualfile nie ungefragt.
+      if (get().settings.confirmRun !== false || !program.executable) dispatch({ type: "dialog", dialog: { kind: "runProgram", path, program } });
+      else await startProgram(path, program);
+    } catch (error) {
+      toast(describeError(error, { name: baseName(path) }), "error");
+    } finally {
+      starting.delete(path);
+    }
+    return true;
+  }
+
+  async function startProgram(path: string, program: Program): Promise<void> {
+    await api.programRun(path, program.token, !program.executable);
+    toast(tr("run.started", { name: baseName(path) }));
+  }
+
+  /** Nach der Rückfrage. */
+  async function runProgram(path: string, program: Program): Promise<void> {
+    if (starting.has(path)) return;
+    starting.add(path);
+    try {
+      await startProgram(path, program);
+    } catch (error) {
+      toast(describeError(error, { name: baseName(path) }), "error");
+    } finally {
+      starting.delete(path);
     }
   }
 
@@ -860,7 +918,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
     return availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination);
   }
-  function openTransfer(kind: OperationKind, from: WinIdx = get().active, destination = activeTabOf(get(), otherWindow(from)).path, force = false): void {
+  function openTransfer(kind: OperationKind, from: WinIdx = get().active, target?: string, force = false): void {
+    if (target === undefined) showBoth();
+    const destination = target ?? activeTabOf(get(), otherWindow(from)).path;
     const block = transferBlock(kind, from, destination);
     if (block) { toast(tr(block), "error"); return; }
     const plan = planOperation(kind, snapshot(from), { ...snapshot(otherWindow(from)), path: destination });
@@ -882,6 +942,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const snap = snapshot(w);
     const entry = snap.entries[snap.focus];
     if (!entry || entry.kind === "dir" || !isArchiveName(entry.name)) return;
+    if (!here) showBoth();
     const destination = here ? snap.path : activeTabOf(get(), otherWindow(w)).path;
     const block = readOnlyTarget(destination);
     if (block) { toast(tr(block), "error"); return; }
@@ -1305,7 +1366,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const tab = activeTabOf(get(), w);
     const names = [...tab.selection.selected];
     const other = otherWindow(w);
-    const otherCapture = canSort(other) ? captureTargets(other, []) : null;
+    const otherCapture = !get().wide && canSort(other) ? captureTargets(other, []) : null;
     const dialog: SortDialog = { kind: "sort", w, dir: tab.path, names: names.length ? names : null, other: otherCapture?.path ?? null };
     if (otherCapture) sortOtherTarget.set(dialog, otherCapture);
     openTargetConfirmation(dialog, captureTargets(w, names.map(name => joinPath(tab.path, name))));
@@ -1425,6 +1486,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function openPack(w: WinIdx = get().active): void {
     if (refuseInSearch(w)) return;
     if (targetNames(w).length === 0) return void toast(tr("error.noSelection"));
+    showBoth();
     const other = otherWindow(w);
     if (inArchive(other)) return void toast(tr(inSearch(other) ? "search.noTarget" : "pack.targetIsArchive"), "error");
     const names = targetNames(w);
@@ -1505,6 +1567,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const closeTab = (w: WinIdx = get().active, index?: number): void =>
     windowCommand(w, (win) => tabs.closeTab(win, index), true);
   function moveTab(from: WinIdx, index: number, to = otherWindow(from), slot = get().windows[to].tabs.length): void {
+    if (from !== to) showBoth();
     const before = get();
     dispatch({ type: "moveTab", from, index, to, slot });
     for (const w of [0, 1] as const) {
@@ -1602,6 +1665,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   const toggleTerminal = (): void => dispatch({ type: "terminal", on: !get().terminal });
+  /** Braucht ein Befehl das andere Fenster, wird es wieder gezeigt: kein Ziel, das man nicht sieht. */
+  const showBoth = (): void => dispatch({ type: "wide", on: false });
   const toggleQuickView = (): void => dispatch({ type: "quickView", on: !get().quickView });
 
   async function launchExternal(path: string): Promise<void> {
@@ -1692,6 +1757,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return toggleTerminal();
       case "quickView":
         return toggleQuickView();
+      case "widePane":
+        return dispatch({ type: "wide", on: !state.wide });
       case "edit":
         return void editFocused();
       case "reviewCopy":
@@ -1730,6 +1797,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "toggleHidden":
         return dispatch({ type: "toggleHidden" });
       case "swapPanes":
+        showBoth();
         dispatch({ type: "swap" });
         // Eine laufende Auflistung gehört zum bisherigen Fenster und träfe sonst den falschen Tab.
         for (const pane of [0, 1] as const) { reqSeq[pane]++; void reload(pane); }
@@ -2071,7 +2139,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       drop: block || "trash" in target ? "explain" : "yes",
       note: block ? overlayNote(block) : "trash" in target ? "action.trash" : undefined,
       folder: null,
-      spring: placeSpringable(key, place, other) ? { target: other, navigate: async () => {
+      // In voller Breite sähe man nicht, dass das andere Fenster wechselt.
+      spring: !get().wide && placeSpringable(key, place, other) ? { target: other, navigate: async () => {
         const current = findPlace(key);
         if (current && placeSpringable(key, current, other)) await enterPlace(other, key, current, current.path);
       } } : null,
@@ -2408,6 +2477,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     closeLister,
     listerStep,
     openExternalPath,
+    runProgram,
     describeError,
     typeahead,
     isTypeaheadKey,

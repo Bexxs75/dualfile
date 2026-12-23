@@ -63,7 +63,10 @@ export function createTrashFeature(deps: TrashDeps) {
     void refreshPlaces();
   }
   /** Shows the original folder of a trashed item in the other pane. */
-  const openTrashOriginal = (w: WinIdx, item: TrashEntry): void => void navigateTo(otherWindow(w), item.originalParent, item.name);
+  const openTrashOriginal = (w: WinIdx, item: TrashEntry): void => {
+    dispatch({ type: "wide", on: false });
+    void navigateTo(otherWindow(w), item.originalParent, item.name);
+  };
 
   return { trashChanged, openTrash, openSystemTrash, trashRestore, askTrashPurge, confirmTrashPurge, openTrashOriginal };
 }

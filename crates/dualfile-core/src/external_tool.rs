@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 
 pub const MAX_TOOLS: usize = 50;
 pub const MAX_TOOLS_JSON: usize = 64 * 1024;
@@ -184,11 +185,13 @@ enum Part<'a> {
     Text(&'a str),
     Files(Side),
     Dirs(Side),
+    /// Everything selected: folders and files.
+    Marked(Side),
     Folder(Side),
 }
 impl Part<'_> {
     fn is_list(self) -> bool {
-        matches!(self, Part::Files(_) | Part::Dirs(_))
+        matches!(self, Part::Files(_) | Part::Dirs(_) | Part::Marked(_))
     }
 }
 
@@ -201,6 +204,7 @@ fn placeholder(text: &str) -> Option<(Part<'static>, usize)> {
     for (name, make) in [
         ("sd", Part::Dirs as fn(Side) -> Part<'static>),
         ("f", Part::Files),
+        ("m", Part::Marked),
         ("d", Part::Folder),
     ] {
         if let Some(side) = rest.strip_prefix(name) {
@@ -248,12 +252,24 @@ fn one_list(arg: &str) -> bool {
         .is_none_or(|first| lists.all(|other| other == first))
 }
 
+/// The files and folders a selection placeholder stands for; both empty for any other part.
+fn selected<'a>(part: Part, context: &'a ToolContext) -> (&'a [String], &'a [String]) {
+    match part {
+        Part::Files(side) => (&context.pane(side).files, &[]),
+        Part::Dirs(side) => (&[], &context.pane(side).dirs),
+        Part::Marked(side) => (&context.pane(side).files, &context.pane(side).dirs),
+        Part::Folder(_) | Part::Text(_) => (&[], &[]),
+    }
+}
+
 /// Replaces the placeholders. Only locations the arguments really use are checked.
 pub fn expand(args: &[String], context: &ToolContext) -> Result<Vec<String>, ToolError> {
     let args: Vec<Vec<Part>> = args.iter().map(|arg| parts(arg)).collect();
     let used = |part: Part| args.iter().flatten().any(|p| *p == part);
     for side in [Side::Left, Side::Current, Side::Right] {
-        let (files, dirs) = (used(Part::Files(side)), used(Part::Dirs(side)));
+        let marked = used(Part::Marked(side));
+        let files = marked || used(Part::Files(side));
+        let dirs = marked || used(Part::Dirs(side));
         if !files && !dirs && !used(Part::Folder(side)) {
             continue;
         }
@@ -296,7 +312,7 @@ pub fn expand(args: &[String], context: &ToolContext) -> Result<Vec<String>, Too
             match part {
                 Part::Text(text) => (*text).to_owned(),
                 Part::Folder(side) => context.pane(*side).dir.clone(),
-                Part::Files(_) | Part::Dirs(_) => item.to_owned(),
+                Part::Files(_) | Part::Dirs(_) | Part::Marked(_) => item.to_owned(),
             }
         };
         let mut arg = String::new();
@@ -317,12 +333,9 @@ pub fn expand(args: &[String], context: &ToolContext) -> Result<Vec<String>, Too
     for parts in &args {
         match parts.iter().find(|p| p.is_list()) {
             Some(list) => {
-                let items = match list {
-                    Part::Files(side) => &context.pane(*side).files,
-                    Part::Dirs(side) => &context.pane(*side).dirs,
-                    _ => unreachable!("is_list"),
-                };
-                for item in items {
+                let (files, dirs) = selected(*list, context);
+                // Folders first, like in the list.
+                for item in dirs.iter().chain(files) {
                     push(parts, item)?;
                 }
             }
@@ -336,18 +349,21 @@ pub fn expand(args: &[String], context: &ToolContext) -> Result<Vec<String>, Too
 /// target, a dangling one as a file, like in the listing.
 fn check_paths(args: &[String], context: &ToolContext) -> Result<(), ToolError> {
     for part in args.iter().flat_map(|arg| parts(arg)) {
-        let (side, paths) = match part {
-            Part::Files(side) => (side, context.pane(side).files.as_slice()),
-            Part::Dirs(side) => (side, context.pane(side).dirs.as_slice()),
-            Part::Folder(side) => (side, std::slice::from_ref(&context.pane(side).dir)),
+        let (side, (files, dirs)) = match part {
+            Part::Files(side) | Part::Dirs(side) | Part::Marked(side) => {
+                (side, selected(part, context))
+            }
+            Part::Folder(side) => {
+                let dir = std::slice::from_ref(&context.pane(side).dir);
+                (side, (&[][..], dir))
+            }
             Part::Text(_) => continue,
         };
-        let folder = !matches!(part, Part::Files(_));
-        if paths
-            .iter()
-            .map(Path::new)
-            .any(|p| p.symlink_metadata().is_err() || p.is_dir() != folder)
-        {
+        let changed = |path: &String, folder: bool| {
+            let path = Path::new(path);
+            path.symlink_metadata().is_err() || path.is_dir() != folder
+        };
+        if files.iter().any(|p| changed(p, false)) || dirs.iter().any(|p| changed(p, true)) {
             return Err(ToolError::Missing(side));
         }
     }
@@ -362,7 +378,7 @@ fn tool_env(
 ) -> EnvPlan {
     let vars: Vec<_> = vars.into_iter().collect();
     let mut plan = clean_env(vars.iter().cloned(), appdir);
-    for key in ["PATH", "LD_LIBRARY_PATH"] {
+    for key in ["PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
         let key = OsString::from(key);
         let current = if plan.remove.contains(&key) {
             None
@@ -372,12 +388,20 @@ fn tool_env(
                 .or_else(|| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v))
         };
         let kept = current.map(|value| {
-            // Unlike PATH, the loader's list may also be separated by semicolons.
-            let separator = |b: &u8| *b == b':' || *b == b';' && key == "LD_LIBRARY_PATH";
+            // Unlike PATH, the loader's lists have a second separator.
+            let separator = |b: &u8| {
+                *b == b':'
+                    || *b == b';' && key == "LD_LIBRARY_PATH"
+                    || *b == b' ' && key == "LD_PRELOAD"
+            };
+            // A library without a slash is looked up in the system's folders only.
+            let library = key == "LD_PRELOAD" || key == "LD_AUDIT";
             let dirs: Vec<_> = value
                 .as_bytes()
                 .split(separator)
-                .filter(|dir| dir.starts_with(b"/"))
+                .filter(|dir| {
+                    dir.starts_with(b"/") || library && !dir.is_empty() && !dir.contains(&b'/')
+                })
                 .collect();
             OsString::from_vec(dirs.join(&b':'))
         });
@@ -399,6 +423,11 @@ fn tool_env(
     plan
 }
 
+/// `tool_env` for the environment of this process.
+pub(crate) fn tool_env_of_process() -> EnvPlan {
+    tool_env(std::env::vars_os(), std::env::var_os("APPDIR").as_deref())
+}
+
 fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf, ToolError> {
     let direct = match program.strip_prefix("~/") {
         Some(rest) => Some(home.join(rest)),
@@ -417,14 +446,11 @@ fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf
     }
 }
 
-/// Starts the tool and returns at once. Its own thread starts it and waits for the end, so there
-/// is never a process without someone to reap it. The exit status is ignored (comparison programs
-/// regularly end with 1).
+/// Starts the tool and returns at once.
 pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<(), ToolError> {
     let args = expand(&tool.args, context)?;
     check_paths(&tool.args, context)?;
-    let appdir = std::env::var_os("APPDIR");
-    let env = tool_env(std::env::vars_os(), appdir.as_deref());
+    let env = tool_env_of_process();
     let search = env.replace.get(OsStr::new("PATH")).cloned();
     let program = resolve_program(&tool.program, home, &search.unwrap_or_default())?;
     let folder = Path::new(&context.pane(Side::Current).dir);
@@ -436,7 +462,22 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
             folder
         } else {
             home
-        })
+        });
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
+        std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
+        _ => ToolError::Start(error.to_string()),
+    };
+    // The exit status is ignored: comparison programs regularly end with 1.
+    spawn_detached(command).map(drop).map_err(failed)
+}
+
+/// Starts `command` in its own process group and without our streams, so it outlives Dualfile.
+/// Its own thread starts it and waits for the end, so there is never a process without someone
+/// to reap it; the exit status arrives on the returned channel.
+/// No `pre_exec` here: std would then use `execvp`, which hands an unknown format to `/bin/sh`.
+pub(crate) fn spawn_detached(mut command: Command) -> std::io::Result<Receiver<ExitStatus>> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -445,28 +486,23 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let failed = |error: std::io::Error| match error.kind() {
-        std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
-        std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
-        _ => ToolError::Start(error.to_string()),
-    };
-    let (started, result) = std::sync::mpsc::channel();
+    let (started, result) = channel();
+    let (ended, status) = channel();
     std::thread::Builder::new()
         .name("external-tool".into())
         .spawn(move || match command.spawn() {
             Ok(mut child) => {
                 let _ = started.send(Ok(()));
-                let _ = child.wait();
+                if let Ok(status) = child.wait() {
+                    let _ = ended.send(status);
+                }
             }
             Err(error) => {
                 let _ = started.send(Err(error));
             }
-        })
-        .map_err(failed)?;
-    result
-        .recv()
-        .map_err(|error| ToolError::Start(error.to_string()))?
-        .map_err(failed)
+        })?;
+    result.recv().map_err(std::io::Error::other)??;
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -514,6 +550,11 @@ mod tests {
             ("%sdl", vec!["/l/sub"]),
             ("%sdr", vec!["/r/x", "/r/y"]),
             ("%sdc", vec!["/r/x", "/r/y"]),
+            ("%ml", vec!["/l/sub", "/l/a 1", "/l/%fr"]),
+            ("%mr", vec!["/r/x", "/r/y", "/r/b"]),
+            ("%mc", vec!["/r/x", "/r/y", "/r/b"]),
+            ("--in=%mr", vec!["--in=/r/x", "--in=/r/y", "--in=/r/b"]),
+            ("%%ml %m %mx", vec!["%ml %m %mx"]),
             ("%dl", vec!["/l"]),
             ("%dr", vec!["/r"]),
             ("%dc", vec!["/r"]),
@@ -569,6 +610,48 @@ mod tests {
         // One of the two kinds is enough when a tool takes both.
         c.left = pane("/l", &["a"], &[]);
         assert_eq!(run(&["%fl", "%sdl"], &c).unwrap(), ["/l/a"]);
+    }
+
+    #[test]
+    fn everything_selected_needs_one_local_item_of_either_kind() {
+        let mut c = context();
+        c.left = pane("/l", &[], &["sub"]);
+        assert_eq!(run(&["%ml"], &c).unwrap(), ["/l/sub"]);
+        c.left = pane("/l", &["a"], &[]);
+        assert_eq!(run(&["%ml", "%mr"], &c).unwrap().len(), 4);
+        c.left = pane("/l", &[], &[]);
+        let nothing = Err(ToolError::NothingSelected(Side::Left));
+        assert_eq!(run(&["%ml"], &c), nothing);
+        c.left = pane("/l", &["a"], &["Gr\u{fffd}"]);
+        let unreadable = Err(ToolError::NameUnreadable(Side::Left));
+        assert_eq!(run(&["%ml"], &c), unreadable);
+        c.left = pane("/l", &["a"], &["../etc"]);
+        assert_eq!(run(&["%ml"], &c), Err(ToolError::Missing(Side::Left)));
+        c.left = pane("sftp:3!/srv", &["a"], &[]);
+        assert_eq!(run(&["%ml"], &c), Err(ToolError::NotLocal(Side::Left)));
+        assert!(!tool("x", &["%ml%fl"]).is_valid());
+        assert!(tool("x", &["%ml", "%mr"]).is_valid());
+    }
+
+    #[test]
+    fn everything_selected_must_still_be_what_it_was_selected_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        let check = |files: &[&str], dirs: &[&str]| {
+            let c = ToolContext {
+                active: Side::Left,
+                left: pane(root, files, dirs),
+                ..Default::default()
+            };
+            check_paths(&["%mc".into()], &c)
+        };
+        let missing = Err(ToolError::Missing(Side::Current));
+        assert_eq!(check(&["file"], &["folder"]), Ok(()));
+        assert_eq!(check(&["folder"], &[]), missing);
+        assert_eq!(check(&[], &["file"]), missing);
+        assert_eq!(check(&["file"], &["gone"]), missing);
     }
 
     #[test]
@@ -677,6 +760,22 @@ mod tests {
             result.replace[OsStr::new("LD_LIBRARY_PATH")],
             "/opt/lib:/b:/c"
         );
+    }
+
+    #[test]
+    fn libraries_are_not_preloaded_from_the_working_directory() {
+        for (key, value, kept) in [
+            ("LD_PRELOAD", "./lib.so", None),
+            ("LD_PRELOAD", "sub/lib.so $ORIGIN/x.so", None),
+            ("LD_PRELOAD", "/a.so ./b.so:c.so", Some("/a.so:c.so")),
+            ("LD_AUDIT", "./lib.so:/a.so", Some("/a.so")),
+            ("LD_AUDIT", "../lib.so", None),
+        ] {
+            let plan = tool_env([(key.into(), value.into())], None);
+            let replaced = plan.replace.get(OsStr::new(key));
+            assert_eq!(replaced.map(|v| v.to_str().unwrap()), kept, "{value}");
+            assert_eq!(plan.remove.contains(OsStr::new(key)), kept.is_none());
+        }
     }
 
     #[test]

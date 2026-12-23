@@ -66,6 +66,7 @@ export type Dialog =
   | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; drive: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
   | { kind: "xdgMissing"; path: string }
+  | { kind: "runProgram"; path: string; program: import("../ipc/types").Program }
   | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
@@ -180,6 +181,8 @@ export interface AppState {
   lister: ListerState | null;
   /** Schnellansicht (Strg+Q): zeigt die fokussierte Datei des aktiven Fensters anstelle des anderen. */
   quickView: boolean;
+  /** Volle Breite (GH #28): Nur das aktive Fenster ist zu sehen. Gilt nur für die Sitzung; schließt die Schnellansicht aus. */
+  wide: boolean;
   terminal: boolean;
   /** Vergleichsdialog (Strg+Umschalt+D) samt Abgleich; `null` = geschlossen. */
   compare: CompareSession | null;
@@ -211,6 +214,7 @@ export const defaultSettings: Settings = {
   accentAutomatic: true,
   showParentEntry: true,
   showMountBanner: true,
+  confirmRun: true,
   springLoad: true,
   springLoadDelayMs: 1250,
   terminalHeight: 260,
@@ -290,6 +294,7 @@ export function initialState(): AppState {
     drag: null,
     lister: null,
     quickView: false,
+    wide: false,
     terminal: false,
     compare: null,
     diff: null,
@@ -387,6 +392,7 @@ export type Action =
   | { type: "drag"; drag: DragState | null }
   | { type: "lister"; lister: ListerState | null }
   | { type: "quickView"; on: boolean }
+  | { type: "wide"; on: boolean }
   | { type: "terminal"; on: boolean }
   | { type: "compare"; update: (session: CompareSession | null) => CompareSession | null }
   | { type: "diff"; update: (session: DiffSession | null) => DiffSession | null }
@@ -601,7 +607,9 @@ export function reducer(state: AppState, action: Action): AppState {
     case "terminal":
       return state.terminal === action.on ? state : { ...state, terminal: action.on };
     case "quickView":
-      return state.quickView === action.on ? state : { ...state, quickView: action.on };
+      return state.quickView === action.on ? state : { ...state, quickView: action.on, wide: state.wide && !action.on };
+    case "wide":
+      return state.wide === action.on ? state : { ...state, wide: action.on, quickView: state.quickView && !action.on };
     case "compare": {
       const compare = action.update(state.compare);
       return compare === state.compare ? state : { ...state, compare, menu: null };
