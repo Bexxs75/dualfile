@@ -2219,7 +2219,7 @@ impl AppState {
         let changed = || UiError::new("runChanged", "");
         let path = self.program_path(path)?.ok_or_else(changed)?;
         dualfile_core::run_file::run(&path, token).map_err(|error| {
-            log::warn!("Program not started: {error:?}");
+            log::warn!("Program start failed: {error:?}");
             match error {
                 RunError::Changed => changed(),
                 RunError::Interpreter => UiError::new("runInterpreter", ""),
