@@ -8,7 +8,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     date: "2026-12-23",
     de: {
       new: [
-        "Programme starten: Doppelklick oder Enter startet ausführbare Dateien, also Programme, AppImages und Skripte. Dualfile fragt vorher nach; abschalten kannst du das unter Einstellungen → Dateiliste. Ohne Ausführen-Recht öffnet sich die Datei wie bisher. Im Suchergebnis und in der Flatpak-Fassung startet nichts.",
+        "Programme, AppImages und Skripte mit Ausführen-Recht starten jetzt per Doppelklick oder Enter. Dualfile fragt vorher nach; abschalten lässt sich das unter Einstellungen → Dateiliste. Fehlt einem heruntergeladenen Programm oder AppImage das Ausführen-Recht, bietet Dualfile an, es zu ergänzen und die Datei zu starten.",
         "Eigene Werkzeuge: Die Platzhalter %ml, %mr und %mc stehen für alles Markierte links, rechts oder im aktiven Fenster, Dateien und Ordner zusammen.",
         "Volle Breite: Ein Knopf in der Werkzeugleiste zieht das aktive Fenster auf die ganze Breite, praktisch bei langen Pfaden in Suchtreffern. Befehle wie Kopieren holen das andere Fenster zurück.",
       ],
@@ -24,7 +24,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     },
     en: {
       new: [
-        "Start programs: a double click or Enter starts executable files, that is programs, AppImages and scripts. Dualfile asks first; you can switch that off under Settings → File list. Without the execute permission the file opens as before. Nothing starts from search results or in the Flatpak version.",
+        "Programs, AppImages and scripts with the execute permission now start with a double click or Enter. Dualfile asks first; you can switch that off under Settings → File list. If a downloaded program or AppImage lacks the execute permission, Dualfile offers to add it and start the file.",
         "Your own tools: the placeholders %ml, %mr and %mc stand for everything selected on the left, on the right or in the active pane, files and folders together.",
         "Full width: a toolbar button stretches the active pane across the window, handy for long paths in search results. Commands such as copying bring the other pane back.",
       ],

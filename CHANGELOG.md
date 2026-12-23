@@ -11,7 +11,7 @@ Please update if you open the same folder both as a server connection and as a m
 
 ### Added
 
-- Double click, Enter or Open starts executable files: programs, AppImages and scripts. Dualfile asks first and shows the full path; you can switch the question off under Settings → File list. The file needs the execute permission, otherwise it opens as before. Nothing is started from search results, archives and servers, or in the Flatpak version (GitHub #30).
+- Programs, AppImages and scripts with the execute permission now start with a double click, Enter or Open. Dualfile asks first and shows the full path; you can switch the question off under Settings → File list. If a downloaded program or AppImage lacks the execute permission, Dualfile offers to add it (for the owner of the file only) and start the file; it always asks for this. Scripts without the permission open as before. Nothing is started from search results, archives and servers, or in the Flatpak version (GitHub #30).
 - New placeholders for your own tools: `%ml`, `%mr` and `%mc` stand for everything selected on the left, on the right or in the active pane, files and folders together.
 - A toolbar button stretches the active pane to the full width, for example for long paths in search results. Commands that need the other pane, such as copying, show it again.
 
