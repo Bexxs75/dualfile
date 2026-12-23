@@ -133,6 +133,20 @@ describe("what needs the other pane shows it again", () => {
   });
 });
 
+test("a tool that takes the side hidden behind the quick view shows that side first", async () => {
+  const run = vi.fn<(id: string, context: ToolContext) => Promise<void>>(async () => {});
+  const tool = (id: string, args: string[]) => ({ id, name: id, program: "x", args, shortcut: "" });
+  const app = await setupApp({ left: DOCS, right: DOWNLOADS, settings: { externalTools: [tool("here", ["%ml", "%dc"]), tool("both", ["%ml", "%fr"])] }, wrap: api => ({ ...api, externalToolRun: run }) });
+  await app.user.click(app.row(0, app.names(0).find(n => /\.txt$/.test(n)) ?? app.names(0)[1]!));
+  act(() => app.runtime.controller.command("quickView"));
+  expect(state(app).quickView).toBe(true);
+  await act(() => app.runtime.controller.runExternalTool("here"));
+  expect(state(app).quickView).toBe(true);
+  await act(() => app.runtime.controller.runExternalTool("both"));
+  expect(state(app).quickView).toBe(false);
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
 test("comparing two files marked in the visible pane stays wide", async () => {
   const app = await wide();
   const files = state(app).listings[0].entries.filter(e => e.kind === "file").slice(0, 2).map(e => e.name);

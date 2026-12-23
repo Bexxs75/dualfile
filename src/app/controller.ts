@@ -583,7 +583,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!tool) return refuse("toolUnknown");
     if (refuseInSearch(get().active)) return; // ein Werkzeug darf die Treffer ändern
     if (get().outcome.kind === "newerVersion") return refuse("toolUnsaved");
-    if (usesSide(tool.args, get().active === 0 ? "r" : "l")) showBoth();
+    // Auch die Schnellansicht verdeckt die andere Liste: Niemand soll auf einer Auswahl arbeiten, die er nicht sieht.
+    if (usesSide(tool.args, get().active === 0 ? "r" : "l")) { showBoth(); if (get().quickView) dispatch({ type: "quickView", on: false }); }
     // Vor jedem `await` festhalten: Gestartet wird, was beim Auslösen markiert war.
     const pane = (w: WinIdx) => {
       const dir = activeTabOf(get(), w).path, names = new Set(targetNames(w));
