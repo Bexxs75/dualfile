@@ -62,6 +62,7 @@ export function createCompareFeature(deps: CompareDeps) {
 
   function openCompare(): void {
     if (get().compare !== null) return;
+    dispatch({ type: "wide", on: false });
     for (const w of [0, 1] as const) {
       if (isSearchPath(activeTabOf(get(), w).path)) return toast(tr("search.reasonReadonly"));
       if (get().listings[w].error !== null) return void toast(tr("compare.notReadable"), "error");
@@ -441,7 +442,7 @@ export function createCompareFeature(deps: CompareDeps) {
   }
 
   /** Zwei Dateien aus den Fenstern: zwei markierte im aktiven Fenster, sonst je eine (markiert oder fokussiert) pro Fenster. */
-  function diffTargets(): { left: string; right: string } | null {
+  function diffTargets(): { left: string; right: string; bothPanes?: true } | null {
     const state = get();
     const filesOf = (w: WinIdx): { paths: string[]; marked: number } => {
       const tab = activeTabOf(state, w);
@@ -457,7 +458,7 @@ export function createCompareFeature(deps: CompareDeps) {
     if (active.marked === 2 && active.paths.length === 2) return { left: active.paths[0]!, right: active.paths[1]! };
     const [left, right] = [filesOf(0), filesOf(1)];
     if (left.marked <= 1 && right.marked <= 1 && left.paths.length === 1 && right.paths.length === 1) {
-      return { left: left.paths[0]!, right: right.paths[0]! };
+      return { left: left.paths[0]!, right: right.paths[0]!, bothPanes: true };
     }
     return null;
   }
@@ -465,6 +466,7 @@ export function createCompareFeature(deps: CompareDeps) {
   function openDiffFromPanes(): void {
     const targets = diffTargets();
     if (!targets) return void toast(tr("diff.needTwoFiles"));
+    if (targets.bothPanes) dispatch({ type: "wide", on: false });
     openDiff(targets.left, targets.right);
   }
 

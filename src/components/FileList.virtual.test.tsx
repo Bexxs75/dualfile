@@ -2,7 +2,7 @@
 // test is deterministic on any machine. jsdom has no layout: scrollTop is stubbed per element and
 // scrollIntoView is replaced by what a browser would do with fixed-height rows.
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { RuntimeProvider } from "../app/context";
 import { createRuntime, type AppRuntime } from "../app/runtime";
 import { activeTabOf, defaultSettings, visibleEntries } from "../app/state";
@@ -212,4 +212,18 @@ test("row height follows the density setting", async () => {
   expect(document.getElementById(rowId(0, 1000))).not.toBeNull();
   expect(rows().length).toBeLessThan(LIMIT);
   void rt;
+});
+
+test("a pane that reloads while hidden shows its rows at the old position again (full width, GH #28)", async () => {
+  const callbacks: (() => void)[] = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { callbacks.push(callback); } observe() {} disconnect() {} });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const { rt, grid } = await setup();
+  scrollTo(grid, 25_000);
+  // display: none reads as scrollTop 0; the browser restores the position when the pane is shown again.
+  scrollTops.set(grid, 0);
+  act(() => rt.store.dispatch({ type: "listing", w: 0, path: activeTabOf(rt.store.getState(), 0).path, entries: bigListing() }));
+  scrollTops.set(grid, 25_000 * rowHeights.normal);
+  act(() => callbacks.forEach(callback => callback()));
+  expect(document.getElementById(rowId(0, 25_010))).not.toBeNull();
 });

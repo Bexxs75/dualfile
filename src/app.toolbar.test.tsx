@@ -286,7 +286,7 @@ test("command ids are stable and every icon has a name", async () => {
     "closeTab", "compareDirs", "compareFiles", "connections", "copy", "customizeToolbar", "deletePermanent", "dupes", "edit", "focusSidebar", "goBack", "goForward", "goUp", "history", "import",
     "makeDir", "makeFile", "move", "multiRename", "new", "newTab", "open", "pack", "quickView", "rename", "search", "selectAll", "settings", "similar", "sortRules", "swapPanes", "system", "terminal",
     "theme:papier", "theme:schiefer", "theme:spaceship", "theme:weiss", "theme:werkstatt", "toggleHidden", "toggleSidebar", "toggleSidebarIcons", "trash", "usage", "view", "view:clear", "view:details",
-    "view:reload", "view:size:l", "view:size:m", "view:size:s", "view:thumbs", "whatsNew",
+    "view:reload", "view:size:l", "view:size:m", "view:size:s", "view:thumbs", "whatsNew", "widePane",
   ]);
   await app.menu(free(app), "Neuer Knopf …");
   const icons = [...commands.map(c => c.icon)];
