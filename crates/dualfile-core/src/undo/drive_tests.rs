@@ -434,8 +434,10 @@ fn a_copy_brought_back_and_replaced_since_keeps_the_file_at_the_target() {
     set_mode(&folder, 0o500);
     m.undo(Default::default(), &JobHandle::silent());
     set_mode(&folder, 0o700);
-    fs::remove_file(m.source.path()).unwrap();
-    fs::write(m.source.path(), "payload").unwrap();
+    // Renamed over the copy: ext4 would hand a delete-and-rewrite the same inode again.
+    let other = m.source.path().with_extension("other");
+    fs::write(&other, "payload").unwrap();
+    fs::rename(&other, m.source.path()).unwrap();
     let result = m.undo(Default::default(), &JobHandle::silent());
     assert_eq!(result.failed, [(m.target.clone(), UndoError::Retained)]);
     assert_eq!(fs::read(m.target.path()).unwrap(), b"payload");
