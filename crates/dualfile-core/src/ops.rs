@@ -90,7 +90,7 @@ pub struct JobHandle {
     /// An undo brings an entry back: also the entry itself must not be a mount by now.
     restoring: bool,
     /// Pairs of folders already tested for being one folder reached in two ways.
-    aliases: Arc<Mutex<HashMap<(VPath, VPath), Alias>>>,
+    aliases: Arc<Mutex<Aliases>>,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -618,8 +618,24 @@ fn source_destination_error(src: &VPath, dst_dir: &VPath) -> Option<Error> {
 enum Alias {
     No,
     Yes,
-    /// A view that answers from its own cache (FUSE, davfs) would not show it.
+    /// The helper file was not seen, but this view would not show it either way.
     Unknown,
+}
+
+/// Device and inode of a folder, or `None` on a server.
+type FolderId = Option<(u64, u64)>;
+type Aliases = HashMap<(VPath, VPath, FolderId, FolderId), Alias>;
+
+/// The local folder a path leads to right now.
+fn folder_id(vfs: &dyn Vfs, dir: &VPath) -> FolderId {
+    #[cfg(unix)]
+    if vfs.is_local() {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(dir.path()).ok()?;
+        return Some((meta.dev(), meta.ino()));
+    }
+    let _ = (vfs, dir);
+    None
 }
 
 /// Whether the local folder lies on a file system matching `wanted` (mount table).
@@ -635,66 +651,146 @@ fn on_file_system(vfs: &dyn Vfs, dir: &VPath, wanted: impl Fn(&str) -> bool) -> 
         .is_some_and(|fs| wanted(&fs))
 }
 
-/// Whether the folders holding `src` and `dst` are one folder, as with a share that is open
-/// as a server connection and mounted locally as well, or two connections to one server.
-/// Paths and inodes cannot tell across such views. So an empty file with a random name is
-/// created in the target folder, looked for in the source folder and removed again. Replacing
-/// would otherwise put a file in its own place, and a move would then delete the only version.
-fn folder_alias(
-    sv: &dyn Vfs,
-    dv: &dyn Vfs,
-    src: &VPath,
-    dst: &VPath,
-    job: &JobHandle,
-) -> Result<Alias> {
-    if src == dst {
-        return Ok(Alias::Yes);
-    }
-    let (Some(from), Some(to)) = (src.parent(), dst.parent()) else {
-        return Ok(Alias::No);
-    };
-    #[cfg(unix)]
-    if sv.is_local() && dv.is_local() {
-        use std::os::unix::fs::MetadataExt;
-        // On one device the inode decides; two mounts of one share are two devices.
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(from.path()), std::fs::metadata(to.path())) {
-            if a.dev() == b.dev() {
-                return Ok(match a.ino() == b.ino() {
-                    true => Alias::Yes,
-                    false => Alias::No,
-                });
-            }
+/// An empty-looking file of this job under a random name, to see whether it shows up in
+/// another view of the folder. It holds its own name, so that only this very file is removed.
+struct Helper<'a> {
+    vfs: &'a dyn Vfs,
+    path: VPath,
+    name: String,
+    writer: Box<dyn WriteFinish>,
+}
+
+impl<'a> Helper<'a> {
+    /// `Ok(None)`: this place cannot create a file without replacing one. No name is worth
+    /// the risk of taking the place of a foreign file.
+    fn create(vfs: &'a dyn Vfs, dir: &VPath) -> Result<Option<Self>> {
+        use std::hash::{BuildHasher, Hasher};
+        let random = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        // No leading dot: FTP servers leave such names out of their listings.
+        let name = format!("dualfile-probe-{:032x}{random:016x}", new_token());
+        let path = dir.join(&name)?;
+        let written = vfs
+            .create_write(&path, WriteMode::NoReplace)
+            .and_then(|mut writer| {
+                writer
+                    .write_all(name.as_bytes())
+                    .map_err(|e| crate::error::from_io("Hilfsdatei schreiben", path.path(), e))?;
+                writer.commit()?;
+                Ok(writer)
+            });
+        match written {
+            Ok(writer) => Ok(Some(Self {
+                vfs,
+                path,
+                name,
+                writer,
+            })),
+            Err(Error::NoReplaceUnsupported | Error::Unsupported(_)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
-    let key = (from, to);
-    if let Some(known) = job.aliases.lock_unpoisoned().get(&key) {
-        return Ok(*known);
+
+    /// Removes the file if it still is the one created here; a foreign file stays.
+    fn remove(self) -> Result<()> {
+        let foreign = || Error::ChangedSincePlan(self.path.path().into());
+        if let Some(file) = self.writer.handle().filter(|_| self.vfs.is_local()) {
+            return crate::safe_remove::remove_own(self.path.path(), file).map_err(|_| foreign());
+        }
+        // A server has no handle to compare. What the name leads to must hold our name.
+        let mut content = Vec::new();
+        self.vfs
+            .open_read(&self.path)?
+            .take(self.name.len() as u64 + 1)
+            .read_to_end(&mut content)
+            .map_err(|e| crate::error::from_io("Hilfsdatei lesen", self.path.path(), e))?;
+        if content != self.name.as_bytes() {
+            return Err(foreign());
+        }
+        self.vfs.remove_permanent(&self.path)
     }
-    let (from, to) = &key;
+}
+
+/// Whether a file that was just created in `dir` shows up there. FTP answers from listings,
+/// and a server may leave names out of them; a plugin is not known at all.
+fn shows_new_names(vfs: &dyn Vfs, dir: &VPath) -> bool {
+    if !matches!(dir.scheme(), Scheme::Ftp | Scheme::Plugin) {
+        return true;
+    }
+    let Ok(Some(helper)) = Helper::create(vfs, dir) else {
+        return false;
+    };
+    let seen = vfs.stat_fresh(&helper.path).is_ok();
+    helper.remove().is_ok() && seen
+}
+
+/// Whether `from` and `to` are one folder, as with a share that is open as a server
+/// connection and mounted locally as well, or two connections to one server. Paths and inodes
+/// cannot tell across such views. So a helper file with a random name is created in `to`,
+/// looked for in `from` and removed again. Replacing a file there would put it in its own
+/// place, and a move would then delete the only version.
+fn same_folder(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    from: &VPath,
+    to: &VPath,
+    job: &JobHandle,
+) -> Result<Alias> {
+    if from == to {
+        return Ok(Alias::Yes);
+    }
+    let ids = (folder_id(sv, from), folder_id(dv, to));
+    // On one device the inode decides; two mounts of one share are two devices.
+    if let (Some(a), Some(b)) = ids {
+        if a.0 == b.0 {
+            return Ok(match a == b {
+                true => Alias::Yes,
+                false => Alias::No,
+            });
+        }
+    }
+    // An answer holds for the folders it was found for, not for their paths: a link may lead
+    // elsewhere by the next file. Two servers show no such identity, so they are asked anew.
+    let known = sv.is_local() == ids.0.is_some()
+        && dv.is_local() == ids.1.is_some()
+        && (sv.is_local() || dv.is_local());
+    let key = (from.clone(), to.clone(), ids.0, ids.1);
+    if let Some(alias) = job.aliases.lock_unpoisoned().get(&key).filter(|_| known) {
+        return Ok(*alias);
+    }
+    let alias = look_for_helper(sv, dv, from, to)?;
+    if known {
+        job.aliases.lock_unpoisoned().insert(key, alias);
+    }
+    Ok(alias)
+}
+
+fn look_for_helper(sv: &dyn Vfs, dv: &dyn Vfs, from: &VPath, to: &VPath) -> Result<Alias> {
     // Two disks hold two folders. Only a mount of something else can show a folder twice.
     #[cfg(target_os = "linux")]
     {
         let disk = |fs: &str| crate::drives::local_space_type(fs) && fs != "overlay";
         if on_file_system(sv, from, disk) && on_file_system(dv, to, disk) {
-            job.aliases.lock_unpoisoned().insert(key.clone(), Alias::No);
             return Ok(Alias::No);
         }
     }
-    // No leading dot: FTP servers leave such names out of their listings.
-    let name = format!("dualfile-probe-{:032x}", new_token());
-    let probe = to.join(&name)?;
-    // "Replace": the name is random, and some file systems cannot create without replacing.
-    dv.create_write(&probe, WriteMode::Replace)?.commit()?;
-    let seen = from.join(&name).and_then(|path| sv.stat_fresh(&path));
-    // Whatever the answer: the helper file goes. If it cannot, nothing is replaced.
-    dv.remove_permanent(&probe)?;
-    let alias = match seen {
-        Ok(_) => Alias::Yes,
+    let Some(helper) = Helper::create(dv, to)? else {
+        return Ok(Alias::Unknown);
+    };
+    let seen = from
+        .join(&helper.name)
+        .and_then(|path| sv.stat_fresh(&path));
+    // Whatever the answer: the helper file goes. If it cannot, nothing is certain.
+    helper.remove()?;
+    match seen {
+        Ok(_) => Ok(Alias::Yes),
         Err(Error::NotFound(_)) => {
             #[cfg(test)]
             let cached = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.cached_view);
             #[cfg(not(test))]
             let cached = false;
+            // A mount with its own cache (FUSE, davfs) shows a new name late.
             #[cfg(target_os = "linux")]
             let cached = cached || {
                 let caches =
@@ -703,15 +799,13 @@ fn folder_alias(
                 (on_file_system(sv, from, caches) && !on_file_system(dv, to, disk))
                     || (on_file_system(dv, to, caches) && !on_file_system(sv, from, disk))
             };
-            match cached {
+            Ok(match cached || !shows_new_names(sv, from) {
                 true => Alias::Unknown,
                 false => Alias::No,
-            }
+            })
         }
-        Err(error) => return Err(error),
-    };
-    job.aliases.lock_unpoisoned().insert(key.clone(), alias);
-    Ok(alias)
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether replacing `dst` by `src` would put a file in its own place. `Ok(None)`: it is safe
@@ -719,15 +813,17 @@ fn folder_alias(
 fn replaces_itself(
     sv: &dyn Vfs,
     dv: &dyn Vfs,
-    (src, source_size): (&VPath, u64),
-    (dst, target_size): (&VPath, u64),
+    src: &VPath,
+    dst: &VPath,
     job: &JobHandle,
 ) -> Result<Option<Error>> {
-    match folder_alias(sv, dv, src, dst, job)? {
+    let (Some(from), Some(to)) = (src.parent(), dst.parent()) else {
+        return Ok(None);
+    };
+    match same_folder(sv, dv, &from, &to, job)? {
         Alias::No => Ok(None),
         Alias::Yes => Ok(Some(Error::SameEntry)),
-        // One file has one size and one content. Only what differs is certainly another file.
-        Alias::Unknown if source_size != target_size => Ok(None),
+        // Sizes and times may come from a cache. Only other content is certainly another file.
         Alias::Unknown => {
             let (mut a, mut b) = (sv.open_read(src)?, dv.open_read(dst)?);
             let same = crate::safe_remove::same_bytes(&mut a, &mut b, src, job)?;
@@ -1016,7 +1112,6 @@ fn decide(
     }
     let source_kind = source.kind;
     let dest_kind = dest.kind;
-    let (source_size, dest_size) = (source.size, dest.size);
     let resolution = resolver
         .map(|r| {
             r.resolve(&Conflict {
@@ -1063,8 +1158,7 @@ fn decide(
             return Err((dst.clone(), Error::Exists(dst.path().to_path_buf())));
         }
         Resolution::Overwrite | Resolution::OverwriteAll => {
-            let sides = ((src, source_size), (dst, dest_size));
-            match replaces_itself(src_vfs, dst_vfs, sides.0, sides.1, job) {
+            match replaces_itself(src_vfs, dst_vfs, src, dst, job) {
                 Ok(None) => Some((dst.clone(), true)),
                 // The same content is already there: a copy has nothing to do, a move must
                 // not delete what may be the only version.
@@ -1578,6 +1672,15 @@ fn copy_dir(
         },
         Origin::Vfs(_) => None,
     };
+    // A folder that is merged into itself must stay, also when it holds nothing that would
+    // be refused. Without an answer it stays as well: the move then gives no proof for it.
+    let merged = match job.moving && !created_dir {
+        true => same_folder(sv, dv, src, target, job).unwrap_or(Alias::Unknown),
+        false => Alias::No,
+    };
+    if merged == Alias::Yes {
+        return Err((src.clone(), Error::SameEntry));
+    }
     if created_dir {
         if let Err(e) = dv.mkdir(target) {
             return Err((target.clone(), e));
@@ -1682,7 +1785,7 @@ fn copy_dir(
     if created_dir {
         preserve_metadata(dv, target, source_mode, source_modified, report);
     }
-    if job.moving {
+    if job.moving && merged == Alias::No {
         #[cfg(target_os = "linux")]
         let source = match &handle {
             Some(handle) => Id::of(handle).map(Seen::Local),

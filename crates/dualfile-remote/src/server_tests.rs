@@ -338,6 +338,40 @@ fn one_folder(vfs: &dyn Vfs, second: &dyn Vfs, work: &VPath, work_again: &VPath,
         ops::move_(vfs, from_server, second, work_again, all, &job),
     );
 
+    // An empty folder met through both ways is merged without a file to refuse; it stays.
+    let empty = mount.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    std::thread::sleep(wait);
+    let folder = [work.join("empty").unwrap()];
+    for (what, report) in [
+        (
+            "server to local",
+            ops::move_(vfs, &folder, &LocalVfs, &here, all, &job),
+        ),
+        (
+            "local to server",
+            ops::move_(&LocalVfs, &[local(&empty)], vfs, work, all, &job),
+        ),
+        (
+            "server to server",
+            ops::move_(vfs, &folder, second, work_again, all, &job),
+        ),
+    ] {
+        println!(
+            "empty folder, {what}: {} {:?}",
+            empty.is_dir(),
+            report.failed
+        );
+        assert!(empty.is_dir(), "empty folder, {what}");
+        assert!(
+            matches!(report.failed[..], [(_, Error::SameEntry)]),
+            "{what}"
+        );
+    }
+    std::fs::remove_dir(&empty).unwrap();
+    std::thread::sleep(wait);
+    assert_eq!(names(), ["only.txt"]);
+
     // From another folder the file is replaced as before, in both directions.
     let tmp = tempfile::tempdir().unwrap();
     let other = tmp.path().join("only.txt");
