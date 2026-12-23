@@ -378,7 +378,7 @@ fn tool_env(
 ) -> EnvPlan {
     let vars: Vec<_> = vars.into_iter().collect();
     let mut plan = clean_env(vars.iter().cloned(), appdir);
-    for key in ["PATH", "LD_LIBRARY_PATH"] {
+    for key in ["PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"] {
         let key = OsString::from(key);
         let current = if plan.remove.contains(&key) {
             None
@@ -388,12 +388,20 @@ fn tool_env(
                 .or_else(|| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v))
         };
         let kept = current.map(|value| {
-            // Unlike PATH, the loader's list may also be separated by semicolons.
-            let separator = |b: &u8| *b == b':' || *b == b';' && key == "LD_LIBRARY_PATH";
+            // Unlike PATH, the loader's lists have a second separator.
+            let separator = |b: &u8| {
+                *b == b':'
+                    || *b == b';' && key == "LD_LIBRARY_PATH"
+                    || *b == b' ' && key == "LD_PRELOAD"
+            };
+            // A library without a slash is looked up in the system's folders only.
+            let library = key == "LD_PRELOAD" || key == "LD_AUDIT";
             let dirs: Vec<_> = value
                 .as_bytes()
                 .split(separator)
-                .filter(|dir| dir.starts_with(b"/"))
+                .filter(|dir| {
+                    dir.starts_with(b"/") || library && !dir.is_empty() && !dir.contains(&b'/')
+                })
                 .collect();
             OsString::from_vec(dirs.join(&b':'))
         });
@@ -752,6 +760,22 @@ mod tests {
             result.replace[OsStr::new("LD_LIBRARY_PATH")],
             "/opt/lib:/b:/c"
         );
+    }
+
+    #[test]
+    fn libraries_are_not_preloaded_from_the_working_directory() {
+        for (key, value, kept) in [
+            ("LD_PRELOAD", "./lib.so", None),
+            ("LD_PRELOAD", "sub/lib.so $ORIGIN/x.so", None),
+            ("LD_PRELOAD", "/a.so ./b.so:c.so", Some("/a.so:c.so")),
+            ("LD_AUDIT", "./lib.so:/a.so", Some("/a.so")),
+            ("LD_AUDIT", "../lib.so", None),
+        ] {
+            let plan = tool_env([(key.into(), value.into())], None);
+            let replaced = plan.replace.get(OsStr::new(key));
+            assert_eq!(replaced.map(|v| v.to_str().unwrap()), kept, "{value}");
+            assert_eq!(plan.remove.contains(OsStr::new(key)), kept.is_none());
+        }
     }
 
     #[test]
