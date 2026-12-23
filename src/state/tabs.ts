@@ -1,5 +1,5 @@
 import type { TabState, WindowSession } from "../ipc/types";
-import { normalizePath, parentPath } from "./paths";
+import { isSearchPath, normalizePath, parentPath, parseRemotePath } from "./paths";
 import { createSelection, type SelectionState } from "./selection";
 
 /** Ein Tab: persistierbarer Teil (`TabState`) plus flüchtiger Zustand (Auswahl, Verlauf). */
@@ -24,8 +24,8 @@ export function createTab(path: string, sort = "name", filter = "", lockRoot?: s
 /** A locked tab may only reach its lock root and folders below it. */
 function withinLock(tab: Tab, target: string): boolean {
   if (!tab.lockRoot) return true;
-  const root = tab.lockRoot;
-  return target === root || target.startsWith(root === "/" ? "/" : root + "/");
+  const root = tab.lockRoot; // "/", server and archive roots already end in "/"
+  return target === root || target.startsWith(root.endsWith("/") ? root : root + "/");
 }
 
 /** Toggle the folder lock of the tab at `index`: lock to its current folder, or unlock. */
@@ -63,7 +63,9 @@ export const findTab = (w: WindowState, path: string): number => {
 
 /** A fresh tab (no history, no lock) for `path`, right next to the active one, becomes active. */
 export function openFolderTab(w: WindowState, path: string): WindowState {
-  const tabs = [...w.tabs.slice(0, w.activeTab + 1), createTab(path, activeTab(w).sort), ...w.tabs.slice(w.activeTab + 1)];
+  // Die Spalten eines Suchergebnisses gibt es in einem Ordner nicht.
+  const sort = isSearchPath(activeTab(w).path) ? undefined : activeTab(w).sort;
+  const tabs = [...w.tabs.slice(0, w.activeTab + 1), createTab(path, sort), ...w.tabs.slice(w.activeTab + 1)];
   return { tabs, activeTab: w.activeTab + 1 };
 }
 
@@ -133,9 +135,15 @@ export function goUp(w: WindowState): WindowState {
   return navigate(w, parentPath(activeTab(w).path));
 }
 
+/** Next history step, or undefined if there is none or the lock forbids it. Entries outside the lock stay in the history for after unlocking. */
+export function historyTarget(tab: Tab, direction: "back" | "forward"): string | undefined {
+  const target = tab[direction].at(-1);
+  return target !== undefined && withinLock(tab, target) ? target : undefined;
+}
+
 export function back(w: WindowState): WindowState {
   return replaceActive(w, (tab) => {
-    const previous = tab.back[tab.back.length - 1];
+    const previous = historyTarget(tab, "back");
     if (previous === undefined) return tab;
     return {
       ...tab,
@@ -150,7 +158,7 @@ export function back(w: WindowState): WindowState {
 
 export function forward(w: WindowState): WindowState {
   return replaceActive(w, (tab) => {
-    const next = tab.forward[tab.forward.length - 1];
+    const next = historyTarget(tab, "forward");
     if (next === undefined) return tab;
     return {
       ...tab,
@@ -165,8 +173,17 @@ export function forward(w: WindowState): WindowState {
 
 /** Resolve a history target to its current connection ID without adding a navigation step. */
 export function resolveHistory(w: WindowState, direction: "back" | "forward", path: string): WindowState {
-  const moved = direction === "back" ? back(w) : forward(w);
-  return replaceActive(moved, tab => ({ ...tab, path: normalizePath(path) }));
+  const entry = historyTarget(activeTab(w), direction);
+  if (entry === undefined) return w;
+  const target = normalizePath(path);
+  // A reconnected server has a new ID: lock and history must follow, or the lock would refuse the live server.
+  const from = parseRemotePath(entry)?.root, to = parseRemotePath(target)?.root;
+  const rebase = (p: string): string => (from && to && p.startsWith(from) ? to + p.slice(from.length) : p);
+  const moved = replaceActive(direction === "back" ? back(w) : forward(w), (tab) => ({
+    ...tab, path: target, back: tab.back.map(rebase), forward: tab.forward.map(rebase),
+    ...(tab.lockRoot ? { lockRoot: rebase(tab.lockRoot) } : {}),
+  }));
+  return withinLock(activeTab(moved), target) ? moved : w;
 }
 
 export const setSort = (w: WindowState, sort: string): WindowState => replaceActive(w, (tab) => ({ ...tab, sort }));
@@ -178,7 +195,7 @@ export const setSelection = (w: WindowState, selection: SelectionState): WindowS
 
 // Direct server addresses may carry user and host names and are refused by the core when
 // saving; saved connections (`conn:`) and local folders are kept.
-const UNSAVED_PATH = /^(ftp|sftp|smb|webdav|plugin|trash):/;
+const UNSAVED_PATH = /^(ftp|sftp|smb|webdav|plugin|trash|search):/;
 
 export function toSession(w: WindowState): WindowSession {
   const kept = w.tabs.filter((tab) => !UNSAVED_PATH.test(tab.path));

@@ -38,5 +38,8 @@ mod tests;
 #[cfg(test)]
 mod sftp_tests;
 
+#[cfg(test)]
+mod server_tests;
+
 #[cfg(unix)]
 pub mod system_mount;

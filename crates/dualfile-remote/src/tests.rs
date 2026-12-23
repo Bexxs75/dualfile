@@ -866,6 +866,37 @@ fn manager(
     (m, router, pins)
 }
 
+#[test]
+fn a_move_never_trusts_the_listing_cache() {
+    struct Grow(FakeServer);
+    impl ops::ProgressSink for Grow {
+        fn event(&self, event: ops::ProgressEvent) {
+            if matches!(event, ops::ProgressEvent::BytesCopied { .. }) {
+                self.0.put("/d/a", b"data and more");
+            }
+        }
+    }
+    let server = FakeServer::new();
+    server.put("/d/a", b"data");
+    let cached = FtpConfig {
+        cache_ttl: std::time::Duration::from_secs(600),
+        ..FtpConfig::default()
+    };
+    let v = vfs_with(&server, "s1", cached);
+    v.list(&p("/d")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let report = ops::move_(
+        &*v,
+        &[p("/d/a")],
+        &dualfile_core::LocalVfs,
+        &lp(out.path()),
+        None,
+        &JobHandle::new(Arc::new(Grow(server.clone()))),
+    );
+    assert!(matches!(report.failed[0].1, Error::SourceRetained(_)));
+    assert_eq!(server.get("/d/a").unwrap(), b"data and more");
+}
+
 /// Manual integration test against a real FTP server (never run by plain `cargo test`).
 /// `DUALFILE_FTP_TEST=host:port:user:pass:workdir` (workdir must exist and be writable).
 /// Run with `cargo test -p dualfile-remote -- --ignored real_ftp`.

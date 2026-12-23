@@ -5,7 +5,7 @@ import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
 import { createTranslator, formatBytes, formatDate, type Language } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { clampColumn, COLUMN_DEFAULTS, COLUMN_MAX, COLUMN_MIN, COLUMN_STEP, allWidthsFor, columnOrderFor, defaultOrder, orderedTemplates, OWNER_DEFAULTS, type AllWidths, type ColumnKey } from "../state/columns";
-import { isArchivePath } from "../state/paths";
+import { isArchivePath, oneLine } from "../state/paths";
 import { fileType, visibleSort, type SortKey } from "../state/sort";
 import { formatPermissions } from "../state/permissions";
 import { rowHeights } from "../themes/tokens";
@@ -83,7 +83,7 @@ const Row = memo(function Row({ w, index, entry, selected, current, language, ex
     .filter(Boolean)
     .join(" ");
   const ext = extCol && !isDir && entry.name !== ".." ? fileType(entry.name) : "";
-  const shown = ext !== "" ? entry.name.slice(0, entry.name.lastIndexOf(".")) : entry.name;
+  const shown = oneLine(ext !== "" ? entry.name.slice(0, entry.name.lastIndexOf(".")) : entry.name);
   const nameEnd = Math.min(16, Math.ceil(shown.length / 2));
   const cells = {
     size: (

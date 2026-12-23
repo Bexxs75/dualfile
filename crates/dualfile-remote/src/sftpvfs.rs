@@ -735,12 +735,15 @@ struct SftpWrite<T: SftpTransport> {
     shared: Arc<Shared<T>>,
     generation: u64,
     handle: Option<SftpHandle>,
-    _slot: TransferSlot<T>,
+    /// Given back once the file has its final name.
+    slot: Option<TransferSlot<T>>,
     part_path: String,
     target: VPath,
     target_wire: String,
     mode: WriteMode,
     kind: PartKind,
+    /// The partial file after its handle was closed.
+    sealed: Option<RawAttrs>,
     /// Bytes in the partial file before this write started.
     existing: u64,
     written: u64,
@@ -756,10 +759,35 @@ impl<T: SftpTransport> SftpWrite<T> {
         }
     }
 
-    fn commit_inner(&mut self) -> Result<()> {
+    /// Ends writing. Servers may still change the time of an open file, so it is closed first.
+    fn seal(&mut self) -> Result<RawAttrs> {
+        if let Some(attrs) = &self.sealed {
+            return Ok(attrs.clone());
+        }
+        if self.broken {
+            return Err(Error::Disconnected);
+        }
         let handle = self
             .handle
+            .take()
             .ok_or_else(|| Error::Remote("Der Schreibvorgang wurde bereits beendet".into()))?;
+        let attrs = self
+            .shared
+            .run_control(Some(self.generation), false, |t, _| {
+                let attrs = t.fstat(handle)?;
+                t.close(handle)?;
+                Ok(attrs)
+            })
+            .map_err(|error| {
+                self.broken = true;
+                self.control_error(error)
+            })?;
+        self.sealed = Some(attrs.clone());
+        Ok(attrs)
+    }
+
+    fn commit_inner(&mut self) -> Result<()> {
+        let size = self.seal()?.size;
         let expected = self.existing + self.written;
         let part = self.part_path.clone();
         let target = self.target_wire.clone();
@@ -774,12 +802,10 @@ impl<T: SftpTransport> SftpWrite<T> {
         let outcome = self
             .shared
             .run_control(Some(self.generation), false, |t, features| {
-                let attrs = t.fstat(handle)?;
-                t.close(handle)?;
                 Ok(commit_steps(
                     t,
                     features,
-                    attrs.size,
+                    size,
                     expected,
                     &part,
                     &target,
@@ -789,10 +815,10 @@ impl<T: SftpTransport> SftpWrite<T> {
                     secret,
                 ))
             });
-        self.handle = None;
         match outcome {
             Ok(Ok(())) => {
                 self.done = true;
+                self.slot = None;
                 Ok(())
             }
             Ok(Err(error)) => Err(error),
@@ -923,6 +949,18 @@ impl<T: SftpTransport> WriteFinish for SftpWrite<T> {
             return Ok(());
         }
         self.commit_inner()
+    }
+    fn set_modified(&mut self, modified: SystemTime) -> Result<()> {
+        let attrs = self.seal()?;
+        // Set by path: a file swapped in under the partial name would get our time. The copy
+        // therefore reads the content back before this time counts as proof.
+        let part = self.part_path.clone();
+        let atime = Some(attrs.atime.unwrap_or(modified));
+        self.shared
+            .run_control(Some(self.generation), false, |t, _| {
+                t.setstat(&part, None, Some(modified), atime)
+            })
+            .map_err(|error| self.control_error(error))
     }
 }
 
@@ -1136,12 +1174,13 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
             shared: self.shared.clone(),
             generation,
             handle: Some(handle),
-            _slot: slot,
+            slot: Some(slot),
             part_path,
             target: p.clone(),
             target_wire,
             mode,
             kind: PartKind::Temporary,
+            sealed: None,
             existing: 0,
             written: 0,
             done: false,
@@ -1251,7 +1290,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
                 shared: self.shared.clone(),
                 generation,
                 handle: Some(handle),
-                _slot: slot,
+                slot: Some(slot),
                 part_path,
                 target: p.clone(),
                 target_wire,
@@ -1260,6 +1299,7 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
                     identity: expected_source,
                     meta_path,
                 },
+                sealed: None,
                 existing,
                 written: 0,
                 done: false,

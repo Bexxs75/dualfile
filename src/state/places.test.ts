@@ -35,6 +35,12 @@ describe("read-only places", () => {
     expect(mapKey({ key: "F9", shiftKey: true }, "list", bindings)).toBe("rename");
     expect(mapKey({ key: "F9" })).toBe("toggleSidebar");
   });
+  test("an existing Ctrl+Shift+S binding wins over the new search default", () => {
+    const event = { key: "S", ctrlKey: true, shiftKey: true };
+    expect(mapKey(event)).toBe("search");
+    expect(mapKey(event, "list", { copy: "Ctrl+Shift+S" })).toBe("copy");
+    expect(effectiveBindings({ copy: "Ctrl+Shift+S" }).search).toBe("");
+  });
 });
 
 test("redacted mounted locations remain visible with a disabled explanation", async () => {

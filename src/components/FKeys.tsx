@@ -1,6 +1,7 @@
 import { useAppState, useController, useT } from "../app/context";
-import { activeTabOf, otherWindow } from "../app/state";
-import { isArchivePath } from "../state/paths";
+import { SEARCH_COMMANDS } from "../app/search";
+import { activeTabOf, focusedEntry, otherWindow } from "../app/state";
+import { isArchivePath, isSearchPath } from "../state/paths";
 import type { TranslationKey } from "../i18n";
 import type { Command } from "../state/keymap";
 
@@ -22,19 +23,24 @@ const WRITES = new Set<Command>(["edit", "rename", "move", "makeDir", "trash", "
 export function FKeys() {
   const controller = useController();
   const tr = useT();
-  const readOnly = useAppState((state) => isArchivePath(activeTabOf(state, state.active).path));
+  const search = useAppState((state) => isSearchPath(activeTabOf(state, state.active).path));
+  const searchTarget = useAppState((state) => isSearchPath(activeTabOf(state, otherWindow(state.active)).path));
+  // Im Such-Tab entscheidet der Treffer, ob er in einem Archiv liegt.
+  const readOnly = useAppState((state) => isArchivePath(activeTabOf(state, state.active).path) || isArchivePath(focusedEntry(state, state.active)?.hit ? focusedEntry(state, state.active)!.name : ""));
   const targetReadOnly = useAppState((state) => isArchivePath(activeTabOf(state, otherWindow(state.active)).path));
   return (
     <div className="fkeys" role="toolbar" aria-label={tr("ui.fkeys")}>
       {KEYS.map((key) => {
-        const blocked = (readOnly && WRITES.has(key.command)) || (targetReadOnly && key.command === "copy");
+        const reason: TranslationKey | null = search && !SEARCH_COMMANDS.has(key.command) ? "search.reasonReadonly"
+          : searchTarget && (key.command === "copy" || key.command === "move") ? "search.noTarget"
+          : (readOnly && WRITES.has(key.command)) || (targetReadOnly && key.command === "copy") ? "error.readOnly" : null;
         return (
         <button
           key={key.label}
           type="button"
           className={key.danger ? "danger" : undefined}
-          disabled={blocked}
-          title={blocked ? tr("error.readOnly") : undefined}
+          disabled={reason !== null}
+          title={reason ? tr(reason) : undefined}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => controller.command(key.command)}
         >

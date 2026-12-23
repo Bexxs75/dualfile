@@ -8,7 +8,7 @@ import type { CompareSession, DiffSession } from "../state/compare";
 import { isFinished, jobsReducer, closeJob, emptyJobs, type DeleteDialogModel, type JobsState, type OperationPlan } from "../state/operations";
 import { reconcile, type SelectionState } from "../state/selection";
 import { visibleSort, sortEntries } from "../state/sort";
-import { joinPath } from "../state/paths";
+import { isSearchPath, joinPath } from "../state/paths";
 import { defaultPaneView, type PaneView } from "../state/viewModes";
 import { activeTab, createWindow, fromSession, moveTab, setSelection, type WindowState } from "../state/tabs";
 
@@ -63,17 +63,18 @@ export type Dialog =
   | { kind: "sort"; w: WinIdx; dir: string; names: readonly string[] | null; other: string | null }
   | { kind: "multiRename"; w: WinIdx; dir: string; sources: readonly RenameSource[]; existing: readonly string[] }
   /** Packen (Strg+Umschalt+P): Quellen des Fensters `w`, Ziel ist der Ordner des Gegenfensters. */
-  | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; existing: readonly string[]; suggestion: string }
+  | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; drive: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
   | { kind: "xdgMissing"; path: string }
   | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
-  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" }
+  | { kind: "settings"; tab?: "info" | "dateiliste" | "ausschluss" | "werkzeuge" }
   /** Bestätigung zum Leeren des Miniatur-Caches (#43). */
   | { kind: "thumbCacheClear"; busy?: boolean }
   | { kind: "log"; fromSettings?: boolean }
-  | { kind: "search"; w: WinIdx }
+  /** `from`: Such-Tab, dessen Suche geändert wird. */
+  | { kind: "search"; w: WinIdx; from?: string }
   | { kind: "bookmark"; path: string };
 
 export interface DragState {
@@ -123,7 +124,21 @@ export interface ListerState {
   w: WinIdx;
 }
 
+/** Suche eines Such-Tabs; Schlüssel in `AppState.searches` ist sein Pfad (`search:1`). */
+export interface SearchSession {
+  root: string;
+  options: import("../ipc/types").SearchOptions;
+  phase: "running" | "done" | "failed";
+  /** Auftrag, aus dem `entries` stammt. */
+  jobId?: number;
+  entries: readonly Entry[];
+  /** Hinweis zu einem unvollständigen Ergebnis. */
+  note: import("../i18n").TranslationKey | null;
+  error: string;
+}
+
 export interface AppState {
+  searches: Readonly<Record<string, SearchSession>>;
   places: import("../ipc/types").PlacesSnapshot | null;
   placesAnnouncement: string;
   sidebarFocus: string | null;
@@ -182,7 +197,7 @@ export interface AppState {
 export const defaultSettings: Settings = {
   sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
   settingsWindowSizeMode: "ask", settingsWindowSize: { width: 0, height: 0 },
-  version: 9,
+  version: 10,
   exclusions: { rules: [], builtin: [], useGitignore: false },
   transferReview: "conflicts",
   verifyPolicy: "auto",
@@ -222,6 +237,8 @@ export const defaultSettings: Settings = {
   fontWeight: "normal",
   language: "auto",
   savedFilters: [],
+  externalTools: [],
+  toolbarButtons: [],
   sort: { rules: [] },
   bookmarks: [],
   paneColorLeft: "",
@@ -243,6 +260,7 @@ const emptyListing: PaneListing = { path: null, entries: [], error: null, loadin
 
 export function initialState(): AppState {
   return {
+    searches: {},
     places: null, placesAnnouncement: "", sidebarFocus: null,
     connections: [], remoteConnections: {},
     phase: "loading",
@@ -315,7 +333,7 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
   const cached = caches[w];
   if (cached && cached.raw === listing.entries && cached.key === key) return cached.result;
   const spec = visibleSort(tab.sort, state.settings);
-  const base = tab.path === "/" || state.settings.showParentEntry === false ? listing.entries : [UP_ENTRY, ...listing.entries];
+  const base = tab.path === "/" || isSearchPath(tab.path) || state.settings.showParentEntry === false ? listing.entries : [UP_ENTRY, ...listing.entries];
   const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips, undefined, kinds.kinds), spec.key, spec.direction);
   caches[w] = { raw: listing.entries, key, result };
   return result;
@@ -324,6 +342,7 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
 // ---------------------------------------------------------------- Aktionen
 
 export type Action =
+  | { type: "search"; path: string; session: SearchSession | null }
   | { type: "contentKinds"; w: WinIdx; value: ContentKinds }
   | { type: "places"; snapshot: import("../ipc/types").PlacesSnapshot; announcement: string }
   | { type: "sidebarFocus"; key: string | null }
@@ -425,6 +444,10 @@ function withPending(state: AppState, w: WinIdx, name: string | null): AppState 
 
 export function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
+    case "search": {
+      const { [action.path]: _, ...rest } = state.searches;
+      return { ...state, searches: action.session ? { ...rest, [action.path]: action.session } : rest };
+    }
     case "contentKinds": {
       const current = state.contentKinds[action.w];
       if (action.value.generation !== current.generation ||

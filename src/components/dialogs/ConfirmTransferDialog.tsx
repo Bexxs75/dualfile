@@ -17,12 +17,12 @@ export function ConfirmTransferDialog({ plan, checking }: { plan: OperationPlan;
   const [subfolder, setSubfolder] = useState(plan.archiveName ?? "");
   // Leer lassen: beim Entpacken eines ganzen Archivs gilt der Archivname, sonst direkt in den Zielordner.
   const folderName = subfolder === "" ? plan.archiveName ?? "" : subfolder;
-  const { profile, issues, pending } = useNameCheck(destination.trim(), plan.extract && folderName !== "" ? [folderName] : []);
+  const { profile, issues, pending } = useNameCheck(destination, plan.extract && folderName !== "" ? [folderName] : []);
   const issue = issues?.[0];
   const sourceFolder = parentPath(plan.sources[0] ?? "/");
   const current = withDestination(plan, destination, sourceFolder);
   // Ins Archiv zu schreiben geht nie (der Kern lehnt es ebenfalls ab).
-  const intoArchive = isArchivePath(destination.trim());
+  const intoArchive = isArchivePath(destination);
   const copy = plan.kind === "copy";
   // Kopieren in den eigenen Ordner legt eine Kopie mit freiem Namen an (#46); Verschieben dorthin ist sinnlos.
   const duplicates = copy && !plan.extract && current?.sameFolder === true;

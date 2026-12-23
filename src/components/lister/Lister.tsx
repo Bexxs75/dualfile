@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useAppState, useController, useT } from "../../app/context";
 import { focusedEntry, focusedFilePath, type WinIdx } from "../../app/state";
+import { entryLabel } from "../../state/fileGroup";
 import { Modal } from "../Modal";
 import { FileViewer, defaultPrefs, type ViewPrefs } from "./FileViewer";
 
@@ -13,7 +14,7 @@ export function Lister({ w }: { w: WinIdx }) {
   const controller = useController();
   const tr = useT();
   const path = useAppState((state) => focusedFilePath(state, w));
-  const name = useAppState((state) => focusedEntry(state, w)?.name ?? "");
+  const name = useAppState((state) => { const entry = focusedEntry(state, w); return entry ? entryLabel(entry) : ""; });
   const [prefs, setPrefs] = useState<ViewPrefs>(defaultPrefs);
   const root = useRef<HTMLDivElement>(null);
 

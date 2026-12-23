@@ -1,9 +1,7 @@
 //! One durable intent per copy. Listing is read-only. Cleanup requires an inactive intent.
 use super::{run::linux::open_directory, transfer::Stamp};
 use crate::filekind::{Location, MountTable};
-use rustix::fs::{
-    flock, openat, statat, unlinkat, AtFlags, FileType, FlockOperation, Mode, OFlags,
-};
+use rustix::fs::{flock, openat, statat, unlinkat, AtFlags, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -51,6 +49,20 @@ struct Record {
     // Legacy records can be discarded explicitly, but cannot prove a retry.
     #[serde(default)]
     source_stamp: Option<Stamp>,
+    #[serde(default)]
+    temporary_id: Option<TempId>,
+}
+
+/// Inode and birth time of the temporary file. An inode alone is reused at once on ext4; the
+/// device number may change at every boot and does not count.
+type TempId = (u64, i64, u32);
+fn temp_id(file: impl rustix::fd::AsFd) -> Option<TempId> {
+    use rustix::fs::{statx, StatxFlags};
+    let flags = StatxFlags::INO | StatxFlags::BTIME;
+    let meta = statx(file, "", AtFlags::EMPTY_PATH, flags).ok()?;
+    StatxFlags::from_bits_retain(meta.stx_mask)
+        .contains(flags)
+        .then_some((meta.stx_ino, meta.stx_btime.tv_sec, meta.stx_btime.tv_nsec))
 }
 
 fn ids() -> impl Iterator<Item = String> {
@@ -94,16 +106,17 @@ fn private_directory(directory: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub fn discard_interrupted_move(id: &str) -> io::Result<()> {
+/// Drops the entry. A temporary file that cannot be proven to be ours stays; its path is returned.
+pub fn discard_interrupted_move(id: &str) -> io::Result<Option<PathBuf>> {
     let (intent, record) = Intent::load(id)?;
-    let entry = record.entry;
+    let entry = &record.entry;
     let parent = entry.target.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mounts = MountTable::current().ok_or(io::ErrorKind::PermissionDenied)?;
     if mounts.location(parent) != Location::Local {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let dir = File::from(open_directory(parent).map_err(|_| io::ErrorKind::PermissionDenied)?);
-    intent.cleanup(&entry, &dir)
+    intent.cleanup(&record, &dir, true)
 }
 
 pub(super) fn complete_retries(source: &Path, target: &Path, stamp: Stamp, dir: &File) {
@@ -116,7 +129,7 @@ pub(super) fn complete_retries(source: &Path, target: &Path, stamp: Stamp, dir: 
             && record.source_stamp == Some(stamp)
         {
             // A cleanup failure must leave the record available for manual recovery.
-            let _ = intent.cleanup(&record.entry, dir);
+            let _ = intent.cleanup(&record, dir, false);
         }
     }
 }
@@ -153,20 +166,35 @@ pub(super) struct Intent {
     directory: File,
     file: File,
     name: String,
-    pub temp: String,
+    temp: String,
 }
+/// Name of a new temporary file; it carries the id of its entry.
+pub(super) fn new_temp() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{TEMP_PREFIX}{:032x}", u128::from_le_bytes(bytes)))
+}
+const TEMP_PREFIX: &str = ".dualfile-part-";
 impl Intent {
-    pub fn begin(source: &Path, target: &Path, stamp: Stamp) -> io::Result<Self> {
+    /// `file` is the still empty temporary file `temp`, so the entry can identify it.
+    pub fn begin(
+        source: &Path,
+        target: &Path,
+        stamp: Stamp,
+        temp: String,
+        file: &File,
+    ) -> io::Result<Self> {
+        let id = temp
+            .strip_prefix(TEMP_PREFIX)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let temporary_id = temp_id(file);
         let dir = directory()?;
         let directory = open_state(&dir)?;
         private_directory(&directory)?;
-        let mut bytes = [0; 16];
-        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        let id = format!("{:032x}", u128::from_le_bytes(bytes));
         let name = format!("{id}.json");
-        let temp = format!(".dualfile-part-{id}");
         let record = Record {
             source_stamp: Some(stamp),
+            temporary_id,
             entry: InterruptedMove {
                 id: String::new(),
                 both: false,
@@ -227,13 +255,14 @@ impl Intent {
                 directory,
                 file,
                 name,
-                temp: format!(".dualfile-part-{id}"),
+                temp: format!("{TEMP_PREFIX}{id}"),
             },
             record,
         ))
     }
 
-    fn cleanup(self, entry: &InterruptedMove, dir: &File) -> io::Result<()> {
+    fn cleanup(self, record: &Record, dir: &File, explicit: bool) -> io::Result<Option<PathBuf>> {
+        let entry = &record.entry;
         let name = self.temp.as_str();
         if !entry.source.is_absolute()
             || !entry.target.is_absolute()
@@ -245,23 +274,35 @@ impl Intent {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            // A cross-drive move may leave a temporary symlink; unlinkat never follows it.
-            Ok(m)
-                if m.st_uid == rustix::process::geteuid().as_raw()
-                    && match FileType::from_raw_mode(m.st_mode) {
-                        FileType::RegularFile => m.st_mode & 0o7777 == 0o600 && m.st_nlink == 1,
-                        FileType::Symlink => true,
-                        _ => false,
-                    } =>
-            {
-                unlinkat(dir, name, AtFlags::empty())?;
-                dir.sync_all()?;
+        let kept = match openat(
+            dir,
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(file) => {
+                let file = File::from(file);
+                let meta = file.metadata()?;
+                let ours = record.temporary_id.is_some()
+                    && record.temporary_id == temp_id(&file)
+                    && meta.uid() == rustix::process::geteuid().as_raw()
+                    && meta.nlink() == 1
+                    && (meta.is_symlink() || (meta.is_file() && meta.mode() & 0o7777 == 0o600));
+                if ours {
+                    unlinkat(dir, name, AtFlags::empty())?;
+                    dir.sync_all()?;
+                    None
+                } else if explicit {
+                    Some(entry.temporary.clone())
+                } else {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
             }
-            Err(rustix::io::Errno::NOENT) => (),
-            _ => return Err(io::ErrorKind::PermissionDenied.into()),
-        }
-        self.finish()
+            Err(rustix::io::Errno::NOENT) => None,
+            Err(error) => return Err(error.into()),
+        };
+        self.finish()?;
+        Ok(kept)
     }
 
     pub fn finish(self) -> io::Result<()> {

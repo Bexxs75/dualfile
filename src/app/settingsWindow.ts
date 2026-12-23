@@ -10,17 +10,17 @@ import { isArchivePath, parseRemotePath } from "../state/paths";
 import { createTranslator } from "../i18n";
 import { answerPatch, decideSize, sizeDiffers, type SizeAnswer } from "./settingsWindowSize";
 
-export const PROJECTED_KEYS = ["sidebarMode", "sidebarWidth", "sidebarCollapsed", "sidebarHidden", "sidebarDiscovery", "settingsWindowSizeMode", "settingsWindowSize", "theme", "accent", "accentAutomatic", "density", "fontSize", "fontWeight", "language", "showParentEntry", "showMountBanner", "springLoad", "springLoadDelayMs", "paneTintStrength", "showPermissionsColumn", "showUidColumn", "showGidColumn", "extensionColumn", "paneColorLeft", "paneColorRight", "terminalColors", "terminalBg", "terminalFg", "transferReview", "verifyPolicy", "terminalShell", "trayEnabled", "titleBar", "checkUpdatesOnStart", "lastUpdateCheck", "keybindings", "exclusions", "thumbSize", "thumbRememberView", "thumbMaxFileMb", "thumbRemote", "thumbCacheLimitMb"] as const;
+export const PROJECTED_KEYS = ["sidebarMode", "sidebarWidth", "sidebarCollapsed", "sidebarHidden", "sidebarDiscovery", "settingsWindowSizeMode", "settingsWindowSize", "theme", "accent", "accentAutomatic", "density", "fontSize", "fontWeight", "language", "showParentEntry", "showMountBanner", "springLoad", "springLoadDelayMs", "paneTintStrength", "showPermissionsColumn", "showUidColumn", "showGidColumn", "extensionColumn", "paneColorLeft", "paneColorRight", "terminalColors", "terminalBg", "terminalFg", "transferReview", "verifyPolicy", "terminalShell", "trayEnabled", "titleBar", "checkUpdatesOnStart", "lastUpdateCheck", "keybindings", "exclusions", "externalTools", "thumbSize", "thumbRememberView", "thumbMaxFileMb", "thumbRemote", "thumbCacheLimitMb"] as const;
 export const PATCH_KEYS = PROJECTED_KEYS.filter(key => key !== "lastUpdateCheck");
 export function project(settings: Settings): SettingsWindowSnapshot["settings"] {
   return Object.fromEntries(PROJECTED_KEYS.filter(key => settings[key] !== undefined).map(key => [key, settings[key]])) as SettingsWindowSnapshot["settings"];
 }
 /**
  * Send only changes from the start-state baseline. Hidden sidebar entries do not count as
- * modified. The relay budgets exclusion lists separately from the other settings.
+ * modified, and neither do external tools. The relay budgets exclusion lists separately.
  */
 export function baseDelta(current: Settings, base: SettingsBase): SettingsWindowBaseDelta {
-  const changed = Object.fromEntries(PATCH_KEYS.filter(key => key !== "sidebarHidden")
+  const changed = Object.fromEntries(PATCH_KEYS.filter(key => key !== "sidebarHidden" && key !== "externalTools")
     .map(key => [key, base.settings[key] ?? defaultSettings[key]] as const)
     .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(current[key] ?? defaultSettings[key])));
   return { changed, autostart: base.autostart };

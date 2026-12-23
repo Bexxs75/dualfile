@@ -955,3 +955,35 @@ fn plugin_locations_count_as_remote() {
         1
     );
 }
+
+#[test]
+fn every_hit_carries_the_modification_time() {
+    let dir = sample();
+    let modified = |rel: &str| fs::metadata(dir.path().join(rel)).unwrap().modified().ok();
+    let by_name = run(dir.path(), &by_name("todo.*"));
+    assert_eq!(by_name.hits.len(), 1);
+    assert_eq!(by_name.hits[0].modified, modified("notes/todo.TXT"));
+    let by_text = run(dir.path(), &by_text("needle"));
+    assert_eq!(by_text.hits.len(), 1);
+    assert_eq!(by_text.hits[0].modified, modified("notes/todo.TXT"));
+}
+
+#[test]
+fn first_match_only_gives_one_complete_hit_per_file() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "a.txt", b"no\nneedle 1\nneedle 2\n");
+    put(dir.path(), "b.txt", b"needle 3\nneedle 4");
+    let all = run(dir.path(), &by_text("needle"));
+    assert_eq!(all.hits.len(), 4);
+    let first = run(
+        dir.path(),
+        &SearchOptions {
+            first_match_only: true,
+            ..by_text("needle")
+        },
+    );
+    let lines: Vec<_> = first.hits.iter().map(|hit| hit.line).collect();
+    assert_eq!(lines, [Some(2), Some(1)]);
+    // Not looking for more is a choice, not a limit.
+    assert!(!first.incomplete && first.issues.is_empty() && first.stopped.is_none());
+}

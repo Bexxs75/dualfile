@@ -451,6 +451,7 @@ pub fn run() {
             commands::plan_sync,
             commands::sync_plan_page,
             commands::run_sync,
+            commands::external_tool_run,
             commands::sort_plan,
             commands::sort_plan_page,
             commands::sort_run,

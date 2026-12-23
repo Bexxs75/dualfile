@@ -18,6 +18,24 @@ pub(super) fn roots(pairs: &[(VPath, VPath)]) -> Vec<(VPath, VPath)> {
         .collect()
 }
 
+/// Whether renaming the roots back undoes a whole move on a server.
+pub(super) fn can_move_back(
+    report: &OpReport,
+    roots: &[(VPath, VPath)],
+    sources: &[VPath],
+) -> bool {
+    !roots.is_empty()
+        && !report.replaced
+        // The old folders are still there and would block their own names.
+        && !report.warnings.iter().any(|(_, code)| code == "webdavFoldersKept")
+        && roots.iter().all(|(source, _)| sources.contains(source))
+        && report.removed_source_dirs.iter().all(|dir| {
+            roots
+                .iter()
+                .any(|(source, _)| dir.path.path().starts_with(source.path()))
+        })
+}
+
 pub(super) struct Recorder {
     pub journal: Arc<UndoJournal>,
     dirs: Vec<String>,
@@ -37,11 +55,21 @@ impl Recorder {
             .filter(|(_, target)| !directories.contains(target))
             .map(|(_, target)| target.clone())
             .collect::<Vec<_>>();
-        self.record(self.journal.record_copy_with_dirs(
+        self.record(self.journal.record_copy_written(
             &paths,
             report.replaced,
             report.created_dirs.clone(),
+            &report.written,
         ));
+    }
+
+    /// A move also notes the copies whose source stayed: undo leaves them and says so.
+    pub fn record_move(&self, result: Result<Option<UndoId>, UndoError>, report: &OpReport) {
+        if let Ok(Some(id)) = result {
+            self.journal
+                .note_kept_copies(id, report.kept_copies.clone());
+        }
+        self.record(result);
     }
 
     pub fn record(&self, result: Result<Option<UndoId>, UndoError>) {
@@ -188,6 +216,7 @@ impl AppState {
                     items: Vec::new(),
                     more: 0,
                     removed_dirs: 0,
+                    kept_copies: 0,
                 }
             }
         };
@@ -209,8 +238,26 @@ impl AppState {
             items: Vec::new(),
             more: 0,
             removed_dirs: 0,
+            kept_copies: 0,
         });
         answer.job_id = job_id;
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_that_left_its_webdav_folders_cannot_be_moved_back() {
+        let path = |raw: &str| VPath::webdav("id", raw).unwrap();
+        let roots = [(path("/a/tree"), path("/b/tree"))];
+        let sources = [path("/a/tree")];
+        let mut report = OpReport::default();
+        assert!(can_move_back(&report, &roots, &sources));
+        let notice = (path("/a/tree"), "webdavFoldersKept".to_owned());
+        report.warnings.push(notice);
+        assert!(!can_move_back(&report, &roots, &sources));
     }
 }

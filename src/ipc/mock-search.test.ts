@@ -193,6 +193,16 @@ describe("searchStart / searchPage / searchClose", () => {
     expect((await s.api.searchPage(flat, 0, 50)).total).toBe(0);
   });
 
+  test("firstMatchOnly: ein Treffer je Datei, mit Datum, und das Ergebnis bleibt vollständig", async () => {
+    const s = setup();
+    const all = await s.api.searchPage(await search(s, "/home/demo", { name: ".bashrc", text: "e" }), 0, 500);
+    const first = await s.api.searchPage(await search(s, "/home/demo", { name: ".bashrc", text: "e", firstMatchOnly: true }), 0, 500);
+    expect(all.total).toBeGreaterThan(first.total);
+    expect(first.hits.map(h => h.path)).toEqual([...new Set(all.hits.map(h => h.path))]);
+    expect(first.summary.stopped).toBeNull();
+    expect(first.hits.every(h => typeof h.modified === "number")).toBe(true);
+  });
+
   test("ein Treffer im Archiv hat einen Archivpfad; ohne `inArchives` wird nicht hineingesehen", async () => {
     const s = setup();
     const without = await search(s, HOME, { text: "tiramisu" });

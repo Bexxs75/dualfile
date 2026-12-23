@@ -17,6 +17,12 @@ pub enum Error {
     DirectoryNotEmpty(PathBuf),
     #[error("Der Eintrag hat sich seit der Planung geändert und wurde nicht gelöscht: {0}")]
     ChangedSincePlan(PathBuf),
+    #[error("Kopie angelegt. Die Quelle bleibt, weil nicht sicher ist, dass Quelle und Kopie noch übereinstimmen: {0}")]
+    SourceRetained(PathBuf),
+    #[error("Hier ist ein anderes Laufwerk eingehängt; es wurde nicht verschoben: {0}")]
+    MountPoint(PathBuf),
+    #[error("Das Ziel der Verknüpfung lässt sich auf diesem Speicherort nicht darstellen: {0}")]
+    LinkTargetUnsupported(PathBuf),
     #[error("Der Löschplan ist unvollständig (zu tief, zu viele Einträge, nicht lesbar oder abgebrochen); es wurde nichts gelöscht")]
     IncompletePlan,
     #[error("Der Name ist ungültig: {0}")]

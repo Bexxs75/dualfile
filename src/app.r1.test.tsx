@@ -9,7 +9,7 @@ test.each(["de", "en"] as const)("tools menu keyboard, wrap, activation and focu
   act(() => trigger.focus());
   await app.user.keyboard("{ArrowDown}");
   const items = screen.getAllByRole("menuitem");
-  expect(items).toHaveLength(7);
+  expect(items).toHaveLength(9);
   expect(items.some(item => item.textContent?.includes(language === "de" ? "Einsortieren nach Regeln" : "Sort by rules"))).toBe(true);
   expect(items[0]).toHaveFocus();
   expect(trigger).toHaveAttribute("aria-expanded", "true");

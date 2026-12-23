@@ -22,7 +22,7 @@ import {
   type DiffSession,
   type SyncSession,
 } from "../state/compare";
-import { joinPath } from "../state/paths";
+import { isSearchPath, joinPath } from "../state/paths";
 import { activeTabOf, visibleEntries, type Action, type AppState, type JobKind, type WinIdx } from "./state";
 import { isFinished } from "../state/operations";
 
@@ -63,6 +63,7 @@ export function createCompareFeature(deps: CompareDeps) {
   function openCompare(): void {
     if (get().compare !== null) return;
     for (const w of [0, 1] as const) {
+      if (isSearchPath(activeTabOf(get(), w).path)) return toast(tr("search.reasonReadonly"));
       if (get().listings[w].error !== null) return void toast(tr("compare.notReadable"), "error");
     }
     const left = activeTabOf(get(), 0).path;

@@ -631,3 +631,18 @@ test("Vor dem Start des Plans wird die erfasste Auswahl erneut geprüft", async 
   expect(run).not.toHaveBeenCalled();
   expect(screen.getByText("Die Auswahl hat sich geändert. Bitte erneut auswählen.")).toBeVisible();
 });
+
+test("Zu große Summe öffnet den Plan, Abwählen gibt das Kopieren frei", async () => {
+  const app = await setupApp({ left: DOCS, wrap: api => ({ ...api,
+    planTransfer: async (...args) => ({ ...await api.planTransfer(...args), available: 1500 }) }) });
+  await app.user.click(app.row(0, "Änderungen.txt"));
+  await app.user.keyboard("{Control>}");
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{/Control}{F5}{Enter}");
+  const dialog = within(await screen.findByRole("alertdialog"));
+  expect(dialog.getByRole("alert")).toHaveTextContent("Die Auswahl passt nicht auf das Ziel");
+  expect(dialog.getByRole("button", { name: "Kopieren: 2" })).toBeDisabled();
+  await app.user.click(dialog.getByRole("checkbox", { name: /Aktion ausführen: .*Änderungen.txt/ }));
+  expect(dialog.queryByRole("alert")).toBeNull();
+  expect(dialog.getByRole("button", { name: "Kopieren: 1" })).toBeEnabled();
+});

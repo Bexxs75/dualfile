@@ -2325,3 +2325,299 @@ fn transfer_review_is_single_use_and_reports_only_selected_rows() {
     assert_eq!(f.read("out/new"), "a");
     assert!(!Path::new(&f.p("out/b")).exists());
 }
+
+#[test]
+fn external_tools_start_from_the_accepted_list_not_from_the_file() {
+    use dualfile_core::external_tool::{ExternalTool, PaneContext, ToolContext};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let record = dir.path().join("record");
+    fs::write(
+        &record,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.path().join("a %fr.txt"), "").unwrap();
+    let tool = |out: &str| ExternalTool {
+        id: "t1".into(),
+        name: "Record".into(),
+        program: "~/record".into(),
+        args: vec![dir.path().join(out).to_string_lossy().into(), "%fl".into()],
+        shortcut: String::new(),
+    };
+    let (tx, _rx) = channel();
+    let state = AppState::new(
+        Arc::new(ChannelSink(Mutex::new(tx))),
+        dir.path().into(),
+        config.clone(),
+    );
+    let home = dir.path().to_string_lossy().into_owned();
+    let mut context = ToolContext {
+        left: PaneContext {
+            files: vec![format!("{home}/a %fr.txt")],
+            dir: home.clone(),
+            dirs: vec![],
+        },
+        ..ToolContext::default()
+    };
+    assert_eq!(
+        state.external_tool_run("t1", &context).unwrap_err().kind,
+        "toolUnknown"
+    );
+
+    let mut settings = SettingsDto::from(&settings::Settings::default());
+    settings.external_tools = vec![tool("accepted")];
+    state.save_settings(&settings).unwrap();
+    // Changed behind the UI: must not be what starts.
+    let mut foreign = settings::load(&config).0;
+    foreign.external_tools = vec![tool("foreign")];
+    settings::save(&config, &foreign, false).unwrap();
+    // Opening the terminal reads the file, too.
+    assert_eq!(state.terminal_shell(), foreign.terminal_shell);
+
+    state.external_tool_run("t1", &context).unwrap();
+    let out = dir.path().join("accepted");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !out.exists() {
+        assert!(std::time::Instant::now() < end, "tool did not run");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        fs::read_to_string(&out).unwrap(),
+        format!("{}\n{home}/a %fr.txt\n", out.display())
+    );
+    assert!(!dir.path().join("foreign").exists());
+
+    context.left.dir = "sftp:1!/srv".into();
+    let error = state.external_tool_run("t1", &context).unwrap_err();
+    assert_eq!(
+        (error.kind.as_str(), error.label.as_deref()),
+        ("toolNotLocal", Some("l"))
+    );
+    // Loading accepts the file again, exactly like the UI does.
+    assert_eq!(
+        state.load_settings().settings.external_tools,
+        vec![tool("foreign")]
+    );
+}
+
+#[test]
+fn transfer_keeps_the_verify_mode_of_its_preview() {
+    use std::os::unix::fs::MetadataExt;
+    let f = fixture();
+    let source = f.file("in/a", "a");
+    let inode = std::fs::metadata(&source).unwrap().ino();
+    let mut settings = f.state.load_settings().settings;
+    settings.verify_policy = dualfile_core::ops::VerifyPolicy::Never;
+    f.state.save_settings(&settings).unwrap();
+    let dto = f
+        .state
+        .plan_transfer(&[source], &f.dir("out"), true)
+        .unwrap();
+    assert_eq!(dto["rows"][0]["needsSpace"], false);
+    settings.verify_policy = dualfile_core::ops::VerifyPolicy::Always;
+    f.state.save_settings(&settings).unwrap();
+    let id = f
+        .state
+        .run_transfer(dto["token"].as_str().unwrap(), &[0])
+        .unwrap();
+    f.finish(id);
+    assert_eq!(std::fs::metadata(f.p("out/a")).unwrap().ino(), inode);
+}
+
+/// A private folder on another file system than the fixture, for moves that cannot rename.
+#[cfg(target_os = "linux")]
+fn other_drive(f: &Fixture) -> tempfile::TempDir {
+    use std::os::unix::fs::MetadataExt;
+    let dev = fs::metadata(f.root.path()).unwrap().dev();
+    ["/dev/shm", "/var/tmp", env!("CARGO_MANIFEST_DIR")]
+        .into_iter()
+        .filter(|path| fs::metadata(path).is_ok_and(|meta| meta.dev() != dev))
+        .find_map(|path| {
+            tempfile::Builder::new()
+                .prefix("dualfile-test-")
+                .tempdir_in(path)
+                .ok()
+        })
+        .expect("ein zweites beschreibbares Dateisystem (etwa /dev/shm)")
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_move_to_another_drive_is_undone_as_a_job() {
+    let f = fixture();
+    let other = other_drive(&f);
+    let file = f.file("src/a.txt", "alpha");
+    f.file("src/tree/sub/b.txt", "beta");
+    let tree = f.p("src/tree");
+    let dest = other.path().to_string_lossy().into_owned();
+    let job = f.state.move_items(&[file.clone(), tree], &dest).unwrap();
+    assert!(f.finish(job).report.unwrap().failed.is_empty());
+    assert!(!Path::new(&file).exists() && other.path().join("tree/sub/b.txt").exists());
+    let entry = f.state.undo_list().remove(0);
+    let result = f.state.undo_run(entry.id);
+    assert_eq!(result.errors, Vec::<&str>::new());
+    assert!(result.ok);
+    assert_eq!((result.done, result.remaining), (2, 0));
+    assert_eq!(f.read("src/a.txt"), "alpha");
+    assert_eq!(f.read("src/tree/sub/b.txt"), "beta");
+    assert!(fs::read_dir(other.path()).unwrap().next().is_none());
+    assert!(f.state.undo_list()[0].undone);
+    // It ran as a job of its own, which the job bar can show and cancel.
+    assert!(result.job_id > job);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_partly_failed_move_and_its_undo_name_the_copies_in_both_places() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let other = other_drive(&f);
+    f.file("src/tree/a.txt", "alpha");
+    let stuck = f.file("src/tree/locked/x.txt", "chi");
+    let locked = f.root.path().join("src/tree/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let dest = other.path().to_string_lossy().into_owned();
+    let job = f.state.move_items(&[f.p("src/tree")], &dest).unwrap();
+    // The user is asked about the file that cannot be deleted and skips it.
+    loop {
+        if let CoreEventDto::ItemError { error } = f.events.recv_timeout(WAIT).unwrap() {
+            let skip = crate::item_error::ErrorDecisionDto::Skip;
+            f.state.answer_item_error(error.job_id, skip).unwrap();
+            break;
+        }
+    }
+    let report = f.finish(job).report.unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert!(report
+        .warnings
+        .iter()
+        .any(|(_, code)| code == "partlyMoved"));
+    let copy = other.path().join("tree/locked/x.txt");
+    assert!(Path::new(&stuck).exists() && copy.exists());
+
+    let entry = f.state.undo_list().remove(0);
+    let result = f.state.undo_run(entry.id);
+    assert_eq!(result.errors, Vec::<&str>::new());
+    assert_eq!((result.done, result.kept_copies), (1, 1));
+    assert_eq!(f.read("src/tree/a.txt"), "alpha");
+    // Undo deletes nothing it did not move: the copy stays, and so does the original.
+    assert_eq!(fs::read(&copy).unwrap(), b"chi");
+    assert_eq!(f.read("src/tree/locked/x.txt"), "chi");
+}
+
+/// Runs the calling test once more in a user and mount namespace of its own, where it may
+/// mount. Says whether this already is that run; where such namespaces are off, it is skipped.
+#[cfg(target_os = "linux")]
+fn in_namespace(test: &str) -> bool {
+    use std::process::Command;
+    if std::env::var_os("DUALFILE_TEST_NAMESPACE").is_some() {
+        return true;
+    }
+    let unshare = || {
+        let mut command = Command::new("unshare");
+        command.arg("-Urm");
+        command
+    };
+    if !unshare().arg("true").status().is_ok_and(|s| s.success()) {
+        eprintln!("übersprungen: keine eigenen Namensräume ({test})");
+        return false;
+    }
+    let status = unshare()
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("DUALFILE_TEST_NAMESPACE", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{test} im eigenen Namensraum");
+    false
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone() {
+    if !in_namespace(
+        "state::tests::a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone",
+    ) {
+        return;
+    }
+    for way in ["plain", "checked", "plan"] {
+        let f = fixture();
+        let other = other_drive(&f);
+        f.file("src/tree/a.txt", "alpha");
+        let stick = f.root.path().join("src/tree/stick");
+        fs::create_dir(&stick).unwrap();
+        let mount = std::process::Command::new("mount")
+            .args(["-t", "tmpfs", "none"])
+            .arg(&stick)
+            .status();
+        assert!(mount.unwrap().success());
+        fs::write(stick.join("x.txt"), "chi").unwrap();
+        let dest = other.path().to_string_lossy().into_owned();
+        let job = if way == "plan" {
+            let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true);
+            let token = plan.unwrap()["token"].as_str().unwrap().to_owned();
+            f.state.run_transfer(&token, &[0]).unwrap()
+        } else {
+            let mut settings = f.state.load_settings().settings;
+            settings.verify_policy = match way {
+                "checked" => dualfile_core::ops::VerifyPolicy::Always,
+                _ => dualfile_core::ops::VerifyPolicy::Never,
+            };
+            f.state.save_settings(&settings).unwrap();
+            f.state.move_items(&[f.p("src/tree")], &dest).unwrap()
+        };
+        let report = loop {
+            if let Ok(CoreEventDto::ItemError { error }) =
+                f.events.recv_timeout(Duration::from_millis(50))
+            {
+                let skip = crate::item_error::ErrorDecisionDto::Skip;
+                f.state.answer_item_error(error.job_id, skip).unwrap();
+            }
+            if let Some(report) = f.state.jobs.status(job).and_then(|status| status.report) {
+                break report;
+            }
+        };
+        let kept = fs::read(stick.join("x.txt"));
+        let undo = f
+            .state
+            .undo_list()
+            .first()
+            .map(|entry| f.state.undo_run(entry.id));
+        let after = fs::read(stick.join("x.txt"));
+        let unmount = std::process::Command::new("umount").arg(&stick).status();
+        assert!(unmount.unwrap().success());
+        // The drive is left alone, by the move and by its undo.
+        assert_eq!(
+            (kept.unwrap(), after.unwrap()),
+            (b"chi".to_vec(), b"chi".to_vec())
+        );
+        assert!(!other.path().join("tree/stick/x.txt").exists());
+        let reasons: Vec<_> = report
+            .failed
+            .iter()
+            .map(|(_, error)| error.to_string())
+            .collect();
+        assert_eq!(report.failed.len(), 1, "{way}: {reasons:?}");
+        assert!(reasons[0].contains("eingehängt"), "{way}: {reasons:?}");
+        // Whatever was copied without leaving its place is named ...
+        let copied = other.path().join("tree/a.txt").exists();
+        let stayed = Path::new(&f.p("src/tree/a.txt")).exists();
+        let warned = report
+            .warnings
+            .iter()
+            .any(|(_, code)| code == "partlyMoved");
+        assert_eq!(copied && stayed, warned, "{way}: {:?}", report.warnings);
+        // ... and undo is honest about it: nothing is deleted at either place.
+        let undo = undo.unwrap_or_else(|| panic!("{way}: kein Eintrag zum Rückgängigmachen"));
+        assert_eq!(undo.errors, Vec::<&str>::new());
+        assert_eq!(f.read("src/tree/a.txt"), "alpha");
+        if copied && stayed {
+            assert_eq!((undo.done, undo.kept_copies), (0, 1));
+            assert!(other.path().join("tree/a.txt").exists());
+        }
+    }
+}

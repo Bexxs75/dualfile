@@ -1,11 +1,13 @@
 import { createCommands } from "../app/commands";
+import { searchBlock } from "../app/search";
 import { CommandPalette } from "./CommandPalette";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ToolbarButtons } from "./ToolbarButtons";
 import { SimilarDialog } from "./dialogs/SimilarDialog";
 import { UsageDialog, DupesDialog } from "./dialogs/SpaceDialogs";
 import { useAppState, useController, useT } from "../app/context";
 import { activeTabOf } from "../app/state";
-import { isArchivePath, parseRemotePath } from "../state/paths";
+import { isArchivePath, isSearchPath, parseRemotePath } from "../state/paths";
 import { Icon, type IconName } from "./Icon";
 import { TerminalShortcutHint } from "./ShortcutHint";
 import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
@@ -13,6 +15,7 @@ import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
 export function Toolbar() {
   const [space, setSpace] = useState<{ kind: "usage" | "dupes" | "similar"; root: string } | null>(null);
   const state = useAppState(state => state);
+  const bar = useRef<HTMLDivElement>(null);
   const [palette, setPalette] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   const path = useAppState(state => activeTabOf(state, state.active).path);
@@ -51,9 +54,12 @@ export function Toolbar() {
   const tool = (id: string): HeaderMenuItem => {
     const command = commands.find(c => c.id === id)!;
     return { label: command.title, icon: command.icon, hint: command.shortcut, action: command.execute,
-      disabled: !command.enabled(state), reason: tr(isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select") };
+      disabled: !command.enabled(state), reason: tr((id === "search" && searchBlock(path)) || (isSearchPath(path) ? "search.reasonReadonly" : isArchivePath(path) ? "menu.reason.archive" : "menu.reason.select")) };
   };
   const tools: HeaderMenuItem[] = [
+    { kind: "heading", label: tr("palette.tools") }, ...commands.filter(c => c.group === "tools").map(c => tool(c.id)),
+    { label: tr("tools.manage"), icon: "settings", action: () => void controller.openSettings("werkzeuge") }, { kind: "separator" },
+    tool("search"), { kind: "separator" },
     { kind: "heading", label: tr("menu.analyze") }, ...["usage", "dupes", "similar"].map(tool),
     { kind: "separator" }, { kind: "heading", label: tr("menu.edit") }, ...["multiRename", "sortRules", "compareDirs"].map(tool),
     { kind: "separator" }, tool("history"),
@@ -73,14 +79,15 @@ export function Toolbar() {
   }, [state.active]);
   const iconButton = (icon: IconName, label: string, title: string, action: () => void, pressed?: boolean) => <button type="button" className="header-icon" onMouseDown={e => e.preventDefault()} aria-label={label} title={title} aria-pressed={pressed} onClick={action}><Icon name={icon} /></button>;
   return <>
-    <div className="bar header-toolbar bg-surface border-line" role="toolbar" aria-label={tr("ui.toolbar")}>
-      <span className="brand text-muted"><Icon name="columns" />{tr("app.title")}</span>
+    <div ref={bar} className="bar header-toolbar bg-surface border-line" role="toolbar" aria-label={tr("ui.toolbar")}>
+      <span className="brand text-muted"><Icon name="columns" /><span>{tr("app.title")}</span></span>
       {iconButton("sidebar", tr("sidebar.toggle"), tr("sidebar.toggle"), () => controller.command("toggleSidebar"), state.settings.sidebarMode !== "hidden")}
       {iconButton("hidden", tr("menu.view.hidden"), tr("tip.hidden"), () => controller.command("toggleHidden"), showHidden)}
       {iconButton("swap", tr("menu.view.swapPanes"), tr("tip.swapPanes"), () => controller.command("swapPanes"))}
       {iconButton("preview", tr("menu.view.quickView"), tr("tip.quickView"), () => controller.command("quickView"), quickView)}
       <TerminalShortcutHint>{iconButton("terminal", tr("menu.view.terminal"), tr("hint.terminal.title"), () => controller.command("terminal"), terminal)}</TerminalShortcutHint>
       <HeaderMenu label={tr("header.tools")} items={tools}><Icon name="tools" />{tr("header.tools")}</HeaderMenu>
+      <ToolbarButtons commands={commands} bar={bar} />
       <button type="button" className="command-placeholder" onClick={openPalette} aria-haspopup="dialog" aria-expanded={palette}><Icon name="search" /><span>{tr("header.command")}</span><kbd>{tr("header.commandKey")}</kbd></button>
       <span className="sp" />
       <HeaderMenu className="connections-menu" label={`${connectionLabel}${connectionState ? ` · ${connectionState}` : ""}`} title={`${connectionLabel}${connectionState ? ` · ${connectionState}` : ""} (Ctrl+N)`} items={connectionItems}>

@@ -36,6 +36,7 @@ import { ContextMenu } from "./components/ContextMenu";
 import { DragHint } from "./components/DragHint";
 import { FKeys } from "./components/FKeys";
 import { TerminalPanel } from "./components/TerminalPanel";
+import { realFolder } from "./app/search";
 import { activeTabOf } from "./app/state";
 import { JobsPanel } from "./components/JobsPanel";
 import { NoticeBar } from "./components/NoticeBar";
@@ -83,7 +84,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "connections" ? <ConnectionsDialog entry={dialog.entry} api={api} onClose={() => controller.closeDialog()} /> : null}
       {dialog?.kind === "whatsNew" ? <WhatsNewDialog versions={dialog.versions} /> : null}
       {dialog?.kind === "log" ? <LogDialog /> : null}
-      {dialog?.kind === "search" ? <SearchDialog w={dialog.w} /> : null}
+      {dialog?.kind === "search" ? <SearchDialog w={dialog.w} from={dialog.from} /> : null}
       {dialog?.kind === "bookmark" ? <BookmarkDialog path={dialog.path} /> : null}
       {lister ? <Lister w={lister.w} /> : null}
       {compare ? <CompareDialog session={compare} /> : null}
@@ -101,7 +102,7 @@ function Shell({ api }: { api: DualfileApi }) {
   const tr = useT();
   const language = useLanguage();
   const terminal = useAppState(state => state.terminal);
-  const terminalCwd = useAppState(state => activeTabOf(state, state.active).path);
+  const terminalCwd = useAppState(state => realFolder(state, activeTabOf(state, state.active).path));
   const phase = useAppState((state) => state.phase);
   const theme = useAppState((state) => state.settings.theme);
   const accentAutomatic = useAppState((state) => state.settings.accentAutomatic);

@@ -744,3 +744,20 @@ test("WebDAV folder undo is unavailable even when empty", async () => {
   expect((await api.undoRun(entry.id)).ok).toBe(false);
   expect(await names(api, c.root)).toContain("keep");
 });
+
+test("uploads to WebDAV and FTP cannot be undone, the file stays", async () => {
+  for (const server of [
+    profile({ host: "demo-webdav", protocol: "webdav", tls: "explicit", port: 443, share: "/" }),
+    profile({ host: "demo-ftp", protocol: "ftps", tls: "explicit", port: 21 }),
+  ]) {
+    const { api, scheduler } = setup();
+    const c = await connect(api, server);
+    const folder = `${c.root}${server.protocol === "webdav" ? "projekte" : "upload"}`;
+    await api.copy([`${HOME}/Dokumente/notizen.txt`], folder);
+    await scheduler.runAll();
+    const entry = (await api.undoList())[0]!;
+    expect(entry).toMatchObject({ kind: "copy", blocked: "noRevision" });
+    expect((await api.undoRun(entry.id)).ok).toBe(false);
+    expect(await names(api, folder)).toContain("notizen.txt");
+  }
+});

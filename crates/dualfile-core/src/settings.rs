@@ -22,9 +22,10 @@ static REPORTED: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, u64>>> =
 /// Version 7 added the thumbnail settings (`thumb_*`).
 /// Version 8 added the exclusion rules.
 /// Version 9 added the sort rules.
+/// Version 10 added the external tools and the toolbar buttons.
 /// Older files load unchanged with empty lists and are rewritten as the current version on
 /// the next save.
-pub const SETTINGS_VERSION: u32 = 9;
+pub const SETTINGS_VERSION: u32 = 10;
 /// Choices for `thumb_size` (small, medium, large).
 pub const THUMB_SIZES: [&str; 3] = ["s", "m", "l"];
 /// Allowed values of `thumb_max_file_mb`: the largest image file read for a thumbnail.
@@ -105,6 +106,34 @@ impl SavedFilter {
 pub fn valid_saved_filters(filters: &[SavedFilter]) -> bool {
     let mut ids = std::collections::HashSet::new();
     filters.len() <= 50 && filters.iter().all(|f| f.is_valid() && ids.insert(&f.id))
+}
+
+pub const MAX_TOOLBAR_BUTTONS: usize = 20;
+/// Own toolbar button; the position in the list is the position in the toolbar. An empty
+/// `text` shows the translated command title. Unknown commands and icons are valid, the UI
+/// shows a placeholder for them.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolbarButton {
+    pub command: String,
+    pub text: String,
+    pub icon: String,
+}
+impl ToolbarButton {
+    /// `command` may hold a bookmark path, so line breaks are allowed there. The UI applies the
+    /// same rule (`validCommandId`), otherwise one button would block saving all settings.
+    pub fn is_valid(&self) -> bool {
+        !self.command.is_empty()
+            && self.command.len() <= 4200
+            && !self.command.contains('\0')
+            && self.text.chars().count() <= 40
+            && !self.text.chars().any(char::is_control)
+            && (1..=32).contains(&self.icon.len())
+            && self.icon.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+}
+pub fn valid_toolbar_buttons(buttons: &[ToolbarButton]) -> bool {
+    buttons.len() <= MAX_TOOLBAR_BUTTONS && buttons.iter().all(ToolbarButton::is_valid)
 }
 
 /// Window size in logical pixels; 0 x 0 stands for "none".
@@ -198,6 +227,8 @@ pub struct Settings {
     pub exclusions: crate::exclude::ExclusionSettings,
     pub sort: crate::sort::SortSettings,
     pub saved_filters: Vec<SavedFilter>,
+    pub external_tools: Vec<crate::external_tool::ExternalTool>,
+    pub toolbar_buttons: Vec<ToolbarButton>,
     pub bookmarks: Vec<Bookmark>,
     pub session: Session,
     /// Server connection profiles. They hold no password; secrets live in the keychain or
@@ -280,6 +311,8 @@ impl Default for Settings {
             exclusions: Default::default(),
             sort: Default::default(),
             saved_filters: vec![],
+            external_tools: vec![],
+            toolbar_buttons: vec![],
             bookmarks: vec![],
             session: Session::default(),
             connections: vec![],
@@ -455,6 +488,29 @@ fn migrate_v0(obj: &mut serde_json::Map<String, serde_json::Value>) {
         }
     }
     obj.insert("version".into(), json!(1));
+}
+
+/// Drops only broken entries; a missing field is an empty list without a notice.
+fn load_toolbar_buttons(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    fixes: &mut Vec<String>,
+) -> Vec<ToolbarButton> {
+    let Some(value) = obj.remove("toolbar_buttons") else {
+        return Vec::new();
+    };
+    let items = value.as_array().cloned();
+    let total = items.as_ref().map(Vec::len);
+    let buttons: Vec<_> = items
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<ToolbarButton>(item).ok())
+        .filter(ToolbarButton::is_valid)
+        .take(MAX_TOOLBAR_BUTTONS)
+        .collect();
+    if total != Some(buttons.len()) {
+        fixes.push("toolbar_buttons".into());
+    }
+    buttons
 }
 
 /// Liest ein Feld; fehlt es, gilt der Standardwert ohne Meldung, hat es den
@@ -722,6 +778,14 @@ pub fn load_with_diagnostics(
             sort
         }),
         saved_filters: load_saved_filters(&mut obj, &mut fixes),
+        external_tools: obj.remove("external_tools").map_or_else(Vec::new, |value| {
+            let (tools, repaired) = crate::external_tool::repair_tools(value);
+            if repaired {
+                fixes.push("external_tools".into());
+            }
+            tools
+        }),
+        toolbar_buttons: load_toolbar_buttons(&mut obj, &mut fixes),
         bookmarks: field(&mut obj, "bookmarks", d.bookmarks.clone(), &mut fixes),
         session: field(&mut obj, "session", d.session.clone(), &mut fixes),
         connections: Vec::new(),
@@ -1161,15 +1225,101 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), r#"{"version":8}"#).unwrap();
         let (settings, outcome) = load(dir.path());
-        assert!(matches!(outcome, LoadOutcome::Migrated { from: 8, to: 9 }));
+        assert!(matches!(outcome, LoadOutcome::Migrated { from: 8, to: 10 }));
         assert!(settings.sort.rules.is_empty());
+    }
+
+    #[test]
+    fn external_tools_migrate_from_version_9_and_survive_a_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":9,"theme":"papier"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 9, to: 10 });
+        assert!(settings.external_tools.is_empty() && settings.theme == "papier");
+        settings.external_tools = vec![crate::external_tool::ExternalTool {
+            id: "a".into(),
+            name: "Vergleich".into(),
+            program: "bcompare".into(),
+            args: vec!["%fl".into(), "%fr".into()],
+            shortcut: "F3".into(),
+        }];
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()), (settings, LoadOutcome::Loaded));
+        write(
+            dir.path(),
+            r#"{"version":10,"theme":"papier","external_tools":[{"id":"a"}]}"#,
+        );
+        let (settings, outcome) = load(dir.path());
+        assert!(settings.external_tools.is_empty() && settings.theme == "papier");
+        assert!(
+            matches!(outcome, LoadOutcome::Repaired(ref f) if f.contains(&"external_tools".into()))
+        );
+    }
+
+    #[test]
+    fn toolbar_buttons_migrate_roundtrip_and_repair() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":9,"theme":"papier"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 9, to: 10 });
+        assert!(settings.toolbar_buttons.is_empty());
+        let button = |command: &str| ToolbarButton {
+            command: command.into(),
+            text: "Bauen".into(),
+            icon: "tools".into(),
+        };
+        // Line breaks are legal in bookmark paths; unknown commands are kept.
+        settings.toolbar_buttons = vec![button("bookmark:/tmp/a\nb"), button("tool:gone")];
+        assert!(valid_toolbar_buttons(&settings.toolbar_buttons));
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()), (settings, LoadOutcome::Loaded));
+
+        let good = json!({"command":"copy","text":"","icon":"copy"});
+        let bad = |key: &str, value: serde_json::Value| {
+            let mut item = good.clone();
+            item[key] = value;
+            item
+        };
+        for broken in [
+            bad("command", json!("")),
+            bad("command", json!("a\u{0}b")),
+            bad("command", json!("ä".repeat(2101))),
+            bad("text", json!("x".repeat(41))),
+            bad("text", json!("a\nb")),
+            bad("icon", json!("")),
+            bad("icon", json!("../x")),
+            bad("extra", json!(1)),
+            json!(7),
+        ] {
+            write(
+                dir.path(),
+                &json!({"version":SETTINGS_VERSION,"toolbar_buttons":[broken,good.clone()]})
+                    .to_string(),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert_eq!(settings.toolbar_buttons.len(), 1, "{broken}");
+            assert_eq!(settings.toolbar_buttons[0].command, "copy");
+            assert!(
+                matches!(outcome, LoadOutcome::Repaired(ref f) if f.contains(&"toolbar_buttons".into()))
+            );
+        }
+        for (value, kept) in [(json!(vec![good.clone(); 21]), 20), (json!({}), 0)] {
+            write(
+                dir.path(),
+                &json!({"version":SETTINGS_VERSION,"toolbar_buttons":value}).to_string(),
+            );
+            let (settings, outcome) = load(dir.path());
+            assert_eq!(settings.toolbar_buttons.len(), kept);
+            assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        }
     }
 
     #[test]
     fn saved_filters_default_roundtrip_and_repairs() {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":9}"#);
+        write(dir.path(), r#"{"version":10}"#);
         let (settings, outcome) = load(dir.path());
         assert!(settings.saved_filters.is_empty());
         assert_eq!(outcome, LoadOutcome::Loaded);
@@ -1272,7 +1422,7 @@ mod tests {
         let legacy: Settings = serde_json::from_str("{}").unwrap();
         assert!(legacy.spring_load);
         assert_eq!(legacy.spring_load_delay_ms, 1250);
-        write(dir.path(), r#"{"version":9}"#);
+        write(dir.path(), r#"{"version":10}"#);
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(settings.spring_load);
@@ -1317,7 +1467,7 @@ mod tests {
     #[test]
     fn parent_entry_and_mount_banner_defaults_and_roundtrips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":9}"#);
+        write(dir.path(), r#"{"version":10}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(settings.show_parent_entry);
         assert!(settings.show_mount_banner);
@@ -1683,12 +1833,12 @@ mod tests {
     #[test]
     fn transfer_review_defaults_repairs_and_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"version":9}"#);
+        write(dir.path(), r#"{"version":10}"#);
         assert_eq!(
             load(dir.path()).0.transfer_review,
             TransferReview::Conflicts
         );
-        write(dir.path(), r#"{"version":9,"transfer_review":"unknown"}"#);
+        write(dir.path(), r#"{"version":10,"transfer_review":"unknown"}"#);
         let (mut settings, outcome) = load(dir.path());
         assert!(matches!(outcome, LoadOutcome::Repaired(_)));
         assert_eq!(settings.transfer_review, TransferReview::Conflicts);
@@ -1787,7 +1937,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r#"{"version":9,"session":{"windows":[{"tabs":[
+            r#"{"version":10,"session":{"windows":[{"tabs":[
             {"path":"/a","lockRoot":""},{"path":"/b","lockRoot":"relative"},{"path":"/c","lockRoot":42},
             {"path":"/d","lockRoot":"/bad\u0000root"}
         ]}]}}"#,
@@ -1807,7 +1957,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r##"{"version":9,"theme":"papier","future_flag":{"a":1},
+            r##"{"version":10,"theme":"papier","future_flag":{"a":1},
                 "bookmarks":[{"name":"x","path":"/x","color":"#112233","order":0,"icon":"star"}],
                 "session":{"windows":[{"tabs":[{"path":"/a","pinned":true}],"zoom":2}],"extra":1}}"##,
         );
@@ -1824,7 +1974,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            r#"{"version":9,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
+            r#"{"version":10,"mirror":true,"keybindings":{"mirror":"Ctrl+M","copy":"F9"}}"#,
         );
         let (s, o) = load(dir.path());
         assert_eq!(o, LoadOutcome::Loaded);
@@ -1854,7 +2004,7 @@ mod tests {
         }
         // Gültige Großschreibung bleibt unverändert.
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r##"{"version":9,"accent":"#AbCdEf"}"##);
+        write(dir.path(), r##"{"version":10,"accent":"#AbCdEf"}"##);
         let (s, o) = load(dir.path());
         assert_eq!((s.accent.as_str(), o), ("#AbCdEf", LoadOutcome::Loaded));
     }
@@ -2438,7 +2588,7 @@ mod sidebar_tests {
     fn discovery_is_opt_in_and_round_trips_without_migration() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!Settings::default().sidebar_discovery);
-        fs::write(dir.path().join("settings.json"), r#"{"version":9}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":10}"#).unwrap();
         let (mut settings, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert!(!settings.sidebar_discovery);
@@ -2460,7 +2610,7 @@ mod sidebar_tests {
     #[test]
     fn old_files_default_silently_and_bad_fields_repair() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("settings.json"), r#"{"version":9}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":10}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.sidebar_mode, "full");
@@ -2496,10 +2646,10 @@ mod sidebar_tests {
         let path = dir.path().join("settings.json");
         fs::write(&path, r#"{"version":8,"tray_enabled":true}"#).unwrap();
         let (s, outcome) = load(dir.path());
-        assert_eq!(outcome, LoadOutcome::Migrated { from: 8, to: 9 });
+        assert_eq!(outcome, LoadOutcome::Migrated { from: 8, to: 10 });
         assert_eq!(s.title_bar, "auto");
         assert!(s.tray_enabled);
-        fs::write(&path, r#"{"version":9,"tray_enabled":true}"#).unwrap();
+        fs::write(&path, r#"{"version":10,"tray_enabled":true}"#).unwrap();
         let (mut s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.title_bar, "auto");
@@ -2510,7 +2660,7 @@ mod sidebar_tests {
             assert_eq!(load(dir.path()).0.title_bar, mode);
         }
         for value in [r#""invalid""#, "3"] {
-            fs::write(&path, format!(r#"{{"version":9,"title_bar":{value}}}"#)).unwrap();
+            fs::write(&path, format!(r#"{{"version":10,"title_bar":{value}}}"#)).unwrap();
             let (s, outcome) = load(dir.path());
             assert_eq!(s.title_bar, "auto");
             assert!(
@@ -2523,7 +2673,7 @@ mod sidebar_tests {
     fn settings_window_size_defaults_and_repairs() {
         let dir = tempfile::tempdir().unwrap();
         // An older file without the fields loads silently with the defaults.
-        fs::write(dir.path().join("settings.json"), r#"{"version":9}"#).unwrap();
+        fs::write(dir.path().join("settings.json"), r#"{"version":10}"#).unwrap();
         let (s, outcome) = load(dir.path());
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(s.settings_window_size_mode, "ask");
@@ -2531,7 +2681,7 @@ mod sidebar_tests {
         // A valid remembered size and mode round-trip.
         fs::write(
             dir.path().join("settings.json"),
-            r#"{"version":9,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
+            r#"{"version":10,"settings_window_size_mode":"always","settings_window_size":{"width":900,"height":700}}"#,
         )
         .unwrap();
         let (s, outcome) = load(dir.path());

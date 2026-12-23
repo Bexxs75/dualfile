@@ -5,6 +5,7 @@ use crate::names::{
 };
 use crate::poison::{CondvarExt, MutexExt};
 use crate::resume::SourceIdentity;
+use crate::safe_remove::{look, look_at, look_source, whole_seconds, Id, Proof, Removal, Seen};
 use crate::vfs::{Entry, EntryKind, ReplaceMode, Scheme, VPath, Vfs, WriteFinish, WriteMode};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -84,6 +85,10 @@ pub struct JobHandle {
     error_resolver: Option<Arc<dyn ErrorResolver>>,
     reviewed: Option<NameProfile>,
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
+    /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
+    moving: bool,
+    /// An undo brings an entry back: also the entry itself must not be a mount by now.
+    restoring: bool,
 }
 impl JobHandle {
     pub fn new(sink: Arc<dyn ProgressSink>) -> Self {
@@ -97,7 +102,15 @@ impl JobHandle {
             error_resolver: None,
             reviewed: None,
             checked_names: None,
+            moving: false,
+            restoring: false,
         }
+    }
+    /// Reads every copy back and compares its checksum.
+    pub fn with_verify(&self, verify: VerifyMode) -> Self {
+        let mut job = self.clone();
+        job.verify = verify;
+        job
     }
     pub fn with_error_resolver(&self, resolver: Option<Arc<dyn ErrorResolver>>) -> Self {
         let mut job = self.clone();
@@ -135,6 +148,11 @@ impl JobHandle {
     /// Absolute counters for read-only scans using this job's existing progress sink.
     pub fn scan_progress(&self, entries: u64, bytes: u64) {
         self.emit(ProgressEvent::ScanProgress { entries, bytes });
+    }
+    #[cfg(test)]
+    pub(crate) fn for_moving(mut self) -> Self {
+        self.moving = true;
+        self
     }
     pub(crate) fn emit(&self, event: ProgressEvent) {
         self.sink.event(event);
@@ -296,7 +314,7 @@ fn retry_io<T>(job: &JobHandle, path: &VPath, mut attempt: impl FnMut() -> Resul
         }
         match attempt() {
             Ok(value) => return Ok(value),
-            Err(error @ Error::Exists(_)) => return Err(error),
+            Err(error @ (Error::Exists(_) | Error::SourceRetained(_))) => return Err(error),
             Err(error) => match job.error_resolver.as_ref().map(|r| r.resolve(path, &error)) {
                 Some(ErrorDecision::Retry) => continue,
                 Some(ErrorDecision::Abort) => {
@@ -315,12 +333,13 @@ pub struct OpReport {
     /// Actual newly created destinations, including conflict-renamed targets.
     pub created: Vec<(VPath, VPath)>,
     /// Successful new remote copies, with the type and size from this transfer.
-    pub remote_created: Vec<(VPath, EntryKind, u64)>,
+    /// New server entries: kind, size and the modification time set by this copy itself.
+    pub remote_created: Vec<(VPath, EntryKind, u64, Option<std::time::SystemTime>)>,
     pub created_dirs: Vec<crate::vfs::CreatedDir>,
     /// Source directories copied successfully (including merges).
     pub copied_dirs: Vec<VPath>,
     /// Source directories removed during a move.
-    pub removed_source_dirs: Vec<VPath>,
+    pub removed_source_dirs: Vec<crate::vfs::RemovedDir>,
     pub name_problem_count: usize,
     pub name_check_incomplete: bool,
     pub name_count_is_lower_bound: bool,
@@ -333,6 +352,12 @@ pub struct OpReport {
     pub skipped: Vec<VPath>,
     pub warnings: Vec<(VPath, String)>,
     pub cancelled: bool,
+    /// Per copied source of a move: what has to be unchanged before it may be removed.
+    pub proofs: HashMap<VPath, Proof>,
+    /// Device and inode of every local file this operation wrote, by its name.
+    pub written: HashMap<VPath, (u64, u64)>,
+    /// New copies of a move whose source could not be removed: these exist in both places.
+    pub kept_copies: Vec<(VPath, VPath)>,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -343,6 +368,21 @@ pub struct NameScan {
     pub incomplete: bool,
     lower_bound: bool,
     dirs: HashMap<VPath, Vec<SourceChild>>,
+}
+
+impl OpReport {
+    fn prove(&mut self, src: &VPath, source: Seen, target: &VPath, seen: Seen, settled: bool) {
+        self.proofs.insert(
+            src.clone(),
+            Proof {
+                source,
+                target: seen,
+                settled,
+                unproven: false,
+                target_path: target.clone(),
+            },
+        );
+    }
 }
 
 impl NameScan {
@@ -614,6 +654,50 @@ fn open_directory_at(
     .map_err(|error| errno_error("Quellordner sicher öffnen", shown, error))
 }
 
+/// The mount an open folder lies in: from `statx`, or where that names none (an old kernel, a
+/// filter) from the kernel's own note about the handle.
+#[cfg(target_os = "linux")]
+fn mount_of(fd: rustix::fd::BorrowedFd<'_>) -> Option<u64> {
+    use rustix::fs::{statx, AtFlags, StatxFlags};
+    use std::os::fd::AsRawFd;
+    #[cfg(test)]
+    let asked = !crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.no_mount_id);
+    #[cfg(not(test))]
+    let asked = true;
+    let stat = statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok();
+    let named = stat.filter(|stat| {
+        asked && StatxFlags::from_bits_truncate(stat.stx_mask).contains(StatxFlags::MNT_ID)
+    });
+    if let Some(stat) = named {
+        return Some(stat.stx_mnt_id);
+    }
+    let note = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
+    let id = note.lines().find_map(|line| line.strip_prefix("mnt_id:"))?;
+    id.trim().parse().ok()
+}
+/// Whether the folder `child` is the root of another mount than the folder that holds it. An
+/// unknown mount counts as another one: a move must not empty what it cannot place.
+///
+/// Only mounts count. A nested Btrfs subvolume that is not mounted separately has its own
+/// device number but belongs to the folder like any other subfolder: as with `mv` its content
+/// is copied, read back and removed file by file with the same proofs as everything else.
+#[cfg(target_os = "linux")]
+fn other_mount(parent: Option<rustix::fd::BorrowedFd<'_>>, child: &rustix::fd::OwnedFd) -> bool {
+    use rustix::fd::AsFd;
+    use rustix::fs::{openat, Mode, OFlags};
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    // From the root of a mount `..` leads out of it.
+    let above = match parent {
+        Some(_) => None,
+        None => openat(child, "..", flags, Mode::empty()).ok(),
+    };
+    let parent = parent.or(above.as_ref().map(AsFd::as_fd));
+    match (parent.and_then(mount_of), mount_of(child.as_fd())) {
+        (Some(parent), Some(child)) => parent != child,
+        _ => true,
+    }
+}
+
 /// What of the source is read once to be carried over to the copy.
 #[derive(Clone, Copy)]
 struct SrcMeta {
@@ -664,19 +748,30 @@ fn origin_stat(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<SrcMeta>
     }
 }
 
-fn origin_read_link(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<String> {
+fn origin_read_link(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<std::ffi::OsString> {
     match origin {
-        Origin::Vfs(_) => sv.read_link(src),
+        Origin::Vfs(_) => sv.read_link(src).map(Into::into),
         #[cfg(target_os = "linux")]
         Origin::Handle { dir, name } => rustix::fs::readlinkat(dir, name, Vec::new())
-            .map(|target| target.to_string_lossy().into_owned())
+            .map(|target| std::os::unix::ffi::OsStringExt::from_vec(target.into_bytes()))
             .map_err(|error| errno_error("Linkziel lesen", src, error)),
     }
 }
 
-fn origin_open_read(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Box<dyn Read + Send>> {
+/// A source reader and, for local sources, a second handle on the very same open file.
+type OpenSource = (Box<dyn Read + Send>, Option<std::fs::File>);
+
+fn origin_look(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Seen> {
     match origin {
-        Origin::Vfs(_) => sv.open_read(src),
+        Origin::Vfs(_) => look(sv, src),
+        #[cfg(target_os = "linux")]
+        Origin::Handle { dir, name } => look_at(dir, name, src),
+    }
+}
+
+fn origin_open_read(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<OpenSource> {
+    match origin {
+        Origin::Vfs(_) => Ok((sv.open_read(src)?, None)),
         #[cfg(target_os = "linux")]
         Origin::Handle { dir, name } => {
             use rustix::fs::{fstat, openat, FileType, Mode, OFlags};
@@ -690,7 +785,11 @@ fn origin_open_read(origin: Origin<'_>, sv: &dyn Vfs, src: &VPath) -> Result<Box
             .map_err(|error| errno_error("Datei öffnen", src, error))?;
             let stat = fstat(&fd).map_err(|error| errno_error("Datei öffnen", src, error))?;
             match FileType::from_raw_mode(stat.st_mode as _) {
-                FileType::RegularFile => Ok(Box::new(std::fs::File::from(fd))),
+                FileType::RegularFile => {
+                    let file = std::fs::File::from(fd);
+                    let handle = file.try_clone().ok();
+                    Ok((Box::new(file), handle))
+                }
                 FileType::Directory => Err(Error::IsADirectory(src.path().to_path_buf())),
                 _ => Err(Error::InvalidPath(
                     "Der Quelleneintrag wurde während des Kopierens ausgetauscht".into(),
@@ -706,21 +805,21 @@ fn origin_open_read_from(
     sv: &dyn Vfs,
     src: &VPath,
     offset: u64,
-) -> Result<Box<dyn Read + Send>> {
+) -> Result<OpenSource> {
     if offset == 0 {
         return origin_open_read(origin, sv, src);
     }
     match origin {
-        Origin::Vfs(_) => sv.open_read_from(src, offset),
+        Origin::Vfs(_) => Ok((sv.open_read_from(src, offset)?, None)),
         #[cfg(target_os = "linux")]
         Origin::Handle { .. } => {
-            let mut reader = origin_open_read(origin, sv, src)?;
+            let (mut reader, handle) = origin_open_read(origin, sv, src)?;
             let skipped = std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink())
                 .map_err(|e| crate::error::from_io("Datei lesen", src.path(), e))?;
             if skipped != offset {
                 return Err(Error::SizeMismatch(src.path().to_path_buf()));
             }
-            Ok(reader)
+            Ok((reader, handle))
         }
     }
 }
@@ -1252,10 +1351,11 @@ fn copy_one_inner(
     }
     report.replaced |= replace;
     if existing.is_none() {
-        if target.scheme().is_server() {
+        // A file is recorded by `copy_file`, which knows the time it has set.
+        if target.scheme().is_server() && entry_kind != EntryKind::File {
             report
                 .remote_created
-                .push((target.clone(), entry_kind, entry_size));
+                .push((target.clone(), entry_kind, entry_size, None));
         }
         report.created.push((src.clone(), target));
     }
@@ -1319,6 +1419,18 @@ fn copy_dir(
     #[cfg(target_os = "linux")]
     let handle = match origin {
         Origin::Handle { dir, name } => match open_directory_at(dir, name, src) {
+            // A move takes nothing out of another drive that is mounted inside the folder.
+            // The chosen entry itself is named from the root, not from its parent; what the
+            // user chose may be a mount, what an undo brings back was never one.
+            Ok(handle)
+                if job.moving
+                    && match name.is_relative() {
+                        true => other_mount(Some(dir), &handle),
+                        false => job.restoring && other_mount(None, &handle),
+                    } =>
+            {
+                return Err((src.clone(), Error::MountPoint(src.path().into())));
+            }
             Ok(handle) => Some(handle),
             Err(error) => {
                 return Err((src.clone(), error));
@@ -1430,6 +1542,20 @@ fn copy_dir(
     if created_dir {
         preserve_metadata(dv, target, source_mode, source_modified, report);
     }
+    if job.moving {
+        #[cfg(target_os = "linux")]
+        let source = match &handle {
+            Some(handle) => Id::of(handle).map(Seen::Local),
+            None => look(sv, src).ok(),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let source = look(sv, src).ok();
+        // On a server the name may lead to something else by now.
+        let source = source.filter(Seen::is_dir);
+        if let (Some(source), Some(seen)) = (source, look(dv, target).ok().filter(Seen::is_dir)) {
+            report.prove(src, source, target, seen, true);
+        }
+    }
     Ok(true)
 }
 
@@ -1453,7 +1579,7 @@ fn copy_symlink(
             return Err((src.clone(), e));
         }
     };
-    if !sv.is_local() && !archive_link_is_safe(&link) {
+    if !sv.is_local() && !link.to_str().is_some_and(archive_link_is_safe) {
         // Never create a link from an archive that could point out of the copied tree.
         report.skipped.push(src.clone());
         report.warnings.push((
@@ -1466,8 +1592,27 @@ fn copy_symlink(
     if replace {
         return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
     }
-    if let Err(e) = dv.create_symlink(&link, target) {
+    let source = job
+        .moving
+        .then(|| origin_look(origin, sv, src).ok())
+        .flatten();
+    let created = if dv.is_local() {
+        // Link targets are bytes, not necessarily text.
+        std::os::unix::fs::symlink(&link, target.path())
+            .map_err(|e| crate::error::from_io("Link anlegen", target.path(), e))
+    } else {
+        link.to_str()
+            .ok_or_else(|| Error::LinkTargetUnsupported(src.path().to_path_buf()))
+            .and_then(|link| dv.create_symlink(link, target))
+    };
+    if let Err(e) = created {
         return Err((target.clone(), e));
+    }
+    // A link swapped after it was read shows another target here than on the copy.
+    if let Some((source, seen)) = source.zip(look(dv, target).ok()) {
+        if source.link_text() == seen.link_text() {
+            report.prove(src, source, target, seen, true);
+        }
     }
     Ok(true)
 }
@@ -1523,14 +1668,35 @@ fn copy_file(
             }
         },
     };
-    let hashing = job.verify == VerifyMode::Sha256;
+    // A move deletes the source afterwards, so what arrived is always read once more.
+    let hashing = job.verify == VerifyMode::Sha256 || job.moving;
     let mut digest = Sha256::new();
-    let mut input = match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
-        Ok(v) => v,
-        Err(e) => {
-            return Err((src.clone(), e));
-        }
+    // Without a handle the state has to be known before the first byte is requested.
+    let before_open = (job.moving && !sv.is_local())
+        .then(|| look_source(sv, src).ok())
+        .flatten();
+    let (mut input, handle) =
+        match origin_open_read_from(origin, sv, src, if hashing { 0 } else { start }) {
+            Ok(v) => v,
+            Err(e) => {
+                return Err((src.clone(), e));
+            }
+        };
+    let source_seen = || match &handle {
+        Some(file) => Id::of(file).map(Seen::Local),
+        None if sv.is_local() => None,
+        None => look_source(sv, src).ok(),
     };
+    let before = match &handle {
+        Some(_) if job.moving => source_seen(),
+        _ => before_open,
+    };
+    #[cfg(test)]
+    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.reading.clone()) {
+        hook(src);
+    }
+    // Asked now: a change in the same tick could also hit what has already been read.
+    let settled = !matches!(&before, Some(Seen::Local(id)) if !id.settled());
     // A non-local source (a server or plugin) could advertise one size and then stream an
     // arbitrarily long body, filling the destination through the staging file before the
     // post-copy size check runs. Cap the reader at the advertised length plus one byte: the
@@ -1583,12 +1749,17 @@ fn copy_file(
             }
         }
     }
+    // Reading the copy back needs its own transfer on a server.
+    drop(input);
     let verify = !(sv.is_local() && dv.is_local());
     // A source that is not a plain local file must deliver exactly the size it reported
     // (a move deletes the source afterwards); checked before the copy becomes visible.
     if !sv.is_local() && copied != entry_size {
         return Err((src.clone(), Error::SizeMismatch(src.path().to_path_buf())));
     }
+    let source = before.filter(|before| source_seen().as_ref() == Some(before));
+    // Before publishing: set later, the time could hide a foreign change or mark a foreign file.
+    let own_time = source_modified.filter(|time| output.set_modified(*time).is_ok());
     if let Err(e) = output.commit() {
         drop(output);
         if matches!(e, Error::Exists(_)) && retries < 5 {
@@ -1608,6 +1779,10 @@ fn copy_file(
         }
         return Ok(false);
     }
+    // From here on the name leads to a file of this job, proven or not.
+    if let Some(id) = output.handle().filter(|_| dv.is_local()).and_then(Id::of) {
+        report.written.insert(target.clone(), id.inode());
+    }
     if verify && !hashing {
         match dv.stat(target) {
             Ok(written) if written.size == copied => {}
@@ -1622,9 +1797,48 @@ fn copy_file(
             }
         }
     }
+    #[cfg(test)]
+    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
+        hook(target);
+    }
+    #[cfg(test)]
+    let source_mode = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.mode.or(source_mode));
+    let modified = source_modified.filter(|_| own_time.is_none());
+    // A local copy is read through its handle, so its attributes come first and nothing set
+    // later can hide a change. Elsewhere the copy is read by name, which the mode of the
+    // source may forbid to the user who now owns it; there the attributes come last.
+    let by_handle = dv.is_local() && output.handle().is_some();
+    if by_handle {
+        preserve_metadata(dv, target, source_mode, modified, report);
+    }
+    // What the name leads to while its content is read; a move needs it unchanged afterwards.
+    let state = || -> Option<(Seen, Option<String>)> {
+        if dv.is_local() {
+            let id = output.handle().and_then(Id::of)?;
+            Some((Seen::Local(id), None))
+        } else {
+            Some((look(dv, target).ok()?, dv.change_tag(target).ok()?))
+        }
+    };
+    let mut seen = None;
+    let mut unsettled = false;
     if hashing {
+        // Read only now: a change hidden behind the attributes set above, or a foreign file
+        // that got them, shows in the content.
+        let before = job.moving.then(&state).flatten();
+        // A later change in the same tick as our own last one would leave no trace. Waiting
+        // for the next tick takes up to 10 ms a file; a small local source is cheaper to
+        // compare once more before it goes, if its copy can be opened for that.
+        unsettled = matches!(&before, Some((Seen::Local(id), _)) if {
+            let wait = !sv.is_local() || copied > 1 << 20 || !id.owner_reads();
+            !id.past_its_tick(wait)
+        });
         let result = (|| -> Result<()> {
-            let mut reader = dv.open_read(target)?;
+            let mut reader: Box<dyn Read + '_> = match output.handle().filter(|_| dv.is_local()) {
+                // The written file itself, whatever its name leads to by now.
+                Some(file) => Box::new(crate::safe_remove::FromStart::new(file)),
+                None => dv.open_read(target)?,
+            };
             let mut actual = Sha256::new();
             let mut checked = 0;
             loop {
@@ -1645,6 +1859,9 @@ fn copy_file(
                     total_bytes: copied.saturating_mul(2),
                 });
             }
+            if checked != copied {
+                return Err(Error::SizeMismatch(target.path().to_path_buf()));
+            }
             if digest.finalize() != actual.finalize() {
                 return Err(Error::VerifyFailed);
             }
@@ -1658,8 +1875,49 @@ fn copy_file(
             }
             return Ok(false);
         }
+        seen = before
+            .filter(|before| state().as_ref() == Some(before))
+            .map(|(seen, _)| seen);
     }
-    preserve_metadata(dv, target, source_mode, source_modified, report);
+    if !by_handle {
+        preserve_metadata(dv, target, source_mode, modified, report);
+        // With a time of our own nothing but the mode has changed; without one the content
+        // is compared again before the source goes.
+        seen = seen.and_then(|read| {
+            let (now, _) = state()?;
+            (own_time.is_none() || now == read).then_some(now)
+        });
+    }
+    if let Some(file) = output.handle().filter(|_| by_handle) {
+        // The name may lead elsewhere by now; what lies there is not this copy.
+        if !crate::safe_remove::names(target.path(), file) {
+            let changed = Error::ChangedSincePlan(target.path().to_path_buf());
+            return Err((target.clone(), changed));
+        }
+    }
+    if !replace && target.scheme().is_server() {
+        // Only content that was read back ties the file on the server to this upload.
+        let own_time = own_time.filter(|_| hashing);
+        let created = (target.clone(), EntryKind::File, copied, own_time);
+        report.remote_created.push(created);
+    }
+    if let Some(source) = source {
+        let own_time = own_time.and_then(whole_seconds);
+        let unproven = unsettled
+            || matches!(&seen, Some(Seen::Remote { modified, .. })
+            if own_time.is_none() || modified.and_then(whole_seconds) != own_time);
+        let size = match &seen {
+            Some(Seen::Local(id)) => Some(id.size()),
+            Some(Seen::Remote { size, .. }) => Some(*size),
+            _ => None,
+        };
+        if let Some(target_seen) = seen.filter(|_| size == Some(copied)) {
+            report.prove(src, source, target, target_seen, settled);
+            if let Some(proof) = report.proofs.get_mut(src) {
+                proof.unproven = unproven;
+            }
+        }
+    }
 
     Ok(true)
 }
@@ -1699,6 +1957,9 @@ pub fn move_with_strategy(
     if sv.is_read_only() || dv.is_read_only() {
         return reject_read_only(sources, job);
     }
+    let mut job = job.clone();
+    job.moving = true;
+    let job = &job;
     let mut report = OpReport::default();
     for src in sources {
         if job.checkpoint() {
@@ -1754,121 +2015,262 @@ pub fn move_with_strategy(
             }
         }
         let copied = copy(sv, std::slice::from_ref(src), dv, dir, resolver, job);
-        let complete_copy = copied.failed.is_empty();
-        let skipped_copy = !copied.skipped.is_empty();
-        report.replaced |= copied.replaced;
-        report.created_dirs.extend(copied.created_dirs);
-        let done_start = report.done.len();
-        let retained_paths = copied
-            .failed
-            .iter()
-            .map(|(path, _)| path.clone())
-            .chain(copied.skipped.iter().cloned())
-            .collect::<Vec<_>>();
-        report.failed.extend(copied.failed);
-        report.skipped.extend(copied.skipped);
-        report.warnings.extend(copied.warnings);
-        report.cancelled |= copied.cancelled;
-        // A partial directory copy is safe to keep, but is not enough evidence to
-        // remove any part of its source tree.
-        if copied.cancelled
-            || (job.verify == VerifyMode::Sha256 && (!complete_copy || skipped_copy))
-        {
-            continue;
-        }
-        // Skipped paths need the same ancestor protection as failed copies.
-        if !complete_copy || skipped_copy || job.checked_names.is_some() {
-            remove_successful_parts(sv, &copied.done, &retained_paths, job, &mut report);
-        } else if !copied.done.is_empty() {
-            let mut removed = Vec::new();
-            if let Err(e) = remove_tree(sv, src, job, &mut report, &mut removed) {
-                report.done.extend(removed);
-                failed(&mut report, src, e, job);
-                report.cancelled |= job.is_cancelled();
-            } else {
-                report.removed_source_dirs.extend(copied.copied_dirs);
-                report.done.push(src.clone());
-            }
-        }
-        report
-            .created
-            .extend(copied.created.into_iter().filter(|(source, _)| {
-                report.done[done_start..]
-                    .iter()
-                    .any(|done| source.path().starts_with(done.path()))
-            }));
+        remove_copied(sv, dv, src, copied, job, &mut report);
     }
     report
 }
-fn remove_successful_parts(
-    v: &dyn Vfs,
-    done: &[VPath],
-    bad_paths: &[VPath],
+/// Brings a moved entry back under its old name `dst`, which may be on another drive: the same
+/// copy, read-back and proven removal as a move, and never a replacement. `earlier` holds the
+/// proofs of a previous attempt: what that one copied is not copied again, only removed once
+/// both sides are compared anew. Nothing is ever deleted at `dst`. The proofs of this attempt
+/// are in the report, also for a copy it wrote without being able to prove it.
+pub(crate) fn move_as(
+    sv: &dyn Vfs,
+    src: &VPath,
+    dv: &dyn Vfs,
+    dst: &VPath,
+    earlier: &HashMap<VPath, Proof>,
+    job: &JobHandle,
+) -> OpReport {
+    if sv.is_read_only() || dv.is_read_only() {
+        return reject_read_only(std::slice::from_ref(src), job);
+    }
+    let mut job = job.clone();
+    job.moving = true;
+    job.restoring = true;
+    let job = &job;
+    let mut report = OpReport::default();
+    if let Some(error) = dst
+        .parent()
+        .and_then(|parent| source_destination_error(src, &parent))
+    {
+        failed(&mut report, src, error, job);
+        return report;
+    }
+    let mut copied = OpReport::default();
+    // No resolver: whatever lies at a name is skipped, never replaced.
+    copy_one(sv, src, dv, dst, None, job, &mut copied);
+    let mut known = Vec::new();
+    copied.skipped.retain(|path| {
+        let proof = earlier.get(path).filter(|proof| !proof.source.is_dir());
+        if let Some(proof) = proof {
+            copied
+                .proofs
+                .insert(path.clone(), again(sv, dv, path, proof));
+            known.push(path.clone());
+        }
+        proof.is_none()
+    });
+    // Files before the folders that hold them.
+    known.append(&mut copied.done);
+    copied.done = known;
+    report.proofs = copied.proofs.clone();
+    // A copy without proof (its check was cancelled, or its source changed meanwhile) stays.
+    // It is this job's own file, so the next attempt compares it instead of skipping it.
+    for (target, inode) in &copied.written {
+        let rest = target.path().strip_prefix(dst.path()).ok();
+        let source = rest.and_then(|rest| match rest.as_os_str().is_empty() {
+            true => Some(src.clone()),
+            false => VPath::local(src.path().join(rest)).ok(),
+        });
+        let Some(source) = source.filter(|source| !report.proofs.contains_key(source)) else {
+            continue;
+        };
+        if let (Ok(seen), Ok(Seen::Local(id))) = (look(sv, &source), look(dv, target)) {
+            if id.inode() == *inode {
+                report.proofs.insert(
+                    source,
+                    Proof {
+                        source: seen,
+                        target: Seen::Local(id),
+                        settled: false,
+                        unproven: true,
+                        target_path: target.clone(),
+                    },
+                );
+            }
+        }
+    }
+    remove_copied(sv, dv, src, copied, job, &mut report);
+    report
+}
+/// The proof of an earlier attempt, for a file that is still the one that attempt wrote: both
+/// sides as they are now, to be compared byte by byte before the source goes. They may have
+/// changed alike since.
+fn again(sv: &dyn Vfs, dv: &dyn Vfs, source: &VPath, earlier: &Proof) -> Proof {
+    let target = &earlier.target_path;
+    match (&earlier.target, look(dv, target), look(sv, source)) {
+        (Seen::Local(was), Ok(Seen::Local(now)), Ok(seen)) if was.inode() == now.inode() => Proof {
+            source: seen,
+            target: Seen::Local(now),
+            settled: false,
+            unproven: true,
+            target_path: target.clone(),
+        },
+        _ => earlier.clone(),
+    }
+}
+
+/// Second half of a move by copy: removes what `copied` proves and takes over its outcome.
+fn remove_copied(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    src: &VPath,
+    copied: OpReport,
     job: &JobHandle,
     report: &mut OpReport,
 ) {
-    for path in done {
+    let complete_copy = copied.failed.is_empty();
+    let skipped_copy = !copied.skipped.is_empty();
+    report.replaced |= copied.replaced;
+    let done_start = report.done.len();
+    let retained_paths = copied
+        .failed
+        .iter()
+        .map(|(path, _)| path.clone())
+        .chain(copied.skipped.iter().cloned())
+        .collect::<Vec<_>>();
+    report.failed.extend(copied.failed);
+    report.skipped.extend(copied.skipped);
+    report.warnings.extend(copied.warnings);
+    report.cancelled |= copied.cancelled;
+    // A partial directory copy is safe to keep, but is not enough evidence to
+    // remove any part of its source tree.
+    if !copied.cancelled && (job.verify != VerifyMode::Sha256 || (complete_copy && !skipped_copy)) {
+        // Skipped paths need the same ancestor protection as failed copies.
+        let parts = MovedParts {
+            root: src,
+            done: &copied.done,
+            bad_paths: &retained_paths,
+            proofs: &copied.proofs,
+        };
+        remove_successful_parts(sv, dv, &parts, job, report);
+        // A completely moved source counts as one item.
+        if complete_copy
+            && !skipped_copy
+            && job.checked_names.is_none()
+            && report.done[done_start..].contains(src)
+        {
+            report.done.truncate(done_start);
+            report.done.push(src.clone());
+        }
+    }
+    let removed = &report.done[done_start..];
+    let left = |source: &VPath| !left_its_place(source, removed);
+    // Also a replaced file, which is not among the new ones, lies in both places now.
+    let folders: std::collections::HashSet<_> = copied.copied_dirs.iter().collect();
+    if copied
+        .done
+        .iter()
+        .any(|source| !folders.contains(source) && left(source))
+    {
+        report.warnings.push((src.clone(), "partlyMoved".into()));
+    }
+    let kept = kept_copies(&copied.created, &copied.created_dirs, removed);
+    report.kept_copies.extend(kept);
+    let moved = copied
+        .created
+        .into_iter()
+        .filter(|(source, _)| !left(source));
+    report.created.extend(moved);
+    report.created_dirs.extend(copied.created_dirs);
+}
+fn left_its_place(source: &VPath, removed: &[VPath]) -> bool {
+    removed
+        .iter()
+        .any(|done| source.path().starts_with(done.path()))
+}
+/// The new files and links among `created` whose source is not below anything `removed`,
+/// each with that source.
+pub(crate) fn kept_copies(
+    created: &[(VPath, VPath)],
+    created_dirs: &[crate::vfs::CreatedDir],
+    removed: &[VPath],
+) -> Vec<(VPath, VPath)> {
+    let folders: std::collections::HashSet<_> = created_dirs.iter().map(|dir| &dir.path).collect();
+    created
+        .iter()
+        .filter(|(source, target)| !folders.contains(target) && !left_its_place(source, removed))
+        .cloned()
+        .collect()
+}
+/// What copying one moved item left to remove.
+struct MovedParts<'a> {
+    root: &'a VPath,
+    done: &'a [VPath],
+    bad_paths: &'a [VPath],
+    proofs: &'a HashMap<VPath, Proof>,
+}
+/// Removes the copied sources, children before their folders. One mismatch before the first
+/// removal keeps everything; a later one keeps that entry and the folders above it.
+fn remove_successful_parts(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    parts: &MovedParts<'_>,
+    job: &JobHandle,
+    report: &mut OpReport,
+) {
+    let mut kept = parts.bad_paths.to_vec();
+    let mut folders_kept = false;
+    let holds = |kept: &[VPath], path: &VPath| {
+        kept.iter()
+            .any(|bad| bad != path && bad.path().starts_with(path.path()))
+    };
+    let items: Vec<_> = parts
+        .done
+        .iter()
+        .filter(|path| !holds(&kept, path))
+        .map(|path| (path, parts.proofs.get(path)))
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let removal = match Removal::prepare(sv, dv, parts.root, &items, job) {
+        Ok(removal) => removal,
+        Err((path, error)) => {
+            if matches!(error, Error::Cancelled) {
+                report.cancelled = true;
+            } else {
+                failed(report, &path, error, job);
+            }
+            return;
+        }
+    };
+    for (path, proof) in items {
         if job.checkpoint() {
             report.cancelled = true;
             return;
         }
-        let kind = match v.stat(path) {
-            Ok(entry) => entry.kind,
-            Err(_) => continue,
-        };
-        if kind == EntryKind::Dir
-            && bad_paths
-                .iter()
-                .any(|bad| bad.path().starts_with(path.path()))
-        {
+        if holds(&kept, path) {
             continue;
         }
-        if let Err(error) = retry_io(job, path, || v.remove_permanent(path)) {
+        // WebDAV deletes a folder only with everything in it, including what came later.
+        if path.scheme() == Scheme::Webdav && proof.is_some_and(|proof| proof.source.is_dir()) {
+            folders_kept = true;
+            report.done.push(path.clone());
+            continue;
+        }
+        if let Err(error) = retry_io(job, path, || removal.remove(path, proof, job)) {
+            if matches!(error, Error::Cancelled) {
+                report.cancelled = true;
+                return;
+            }
             failed(report, path, error, job);
-            report.cancelled |= job.is_cancelled();
+            kept.push(path.clone());
         } else {
-            if kind == EntryKind::Dir {
-                report.removed_source_dirs.push(path.clone());
+            if let Some(proof) = proof.filter(|proof| proof.source.is_dir()) {
+                report.removed_source_dirs.push(crate::vfs::RemovedDir {
+                    path: path.clone(),
+                    mode: proof.source.mode(),
+                });
             }
             report.done.push(path.clone());
         }
     }
-}
-fn remove_tree(
-    v: &dyn Vfs,
-    p: &VPath,
-    j: &JobHandle,
-    r: &mut OpReport,
-    removed: &mut Vec<VPath>,
-) -> Result<()> {
-    if j.checkpoint() {
-        r.cancelled = true;
-        return Err(Error::Cancelled);
+    if folders_kept && kept.is_empty() {
+        let notice = (parts.root.clone(), "webdavFoldersKept".into());
+        report.warnings.push(notice);
     }
-    let e = retry_io(j, p, || v.stat(p))?;
-    if e.kind == EntryKind::Dir {
-        // A local directory is removed with the standard library's hardened remove_dir_all,
-        // which walks the tree through openat/unlinkat and never follows a directory symlink
-        // swapped in mid-walk (CVE-2022-21658). The manual path walk below follows such a swap
-        // via list(), so it is kept only for remote backends, where that local race cannot
-        // happen. The trade-off is no per-entry cancellation/progress during a local removal,
-        // acceptable for the final source cleanup of a move.
-        if p.scheme() == Scheme::Local {
-            retry_io(j, p, || {
-                std::fs::remove_dir_all(p.path())
-                    .map_err(|e| crate::error::from_io("Ordner löschen", p.path(), e))
-            })?;
-            removed.push(p.clone());
-            return Ok(());
-        }
-        for c in retry_io(j, p, || v.list(p))? {
-            let cp = join(p, &c.name)?;
-            remove_tree(v, &cp, j, r, removed)?;
-        }
-    }
-    retry_io(j, p, || v.remove_permanent(p))?;
-    removed.push(p.clone());
-    Ok(())
 }
 
 pub fn trash_items(v: &dyn Vfs, items: &[VPath], job: &JobHandle) -> OpReport {

@@ -451,23 +451,33 @@ impl SftpTransport for SmbTransport {
         mtime: Option<SystemTime>,
         atime: Option<SystemTime>,
     ) -> TResult<()> {
-        if permissions.is_some() {
-            return Err(TransportError::Unsupported("SMB POSIX permissions"));
-        }
+        let times = file_times(permissions, mtime, atime)?;
         let (tree, path) = self.location(path)?;
-        let mut times = smb2::FileTimes::new();
-        if let Some(t) = mtime {
-            times = times.set_modified(t);
-        }
-        if let Some(t) = atime {
-            times = times.set_accessed(t);
-        }
         run(self.timeout, tree.set_times(&mut self.conn, &path, times))
     }
     fn quit(&mut self) {
         self.handles.clear();
         self.trees.clear();
     }
+}
+
+fn file_times(
+    permissions: Option<u32>,
+    mtime: Option<SystemTime>,
+    atime: Option<SystemTime>,
+) -> TResult<smb2::FileTimes> {
+    // SMB has no POSIX permissions, but that must not cost the file its time.
+    if permissions.is_some() && mtime.is_none() && atime.is_none() {
+        return Err(TransportError::Unsupported("SMB POSIX permissions"));
+    }
+    let mut times = smb2::FileTimes::new();
+    if let Some(t) = mtime {
+        times = times.set_modified(t);
+    }
+    if let Some(t) = atime {
+        times = times.set_accessed(t);
+    }
+    Ok(times)
 }
 
 impl SmbTransport {
@@ -669,5 +679,13 @@ mod tests {
         vfs.close();
         assert!(!vfs.is_live());
         assert!(vfs.list(&p("/team")).is_err());
+    }
+
+    #[test]
+    fn times_are_set_even_when_permissions_come_along() {
+        use std::time::SystemTime;
+        let now = Some(SystemTime::now());
+        assert!(super::file_times(Some(0o644), now, now).is_ok());
+        assert!(super::file_times(Some(0o644), None, None).is_err());
     }
 }

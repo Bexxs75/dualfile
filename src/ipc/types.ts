@@ -17,6 +17,8 @@ export interface LogInfo {
 export type LogLevel = "error" | "warn" | "info";
 
 export interface Entry {
+  /** Nur im Suchergebnis: `name` ist dort der volle Pfad (eindeutig über Ordner hinweg), `label` der Dateiname. */
+  hit?: { label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
   name: string;
   kind: EntryKind;
   /** Optional target metadata; absent when the backend only knows the link itself. */
@@ -277,6 +279,8 @@ export interface SearchOptions {
   /** Der Text ist ein regulärer Ausdruck (sonst wörtlich). */
   textRegex?: boolean;
   textCaseSensitive?: boolean;
+  /** Textsuche: nur der erste Treffer je Datei (das Ergebnis bleibt vollständig). Standard `false`. */
+  firstMatchOnly?: boolean;
   minSize?: number | null;
   maxSize?: number | null;
   /** Millisekunden seit 1970; Dateien ohne Änderungszeit passen nie auf einen Datumsfilter. */
@@ -297,6 +301,8 @@ export interface SearchHit {
   path: string;
   kind: EntryKind;
   size: number;
+  /** Millisekunden seit 1970. */
+  modified: number | null;
   /** Textfund: Zeilennummer ab 1; Namensfund: `null`. */
   line: number | null;
   /** Gekürzter Zeilenauszug (nur Text, höchstens `MAX_SEARCH_EXCERPT_CHARS` Zeichen plus Auslassungszeichen). */
@@ -447,6 +453,12 @@ export interface FilterChips {
   modified?: "today" | "week" | "month" | "year";
   extensions?: string[];
 }
+/** Eigenes Programm mit Platzhaltern in `args` (`%fl`, `%dc` …); Befehls-ID ist `tool:<id>`. */
+export interface ExternalTool { id: string; name: string; program: string; args: string[]; shortcut: string }
+export interface ToolPane { dir: string; files: string[]; dirs: string[] }
+export interface ToolContext { active: "l" | "r"; left: ToolPane; right: ToolPane }
+/** Own toolbar button: array order is the position; `text` "" shows the translated command title. */
+export interface ToolbarButton { command: string; text: string; icon: string }
 export interface SavedFilter { id: string; name: string; text: string; chips: FilterChips }
 
 export interface TabState {
@@ -506,6 +518,8 @@ export interface ExclusionSummary extends ExclusionStatus {
 export interface Settings {
   exclusions: ExclusionSettings;
   savedFilters?: SavedFilter[];
+  externalTools?: ExternalTool[];
+  toolbarButtons?: ToolbarButton[];
   sort?: SortSettings;
   sidebarMode?: "hidden" | "icons" | "full";
   sidebarWidth?: number;
@@ -754,7 +768,7 @@ export const MAX_PLUGIN_DIAGNOSTIC_CHARS = 512;
 export const MAX_PLUGIN_CELL_CHARS = 256;
 export const MAX_PLUGIN_PREVIEW_TEXT_CHARS = 256 * 1024;
 
-export type UndoErrorKind = "serverCheck" | "disconnected" | "uncertain" | "unsafeFolder" | "noTrash" | "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io";
+export type UndoErrorKind = "serverCheck" | "disconnected" | "uncertain" | "unsafeFolder" | "noRevision" | "noTrash" | "changed" | "conflict" | "alreadyUndone" | "notFound" | "unsupported" | "notLocal" | "io" | "denied" | "noSpace" | "retained" | "partlyBack" | "cancelled";
 export type UndoKind = "delete" | "move" | "rename" | "trash" | "copy" | "mkdir" | "mkfile";
 export interface UndoEntry { location?: string; blocked?: UndoErrorKind; first?: string; more?: number; id: number; time: number; label: string; kind: UndoKind; undone: boolean }
 export type NameProfile = "standard" | "compatible";
@@ -763,7 +777,9 @@ export type NameIssue = "empty" | "dot" | "separator" | "nul" | "tooLong" | "bac
 export interface NameCheck { profile: NameProfile; issues: (NameIssue | null)[] }
 
 export interface UndoItemOutcome { name: string; status: "restored" | "skipped" | "uncertain"; reason: UndoErrorKind | null }
-export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[]; items: UndoItemOutcome[]; more: number; removedDirs: number }
+export interface UndoResult { jobId: number; ok: boolean; done: number; remaining: number; cancelled: boolean; errors: UndoErrorKind[]; items: UndoItemOutcome[]; more: number; removedDirs: number;
+  /** Copies a partly failed move left at its destination; undo does not remove them. */
+  keptCopies: number }
 /** Transient OpenSSH question; the answer never travels in an event. */
 export interface SshPrompt {
   id: string;
@@ -847,8 +863,8 @@ export interface SystemPlace {
   mountedAt: string | null;
 }
 
-export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "werkzeuge" | "info" | "appearance" | "system" | "keyboard";
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "externalTools" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */
@@ -925,7 +941,7 @@ export interface SortRule {
   target: string;
 }
 export interface SortSettings { rules: SortRule[] }
-export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "excluded" | "journalFailed" | "cancelled" |
+export type SortReason = "noSpace" | "sourceRetained" | "verificationFailed" | "protectedObject" | "sourceReadOnly" | "excluded" | "journalFailed" | "cancelled" |
   "noRule" | "dateMissing" | "dateInvalid" | "dateImplausible" | "dateUnreadable" |
   "modifiedMissing" | "extMissing" | "templateInvalid" | "typeAmbiguous" | "alreadyInPlace" |
   "targetExists" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "ignoreUnverified" |
@@ -963,10 +979,14 @@ export interface SortPlan {
 
 export interface TransferPreview {
   token: string;
+  /** Free bytes at the destination, if known. */
+  available?: number | null;
   rows: {
     name: string;
     kind: "file" | "dir" | "symlink";
     size: number | null;
+    /** False if the row is certain to be renamed in place. */
+    needsSpace: boolean;
     conflict: import("../state/planReview").PlanConflictCode | null;
   }[];
 }

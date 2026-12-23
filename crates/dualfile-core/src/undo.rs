@@ -5,7 +5,7 @@
 //! Verified sort moves also retain a content hash and the reviewed roots.
 //! VFS checks and mutations are separate calls, not an atomic filesystem transaction.
 use crate::ops::{restore_from_trash, JobHandle};
-use crate::vfs::{CreatedDir, EntryKind, LocalVfs, ReplaceMode, Scheme, VPath, Vfs};
+use crate::vfs::{CreatedDir, EntryKind, LocalVfs, RemovedDir, ReplaceMode, Scheme, VPath, Vfs};
 use crate::Error;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -29,6 +29,8 @@ pub enum UndoError {
     NoTrash,
     #[error("Ordner kann nicht sicher entfernt werden")]
     UnsafeFolder,
+    #[error("Kein sicherer Nachweis, dass die Datei unverändert ist")]
+    NoRevision,
     #[error("Serverantwort unklar. Zustand vor einer weiteren Aktion prüfen")]
     Uncertain,
     #[error("Der Eintrag hat sich inzwischen geändert")]
@@ -41,6 +43,16 @@ pub enum UndoError {
     NotFound,
     #[error("Rückgängig ist an einem Dateisystemfehler gescheitert")]
     Io,
+    #[error("Zugriff verweigert")]
+    Denied,
+    #[error("Am ursprünglichen Ort ist nicht genug Platz")]
+    NoSpace,
+    #[error("Zurückkopiert. Die Kopie am Ziel bleibt, weil nicht sicher ist, dass beide noch übereinstimmen")]
+    Retained,
+    #[error("Nur teilweise zurückgeholt")]
+    Partial,
+    #[error("Die Rücknahme wurde abgebrochen")]
+    Cancelled,
     #[error("Diese Rücknahme wird nicht unterstützt")]
     Unsupported,
 }
@@ -88,6 +100,9 @@ pub struct UndoReport {
     pub cancelled: bool,
     pub items: Vec<UndoItemOutcome>,
     pub removed_dirs: Vec<VPath>,
+    /// Copies the move left at its target without removing their source. Undo never made
+    /// them go away: their original is still where it was.
+    pub kept_copies: Vec<VPath>,
 }
 #[derive(Debug)]
 pub struct UndoItemOutcome {
@@ -125,13 +140,38 @@ struct Item {
     original: Option<VPath>,
     fingerprint: Fingerprint,
     done: bool,
+    /// Set once a move back to another drive has put something at the original place.
+    back: Option<Back>,
+}
+/// What an unfinished move back across drives has left: the next attempt goes on from here.
+#[derive(Default)]
+struct Back {
+    /// The original folder as this undo made it. Only into this one the rest is merged.
+    root: Option<CreatedDir>,
+    /// What was copied back and still lies at the target as well.
+    proofs: HashMap<VPath, crate::safe_remove::Proof>,
+}
+struct RestoreDir {
+    mode: Option<u32>,
+    created: Option<CreatedDir>,
 }
 struct Record {
     entry: UndoEntry,
     items: Vec<Item>,
     created_dirs: Vec<CreatedDir>,
-    restore_dirs: HashMap<VPath, Option<CreatedDir>>,
+    restore_dirs: HashMap<VPath, RestoreDir>,
+    /// Source and copy of what a move left in both places, as they were right after it.
+    kept_copies: Vec<(VPath, VPath, [Option<Stamp>; 2])>,
 }
+/// Inode, size and time of a local entry, enough to see that it is still the same one.
+type Stamp = (u64, u64, u64, i64, i64);
+fn stamp(path: &VPath) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path.path()).ok()?;
+    let (size, time) = (meta.size(), (meta.mtime(), meta.mtime_nsec()));
+    Some((meta.dev(), meta.ino(), size, time.0, time.1))
+}
+
 fn present_record(record: &Record) -> UndoEntry {
     let mut entry = record.entry.clone();
     if entry.blocked.is_some() && record.items.is_empty() {
@@ -183,7 +223,7 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
         dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         self.record_pairs_with_dirs(UndoKind::Move, pairs, replaced, dirs, restore_dirs)
     }
@@ -193,7 +233,7 @@ impl UndoJournal {
         &self,
         moves: Vec<crate::sort::ReviewedMove>,
         dirs: Vec<CreatedDir>,
-        restore: Vec<VPath>,
+        restore: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         if moves.is_empty() {
             return Ok(None);
@@ -214,6 +254,7 @@ impl UndoJournal {
                 },
                 verified: m.hash.map(|h| (m.observed, h, m.review)),
                 done: false,
+                back: None,
             })
             .collect();
         self.insert(UndoKind::Move, items, dirs, restore)
@@ -253,7 +294,7 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
         dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         self.record_pairs_with_stat(kind, pairs, replaced, dirs, restore_dirs, |path| {
             LocalVfs.stat(path)
@@ -266,13 +307,13 @@ impl UndoJournal {
         pairs: &[(VPath, VPath)],
         replaced: bool,
         dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
         stat: impl Fn(&VPath) -> crate::error::Result<crate::vfs::Entry>,
     ) -> Result<Option<UndoId>> {
         if replaced
             || restore_dirs
                 .iter()
-                .any(|path| path.scheme() != Scheme::Local)
+                .any(|dir| dir.path.scheme() != Scheme::Local)
             || pairs
                 .iter()
                 .any(|(a, b)| a.scheme() != Scheme::Local || b.scheme() != Scheme::Local)
@@ -288,6 +329,7 @@ impl UndoJournal {
                     original: Some(a.clone()),
                     fingerprint: Fingerprint::from_entry(stat(b)?),
                     done: false,
+                    back: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -302,6 +344,27 @@ impl UndoJournal {
         replaced: bool,
         dirs: Vec<CreatedDir>,
     ) -> Result<Option<UndoId>> {
+        self.record_copy_written(paths, replaced, dirs, &HashMap::new())
+    }
+    /// `written`: device and inode of the files the copy wrote. A name that leads to another
+    /// file by now is not recorded as a copy (`Changed`).
+    pub fn record_copy_written(
+        &self,
+        paths: &[VPath],
+        replaced: bool,
+        dirs: Vec<CreatedDir>,
+        written: &HashMap<VPath, (u64, u64)>,
+    ) -> Result<Option<UndoId>> {
+        use std::os::unix::fs::MetadataExt;
+        let foreign = |path: &VPath| {
+            written.get(path).is_some_and(|id| {
+                !std::fs::symlink_metadata(path.path())
+                    .is_ok_and(|now| (now.dev(), now.ino()) == *id)
+            })
+        };
+        if !replaced && paths.iter().any(foreign) {
+            return Err(UndoError::Changed);
+        }
         self.record_created(UndoKind::Copy, paths, replaced, dirs)
     }
 
@@ -344,6 +407,7 @@ impl UndoJournal {
                 original: None,
                 fingerprint,
                 done: false,
+                back: None,
             });
         }
         if kind == UndoKind::MakeDir && items.iter().any(|i| i.fingerprint.kind != EntryKind::Dir) {
@@ -374,6 +438,7 @@ impl UndoJournal {
                     target,
                     original: Some(original.clone()),
                     done: false,
+                    back: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -384,7 +449,7 @@ impl UndoJournal {
         kind: UndoKind,
         items: Vec<Item>,
         mut created_dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
     ) -> Result<Option<UndoId>> {
         created_dirs.retain(|dir| dir.path.scheme() == Scheme::Local);
         created_dirs.sort_by(|a, b| {
@@ -419,7 +484,7 @@ impl UndoJournal {
         kind: UndoKind,
         items: Vec<Item>,
         created_dirs: Vec<CreatedDir>,
-        restore_dirs: Vec<VPath>,
+        restore_dirs: Vec<RemovedDir>,
         remote: Option<RemoteLocation>,
         blocked: Option<(UndoError, String, usize)>,
     ) -> Result<Option<UndoId>> {
@@ -450,12 +515,34 @@ impl UndoJournal {
             },
             items,
             created_dirs,
-            restore_dirs: restore_dirs.into_iter().map(|path| (path, None)).collect(),
+            kept_copies: Vec::new(),
+            restore_dirs: restore_dirs
+                .into_iter()
+                .map(|RemovedDir { path, mode }| {
+                    let created = None;
+                    (path, RestoreDir { mode, created })
+                })
+                .collect(),
         });
         if state.records.len() > 200 {
             state.records.pop_front();
         }
         Ok(Some(id))
+    }
+    /// `copies`: the sources a partly failed move `id` could not remove, each with its copy.
+    /// Call it right after the move: both are remembered as they are now.
+    pub fn note_kept_copies(&self, id: UndoId, copies: Vec<(VPath, VPath)>) {
+        let copies = copies
+            .into_iter()
+            .map(|(source, copy)| {
+                let seen = [stamp(&source), stamp(&copy)];
+                (source, copy, seen)
+            })
+            .collect();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(record) = state.records.iter_mut().find(|r| r.entry.id == id) {
+            record.kept_copies = copies;
+        }
     }
     pub fn list(&self) -> Vec<UndoEntry> {
         self.state
@@ -557,14 +644,25 @@ impl UndoJournal {
                 report.cancelled = true;
                 break;
             }
+            let trusted = trust_mtime(&item.target);
+            let mut partial = false;
+            let dirs = &mut record.restore_dirs;
             let result = revert(
                 record.entry.kind,
                 job,
                 item,
                 vfs,
-                trust_mtime(&item.target),
-                &mut record.restore_dirs,
+                trusted,
+                dirs,
+                &mut partial,
             );
+            let partial = partial.then(|| (item.target.clone(), UndoError::Partial));
+            if result == Err(UndoError::Cancelled) {
+                // Not a failure of the entry: it stays pending as it is.
+                report.failed.extend(partial);
+                report.cancelled = true;
+                break;
+            }
             report.items.push(UndoItemOutcome {
                 target: item.target.clone(),
                 original: item.original.clone(),
@@ -577,6 +675,7 @@ impl UndoJournal {
                 }
                 Err(e) => report.failed.push((item.target.clone(), e)),
             }
+            report.failed.extend(partial);
         }
         report.cancelled |= job.is_cancelled();
         report.remaining = record
@@ -589,7 +688,7 @@ impl UndoJournal {
             let mut pending: Vec<_> = record
                 .restore_dirs
                 .iter()
-                .filter(|(_, stamp)| stamp.is_none())
+                .filter(|(_, dir)| dir.created.is_none())
                 .map(|(path, _)| path.clone())
                 .collect();
             pending.sort_by_key(|path| path.path().components().count());
@@ -617,6 +716,15 @@ impl UndoJournal {
             }
         }
         record.entry.undone = report.remaining.is_empty() && !report.cancelled;
+        // Only what is certain: both still are what the move left.
+        report.kept_copies = record
+            .kept_copies
+            .iter()
+            .filter(|(source, copy, seen)| {
+                seen.iter().all(Option::is_some) && [stamp(source), stamp(copy)] == *seen
+            })
+            .map(|(_, copy, _)| copy.clone())
+            .collect();
         Ok(report)
     }
 }
@@ -627,11 +735,14 @@ fn vacant(vfs: &dyn Vfs, path: &VPath) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
+#[cfg(test)]
+thread_local! {static MODE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
+
 // A merged move records exactly the source directories that it removed.
 fn restore_parent(
     vfs: &dyn Vfs,
     parent: &VPath,
-    dirs: &mut HashMap<VPath, Option<CreatedDir>>,
+    dirs: &mut HashMap<VPath, RestoreDir>,
 ) -> Result<()> {
     let mut missing = Vec::new();
     let mut path = parent.clone();
@@ -643,32 +754,130 @@ fn restore_parent(
                 }
                 break;
             }
-            Some(Some(created)) => {
+            Some(RestoreDir {
+                created: Some(created),
+                ..
+            }) => {
                 if !created.matches_current() {
                     return Err(UndoError::Conflict);
                 }
             }
-            Some(None) => {
+            Some(RestoreDir { mode, .. }) => {
                 vacant(vfs, &path)?;
-                missing.push(path.clone());
+                missing.push((path.clone(), *mode));
             }
         }
         path = path.parent().ok_or(UndoError::Io)?;
     }
-    for path in missing.into_iter().rev() {
-        vfs.mkdir(&path)?;
-        dirs.insert(path.clone(), Some(CreatedDir::capture(path)));
+    for (path, mode) in missing.into_iter().rev() {
+        if mode.is_some() {
+            // A private folder must not come back readable for everyone, not even for a moment.
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(path.path())
+                .map_err(|e| crate::error::from_io("Ordner anlegen", path.path(), e))?;
+            let set = vfs.set_metadata(&path, mode, None);
+            #[cfg(test)]
+            let set = if MODE_FAILS.get() {
+                Err(Error::Disconnected)
+            } else {
+                set
+            };
+            if let Err(error) = set {
+                // Empty again, so the next attempt starts over.
+                let _ = std::fs::remove_dir(path.path());
+                return Err(error.into());
+            }
+        } else {
+            vfs.mkdir(&path)?;
+        }
+        let created = Some(CreatedDir::capture(path.clone()));
+        dirs.insert(path, RestoreDir { mode, created });
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {static SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };}
+fn free_space(vfs: &dyn Vfs, path: &VPath) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(bytes) = SPACE.get() {
+        return Some(bytes);
+    }
+    vfs.space_free(path).map(|space| space.available)
+}
+
+/// Brings an entry back from another drive, the way a move would take it there: copy, read
+/// back, and remove at the target only what is proven to be the same. Nothing at the original
+/// place is replaced. `partial`: the entry is now split between both places.
+fn move_back(
+    item: &mut Item,
+    original: &VPath,
+    vfs: &dyn Vfs,
+    job: &JobHandle,
+    partial: &mut bool,
+) -> Result<()> {
+    let parent = original.parent().ok_or(UndoError::Io)?;
+    let folder = item.fingerprint.kind == EntryKind::Dir;
+    if item.back.is_none()
+        && !folder
+        && free_space(vfs, &parent).is_some_and(|free| free < item.fingerprint.size)
+    {
+        return Err(UndoError::NoSpace);
+    }
+    let empty = HashMap::new();
+    let earlier = item.back.as_ref().map_or(&empty, |back| &back.proofs);
+    let report = crate::ops::move_as(vfs, &item.target, vfs, original, earlier, job);
+    if report.done.contains(&item.target) {
+        item.back = None;
+        return Ok(());
+    }
+    let before = item.back.take().unwrap_or_default();
+    let root = report
+        .created_dirs
+        .into_iter()
+        .find(|dir| dir.path == *original)
+        .or(before.root);
+    // Copied back and not removed at the target: these exist twice now. An attempt that
+    // stopped early has not come to all of them again.
+    let mut proofs = before.proofs;
+    proofs.extend(report.proofs);
+    proofs.retain(|path, proof| !proof.source.is_dir() && !report.done.contains(path));
+    let both = !proofs.is_empty();
+    *partial = both || !report.done.is_empty();
+    item.back = (root.is_some() || both).then_some(Back { root, proofs });
+    let reason = match report.failed.into_iter().next() {
+        // Something new lies in the folder at the target.
+        Some((_, Error::DirectoryNotEmpty(_))) => UndoError::Partial,
+        // Another drive is mounted in it: that one stays where it is.
+        Some((_, Error::MountPoint(_))) => UndoError::Partial,
+        Some((_, Error::SourceRetained(_))) => UndoError::Retained,
+        Some((_, Error::PermissionDenied(_))) => UndoError::Denied,
+        Some((_, Error::Io { source, .. }))
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            ) =>
+        {
+            UndoError::NoSpace
+        }
+        Some((_, error)) => error.into(),
+        None if report.cancelled => UndoError::Cancelled,
+        None if !report.skipped.is_empty() => UndoError::Conflict,
+        None => UndoError::Io,
+    };
+    // These two texts say themselves what stays where.
+    *partial &= reason != UndoError::Partial && (folder || reason != UndoError::Retained);
+    Err(reason)
 }
 
 fn revert(
     kind: UndoKind,
     job: &JobHandle,
-    item: &Item,
+    item: &mut Item,
     vfs: &dyn Vfs,
     trust_mtime: bool,
-    dirs: &mut HashMap<VPath, Option<CreatedDir>>,
+    dirs: &mut HashMap<VPath, RestoreDir>,
+    partial: &mut bool,
 ) -> Result<()> {
     if let Some((meta, hash, review)) = &item.verified {
         use crate::sort::{transfer, Reason};
@@ -699,11 +908,30 @@ fn revert(
     }
     match kind {
         UndoKind::Move | UndoKind::Rename => {
-            let original = item.original.as_ref().ok_or(UndoError::Io)?;
-            vacant(vfs, original)?;
-            let parent = original.parent().ok_or(UndoError::Io)?;
-            restore_parent(vfs, &parent, dirs)?;
-            vfs.rename(&item.target, original, ReplaceMode::NoReplace)?;
+            let original = item.original.clone().ok_or(UndoError::Io)?;
+            match &item.back {
+                // A folder this undo has begun at the original place takes the rest.
+                Some(Back {
+                    root: Some(root), ..
+                }) => {
+                    if !root.matches_current() {
+                        return Err(UndoError::Conflict);
+                    }
+                }
+                // A file it copied back is there; its proof decides about the one at the target.
+                Some(_) => {}
+                None => {
+                    vacant(vfs, &original)?;
+                    let parent = original.parent().ok_or(UndoError::Io)?;
+                    restore_parent(vfs, &parent, dirs)?;
+                    match vfs.rename(&item.target, &original, ReplaceMode::NoReplace) {
+                        Err(Error::Io { source, .. })
+                            if source.kind() == std::io::ErrorKind::CrossesDevices => {}
+                        renamed => return renamed.map_err(Into::into),
+                    }
+                }
+            }
+            move_back(item, &original, vfs, job, partial)?;
         }
         UndoKind::Delete => return Err(UndoError::NoTrash),
         UndoKind::Trash => {
@@ -767,6 +995,25 @@ mod tests {
         VPath::local(path).unwrap()
     }
     #[test]
+    fn a_copy_whose_name_leads_to_another_file_is_not_recorded() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("copy");
+        std::fs::write(&file, "mine").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let path = VPath::local(&file).unwrap();
+        let written = HashMap::from([(path.clone(), (meta.dev(), meta.ino()))]);
+        let paths = std::slice::from_ref(&path);
+        let journal = UndoJournal::new();
+        let recorded = journal.record_copy_written(paths, false, Vec::new(), &written);
+        assert!(matches!(recorded, Ok(Some(_))));
+        std::fs::rename(&file, tmp.path().join("moved")).unwrap();
+        std::fs::write(&file, "else").unwrap();
+        let recorded = journal.record_copy_written(paths, false, Vec::new(), &written);
+        assert_eq!(recorded, Err(UndoError::Changed));
+    }
+
+    #[test]
     fn presentation_uses_original_name_and_root_count() {
         let item = |name: &str| Item {
             verified: None,
@@ -778,6 +1025,7 @@ mod tests {
                 modified: None,
             },
             done: false,
+            back: None,
         };
         let record = Record {
             entry: UndoEntry {
@@ -794,6 +1042,7 @@ mod tests {
             items: vec![item("first.txt"), item("second.txt")],
             created_dirs: Vec::new(),
             restore_dirs: HashMap::new(),
+            kept_copies: Vec::new(),
         };
         let shown = present_record(&record);
         assert_eq!(shown.first, "first.txt");
@@ -998,7 +1247,12 @@ mod tests {
                 &pairs,
                 false,
                 Vec::new(),
-                vec![parent.clone(), empty.clone()],
+                [&parent, &empty]
+                    .map(|path| RemovedDir {
+                        path: path.clone(),
+                        mode: Some(0o700),
+                    })
+                    .to_vec(),
             )
             .unwrap()
             .unwrap();
@@ -1008,7 +1262,13 @@ mod tests {
         identity.identity.as_mut().unwrap().2 = None;
         journal.state.lock().unwrap().records[0]
             .restore_dirs
-            .insert(parent, Some(identity));
+            .insert(
+                parent,
+                RestoreDir {
+                    mode: None,
+                    created: Some(identity),
+                },
+            );
         let result = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
         assert!(result.failed.is_empty());
         assert_eq!(result.done.len(), 2);
@@ -1016,6 +1276,8 @@ mod tests {
             assert_eq!(fs::read(original.path()).unwrap(), b"payload");
         }
         assert!(empty.path().is_dir());
+        let mode = LocalVfs.stat(&empty).unwrap().mode.unwrap();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     fn moved(dir: &Path, name: &str) -> (VPath, VPath) {
@@ -1376,4 +1638,38 @@ mod tests {
         LocalVfs.trash(&file).unwrap();
         assert_eq!(j.record_trash(&[file]).unwrap_err(), UndoError::Conflict);
     }
+
+    #[test]
+    fn a_folder_whose_mode_cannot_be_restored_receives_no_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let parent = p(root.path().join("private"));
+        let pairs =
+            ["one", "two"].map(|name| (p(parent.path().join(name)), p(root.path().join(name))));
+        for (_, target) in &pairs {
+            fs::write(target.path(), b"secret").unwrap();
+        }
+        let journal = UndoJournal::new();
+        let removed = RemovedDir {
+            path: parent.clone(),
+            mode: Some(0o700),
+        };
+        let id = journal
+            .record_move_with_dirs(&pairs, false, Vec::new(), vec![removed])
+            .unwrap()
+            .unwrap();
+        MODE_FAILS.set(true);
+        let failed = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        MODE_FAILS.set(false);
+        assert_eq!(failed.failed.len(), 2);
+        assert!(pairs.iter().all(|(_, target)| target.path().exists()));
+        let retried = journal.undo(id, &LocalVfs, &JobHandle::silent()).unwrap();
+        assert!(retried.failed.is_empty(), "{:?}", retried.failed);
+        let mode = fs::metadata(parent.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(fs::read(parent.path().join("two")).unwrap(), b"secret");
+    }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod drive_tests;

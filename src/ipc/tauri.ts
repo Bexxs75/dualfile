@@ -251,6 +251,7 @@ export function createTauriApi(): DualfileApi {
     planSync: (compareId, mode, options, selection, baseToken) =>
       call("plan_sync", { compareId, mode, options, selection: selection ?? null, ...(baseToken ? { baseToken } : {}) }),
     syncPlanPage: (token, offset, limit) => call("sync_plan_page", { token, offset, limit }),
+    externalToolRun: (id, context) => call("external_tool_run", { id, context }),
     sortPlan: (source, targetRoot, names) => call("sort_plan", { source, targetRoot, names }),
     sortPlanPage: (token, offset, limit) => call("sort_plan_page", { token, offset, limit }),
     sortRun: (token, names) => call("sort_run", { token, names }),

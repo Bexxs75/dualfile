@@ -8,7 +8,7 @@ import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
 import { ThumbLoader, type ThumbCandidate } from "../app/thumbLoader";
 import { formatBytes, formatDate, type Language } from "../i18n";
 import type { Entry } from "../ipc/types";
-import { isArchivePath, joinPath, parseRemotePath } from "../state/paths";
+import { isArchivePath, joinPath, parseRemotePath, oneLine } from "../state/paths";
 import { setThumbProgress } from "../state/thumbProgress";
 import { isThumbEntry, previewFor, THUMB_GAP, THUMB_PAD, thumbColumns, tileKind, tileLabel, type ThumbState, type TileKind } from "../state/thumbs";
 import { THUMB_METRICS } from "../state/viewModes";
@@ -66,7 +66,7 @@ const Tile = memo(function Tile({ w, index, entry, kind, preview, selected, curr
   return (
     <div id={tileId(w, index)} role="gridcell" aria-selected={selected} aria-label={entry.name} className={classes} style={style} title={tip} {...interaction}>
       {face}
-      <div className="tn">{name}</div>
+      <div className="tn">{oneLine(name)}</div>
       <div className="te">{kind === "up" ? tr("thumb.up") : kind === "dir" ? tr("type.folder") : ext}</div>
     </div>
   );

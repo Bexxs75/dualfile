@@ -208,6 +208,9 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::IsADirectory(_) => "isADirectory",
         Error::DirectoryNotEmpty(_) => "directoryNotEmpty",
         Error::ChangedSincePlan(_) => "changedSincePlan",
+        Error::LinkTargetUnsupported(_) => "linkTarget",
+        Error::SourceRetained(_) => "sourceRetained",
+        Error::MountPoint(_) => "mountPoint",
         Error::IncompletePlan => "incompletePlan",
         Error::RenameLeftover(_) => "renameLeftover",
         Error::Io { .. } => "io",
@@ -799,6 +802,10 @@ pub struct SettingsDto {
     pub exclusions: crate::exclusions::ExclusionSettingsDto,
     #[serde(default)]
     pub saved_filters: Vec<settings::SavedFilter>,
+    #[serde(default)]
+    pub external_tools: Vec<dualfile_core::external_tool::ExternalTool>,
+    #[serde(default)]
+    pub toolbar_buttons: Vec<settings::ToolbarButton>,
     #[serde(default, with = "crate::sort::settings_dto")]
     pub sort: dualfile_core::sort::SortSettings,
     pub bookmarks: Vec<BookmarkDto>,
@@ -931,6 +938,8 @@ impl From<&settings::Settings> for SettingsDto {
 
             exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
+            external_tools: s.external_tools.clone(),
+            toolbar_buttons: s.toolbar_buttons.clone(),
             sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
@@ -1024,6 +1033,8 @@ impl From<&SettingsDto> for settings::Settings {
 
             exclusions: s.exclusions.clone().into(),
             saved_filters: s.saved_filters.clone(),
+            external_tools: s.external_tools.clone(),
+            toolbar_buttons: s.toolbar_buttons.clone(),
             sort: s.sort.clone(),
             sidebar_mode: s.sidebar_mode.clone(),
             sidebar_width: s.sidebar_width,
@@ -1215,9 +1226,15 @@ pub fn undo_error(error: dualfile_core::undo::UndoError) -> &'static str {
         ServerCheck => "serverCheck",
         UnsafeFolder => "unsafeFolder",
         NoTrash => "noTrash",
+        NoRevision => "noRevision",
         Uncertain => "uncertain",
         NotLocal => "notLocal",
         Io => "io",
+        Denied => "denied",
+        NoSpace => "noSpace",
+        Retained => "retained",
+        Partial => "partlyBack",
+        Cancelled => "cancelled",
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1232,6 +1249,8 @@ pub struct UndoResultDto {
     pub items: Vec<UndoItemDto>,
     pub more: usize,
     pub removed_dirs: usize,
+    /// Copies a partly failed move left at its target; undo does not remove them.
+    pub kept_copies: usize,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UndoItemDto {
@@ -1254,6 +1273,7 @@ impl UndoResultDto {
                 errors: r.failed.iter().map(|(_, e)| undo_error(*e)).collect(),
                 more: r.items.len().saturating_sub(200),
                 removed_dirs: r.removed_dirs.len(),
+                kept_copies: r.kept_copies.len(),
                 items: r
                     .items
                     .into_iter()
@@ -1287,6 +1307,7 @@ impl UndoResultDto {
                 items: Vec::new(),
                 more: 0,
                 removed_dirs: 0,
+                kept_copies: 0,
             },
         }
     }

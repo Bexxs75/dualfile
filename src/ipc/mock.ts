@@ -1,3 +1,4 @@
+import { expand as expandTool } from "../state/tools";
 import { PLAN_ROW_LIMIT } from "../state/planReview";
 import { sortMatcher, validSortSettings } from "./sortMock";
 import type { SortPlan, SortRow } from "./types";
@@ -1597,7 +1598,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const history: { remote?: { id: string; profileId: string }; entry: UndoEntry; items: UndoItem[]; dirs: [string, Node][]; restoreDirs: Map<string, Node | null> }[] = [];
   let nextUndo = 1;
   const stamp = (node: Node): string => node.children ? "dir" : JSON.stringify([node.entry.kind, node.entry.size, node.entry.modified, node.version ?? 0]);
-  const remoteStamp = (node: Node) => JSON.stringify([node.entry.kind, node.children ? 0 : node.entry.size]);
+  const remoteStamp = (node: Node, kind: UndoKind) => JSON.stringify([node.entry.kind, node.children ? 0 : node.entry.size,
+    !node.children && kind === "copy" ? node.entry.modified : null]);
   const blockedReason = (r: typeof history[number]): UndoErrorKind | undefined =>
     r.entry.blocked ?? (r.remote && !r.entry.undone && live.get(r.remote.id)?.profileId !== r.remote.profileId ? "disconnected" : undefined);
   const recordUndo = (kind: UndoKind, pairs: [string, string][], dirs: [string, Node][] = [], restore: string[] = []): void => {
@@ -1626,7 +1628,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const node = find(target);
         if (!node || node.entry.kind === "symlink") { blocked = "unsupported"; break; }
         if (node.children && connection.scheme === "webdav" && (kind === "copy" || kind === "mkdir")) { blocked = "unsafeFolder"; break; }
-        items.push({ original: kind === "copy" ? target : source, target, stamp: remoteStamp(node), done: false });
+        if (!node.children && (kind === "copy" || kind === "mkfile") &&
+          (connection.scheme === "webdav" || connection.scheme === "ftp" && node.entry.size > 0)) { blocked = "noRevision"; break; }
+        items.push({ original: kind === "copy" ? target : source, target, stamp: remoteStamp(node, kind), done: false });
       }
       items.sort((a,b) => b.target.split("/").length - a.target.split("/").length);
       history.unshift({ remote: { id, profileId }, entry: { id: nextUndo++, time: clock(), kind, first: basename(all[0]![0]),
@@ -1667,7 +1671,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   };
   const runUndo = async (id: number): Promise<UndoResult> => {
     const job = newJob("Rückgängig", 0);
-    const result: UndoResult = { jobId: job.id, ok: false, done: 0, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0 };
+    const result: UndoResult = { jobId: job.id, ok: false, done: 0, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0, keptCopies: 0 };
     const record = history.find((r) => r.entry.id === id);
     if (!record) result.errors.push("notFound");
     else if (record.entry.undone) result.errors.push("alreadyUndone");
@@ -1680,7 +1684,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           if (blockedReason(record)) return "disconnected";
           const node = find(item.target);
           if (!node) return "notFound";
-          if (remoteStamp(node) !== item.stamp) return "changed";
+          if (remoteStamp(node, record.entry.kind) !== item.stamp) return "changed";
           if (["move", "rename"].includes(record.entry.kind)) {
             if (find(item.original)) return "conflict";
             if (!find(parentOf(item.original))?.children) return "notFound";
@@ -1778,7 +1782,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       : path === target ? "samePath" : dir && (destination === path || destination.startsWith(path + "/")) ? "insideSource"
       : rules.entry(path, basename(path), dir) || rules.entry(target, name, dir) || rules.entry(destination, basename(destination), true) ? "excluded"
       : find(target) ? "targetExists" : null;
-    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, conflict };
+    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, needsSpace: true, conflict };
   }
   function excludedTree(item: Observation, destination: string) {
     const source = parentOf(item.path);
@@ -1975,6 +1979,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
   const searches = new Map<number, MockSearch>();
   let runningSearches = 0;
+  /** Wie im Kern: während der Suche geschlossen, das Ergebnis wird beim Eintreffen verworfen. */
+  const discardedSearches = new Set<number>();
   const searchGone = (): CoreError => new CoreError("Das Suchergebnis ist nicht (mehr) vorhanden", "notFound");
   const STOP_TEXT: Record<SearchStopReason, string> = {
     cancelled: "Die Suche wurde abgebrochen",
@@ -2052,7 +2058,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     };
     const nameOk = (name: string): boolean => (nameRe ? nameRe.test(name) : true);
     const nameHit = (path: string, entry: Entry): void => {
-      push({ path, kind: entry.kind, size: entry.size, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+      push({ path, kind: entry.kind, size: entry.size, modified: entry.modified, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
     };
     const total = MOCK_SEARCH_TOTAL_BYTES;
 
@@ -2073,7 +2079,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       }
       search.counters.filesSearched += 1;
       for (const hit of scan.hits) {
-        if (!push({ path, kind: "file", size: entry.size, line: hit.line, excerpt: hit.excerpt, matchStart: hit.matchStart, matchLen: hit.matchLen })) return;
+        if (!push({ path, kind: "file", size: entry.size, modified: entry.modified, line: hit.line, excerpt: hit.excerpt, matchStart: hit.matchStart, matchLen: hit.matchLen })) return;
+        if (options.firstMatchOnly) return;
       }
       if (scan.moreHits) stop("hits");
       if (scan.cutLine) issue(`${path}: Zeilen über 65536 Bytes wurden nur zum Teil durchsucht`);
@@ -3396,7 +3403,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       pendingErrors.get(id)?.("abort"); pendingErrors.delete(id);
       job.gate?.();
       const warning = job.inFlight?.commit() ?? null; // fortsetzbare Teildatei samt Hinweis
-      if (statusOf(id).title?.kind !== "sort") publish(id, {
+      // Sortieren und Suchen legen wie im Kern erst ihr Ergebnis ab und enden dann.
+      if (!["sort", "search"].includes(statusOf(id).title?.kind ?? "")) publish(id, {
         state: "cancelled",
         bytesPerSecond: 0,
         ...(warning ? { warnings: [...statusOf(id).warnings, warning] } : {}),
@@ -3423,6 +3431,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const index = interruptedMoves.findIndex(entry => entry.id === id);
       if (index < 0) throw new CoreError("Unterbrochene Verschiebung nicht gefunden", "notFound");
       interruptedMoves.splice(index, 1);
+      return null;
     },
 
     async loadSettings() {
@@ -3431,7 +3440,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const fresh: Settings = {
           sidebarMode: "full", sidebarWidth: 210, sidebarCollapsed: [], sidebarHidden: [], sidebarDiscovery: false,
           lastSeenVersion: null,
-          version: 9,
+          version: 10,
           exclusions: defaultExclusions,
           transferReview: "conflicts",
           verifyPolicy: "auto",
@@ -3443,6 +3452,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           fontWeight: "normal",
           language: "auto",
           savedFilters: [],
+          externalTools: [],
+          toolbarButtons: [],
           sort: { rules: [] },
           bookmarks: [],
           session: { windows: [], activeWindow: 0 },
@@ -3683,8 +3694,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       void (async (): Promise<void> => {
         try {
           await runSearch(job, search, start, options);
-          searches.set(job.id, search);
-          publish(job.id, { state: "done", filesDone: search.hits.length });
+          if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
+          publish(job.id, { state: "done", filesDone: search.counters.dirsVisited });
         } catch (error) {
           if (error instanceof CancelledSignal) {
             // Wie im Kern: ein abgebrochener Lauf behält, was er bis dahin gefunden hat.
@@ -3692,7 +3703,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             search.incomplete = true;
             search.stopped = "cancelled";
             search.issues.push(STOP_TEXT.cancelled);
-            searches.set(job.id, search);
+            if (!discardedSearches.delete(job.id)) searches.set(job.id, search);
             publish(job.id, { state: "cancelled" });
           } else {
             addFailure(job.id, start, error instanceof Error ? error.message : "Unbekannter Fehler");
@@ -3700,6 +3711,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           }
         } finally {
           runningSearches -= 1;
+          if (runningSearches === 0) discardedSearches.clear();
         }
       })();
       return job.id;
@@ -3720,7 +3732,17 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
 
     async searchClose(id): Promise<void> {
-      if (!searches.delete(id)) throw searchGone();
+      if (searches.delete(id)) return;
+      if (runningSearches > 0) discardedSearches.add(id);
+      throw searchGone();
+    },
+
+    async externalToolRun(id, context) {
+      const tool = settings?.externalTools?.find(t => t.id === id);
+      if (!tool) throw new CoreError("", "toolUnknown");
+      const result = expandTool(tool, context);
+      if ("kind" in result) throw new CoreError(tool.program, result.kind, result.side);
+      console.info("[Mock] start", result.argv);
     },
 
     async sortPlan(rawSource, rawTarget, names) {

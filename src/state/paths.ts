@@ -98,8 +98,11 @@ function normalizeLocal(path: string): string {
 export const TRASH_PATH = "trash:";
 export const isTrashPath = (path: string): boolean => path === TRASH_PATH;
 
+/** Scheinpfad eines Such-Tabs (`search:1`); nie ein echter Ordner, geht nie an den Kern. */
+export const isSearchPath = (path: string): boolean => path.startsWith("search:");
+
 export function normalizePath(path: string): string {
-  if (isTrashPath(path)) return path;
+  if (isTrashPath(path) || isSearchPath(path)) return path;
   // Bei gespeicherten Profilen gehört der Schrägstrich in „conn:id!/“ zur Wurzel.
   const profile = /^(conn:[^!]+!)(\/.*)$/.exec(path);
   if (profile) return profile[1] + normalizeLocal(profile[2]!);
@@ -142,6 +145,7 @@ export function baseName(path: string): string {
 }
 
 export function joinPath(dir: string, name: string): string {
+  if (isSearchPath(dir)) return name; // ein Treffer trägt seinen vollen Pfad als Namen
   const parsed = parseArchivePath(dir);
   if (parsed) return formatArchivePath(normalizePath(parsed.outer), joinPath(parsed.inner, name));
   const norm = normalizeLocal(dir);
@@ -180,6 +184,10 @@ export function crumbsOf(path: string, connections: RemoteConnections = {}): Cru
   return [...head, ...parts.map((part, index) => ({ label: part, path: formatArchivePath(outer, `/${parts.slice(0, index + 1).join("/")}`) }))];
 }
 
+/** Index der Brotkrume des Sperrordners, sonst -1; bei SMB teilen sich Host und Freigabe den Pfad, dann gilt die Freigabe. */
+export const lockedCrumb = (crumbs: readonly Crumb[], lockRoot: string | undefined): number =>
+  lockRoot === undefined ? -1 : crumbs.map((crumb) => crumb.path).lastIndexOf(lockRoot);
+
 /** Lesbarer Pfad für Anzeige: `/ordner/archiv.zip/innen/pfad` (nie das kodierte Rohformat). */
 export function displayPath(path: string, connections: RemoteConnections = {}): string {
   const remote = parseRemotePath(path);
@@ -204,3 +212,6 @@ export function extensionOnlyReason(path: string): "remote" | "archive" | "trash
   if (parseRemotePath(path)) return "remote";
   if (!path.startsWith("/")) return "unknown";
 }
+
+/** Name für eine einzeilige Anzeige: Leerzeichen bleiben, ein Zeilenumbruch im Namen wird zum Leerzeichen. */
+export const oneLine = (name: string): string => name.replace(/[\r\n]/g, " ");

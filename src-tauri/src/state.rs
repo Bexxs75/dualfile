@@ -679,6 +679,9 @@ pub struct AppState {
     submit_lock: Mutex<()>,
     watcher: Option<WatchService>,
     router: Arc<VfsRouter>,
+    /// External tools as the UI last loaded or saved them. Starts use this list, never the
+    /// file: a file changed behind the UI must not start something the UI does not show.
+    tools: Mutex<Vec<dualfile_core::external_tool::ExternalTool>>,
     /// Server connections: profiles, secrets, trust (see `state/connection_impl.rs`).
     connections: ConnectionState,
     /// Plugins: runtime and the ones switched on (see `state/plugin_impl.rs`).
@@ -745,6 +748,7 @@ impl AppState {
             undo_dirs: Arc::default(),
             home,
             config_dir,
+            tools: Mutex::default(),
             jobs,
             shared,
             transfers: Default::default(),
@@ -1219,8 +1223,13 @@ impl AppState {
         let lane = crate::lanes::destination_lane(&destination);
         let errors = self.shared.errors.clone();
         let config_dir = self.config_dir.clone();
-        let policy = self.load_core_settings().0.verify_policy;
-        let verify = crate::verification::mode(&destination, policy);
+        let verify = match &reviewed {
+            Some(stored) => stored.plan.verify,
+            None => {
+                let policy = self.load_core_settings().0.verify_policy;
+                crate::verification::mode(&destination, policy)
+            }
+        };
         #[cfg(test)]
         let scan_limits = self.name_scan_limits;
         #[cfg(not(test))]
@@ -1317,7 +1326,6 @@ impl AppState {
                             &*dest_vfs,
                             &settings::load(&config_dir).0.exclusions,
                             &job,
-                            verify,
                         )
                     } else if moving {
                         ops::move_verified(
@@ -1344,15 +1352,9 @@ impl AppState {
                     if let Some(location) = remote {
                         if moving {
                             let roots = undo_impl::roots(&report.created);
-                            let safe = !report.replaced
-                                && roots.iter().all(|(p, _)| sources.contains(p))
-                                && report.removed_source_dirs.iter().all(|dir| {
-                                    roots
-                                        .iter()
-                                        .any(|(source, _)| dir.path().starts_with(source.path()))
-                                })
+                            let safe = undo_impl::can_move_back(&report, &roots, &sources)
                                 && remote_dir.is_none();
-                            let op = if safe && !roots.is_empty() {
+                            let op = if safe {
                                 RemoteOperation::Move(&roots)
                             } else {
                                 RemoteOperation::Unavailable(
@@ -1374,7 +1376,9 @@ impl AppState {
                             );
                         } else {
                             if let Some(folder) = remote_dir {
-                                report.remote_created.push((folder, EntryKind::Dir, 0));
+                                report
+                                    .remote_created
+                                    .push((folder, EntryKind::Dir, 0, None));
                             }
                             recorder.remote(
                                 location,
@@ -1386,10 +1390,10 @@ impl AppState {
                         let pairs = undo_impl::roots(&report.created);
                         let mut report_dirs = report.created_dirs.clone();
                         if pairs.iter().all(|(source, _)| sources.contains(source))
-                            && report.removed_source_dirs.iter().all(|path| {
+                            && report.removed_source_dirs.iter().all(|dir| {
                                 pairs
                                     .iter()
-                                    .any(|(source, _)| path.path().starts_with(source.path()))
+                                    .any(|(source, _)| dir.path.path().starts_with(source.path()))
                             })
                         {
                             report_dirs.retain(|dir| {
@@ -1397,16 +1401,17 @@ impl AppState {
                                     .iter()
                                     .any(|(_, target)| dir.path.path().starts_with(target.path()))
                             });
-                            recorder.record(recorder.journal.record_move_with_dirs(
-                                &pairs,
-                                report.replaced,
-                                report_dirs,
-                                Vec::new(),
-                            ));
-                        } else if report.failed.is_empty()
-                            && report.skipped.is_empty()
-                            && !report.cancelled
-                        {
+                            recorder.record_move(
+                                recorder.journal.record_move_with_dirs(
+                                    &pairs,
+                                    report.replaced,
+                                    report_dirs,
+                                    Vec::new(),
+                                ),
+                                &report,
+                            );
+                        } else {
+                            // `created` lists only what left its source, also after a failure.
                             let directories: std::collections::HashSet<_> =
                                 report_dirs.iter().map(|dir| &dir.path).collect();
                             let files = report
@@ -1415,12 +1420,15 @@ impl AppState {
                                 .filter(|(_, target)| !directories.contains(target))
                                 .cloned()
                                 .collect::<Vec<_>>();
-                            recorder.record(recorder.journal.record_move_with_dirs(
-                                &files,
-                                report.replaced,
-                                report_dirs,
-                                report.removed_source_dirs.clone(),
-                            ));
+                            recorder.record_move(
+                                recorder.journal.record_move_with_dirs(
+                                    &files,
+                                    report.replaced,
+                                    report_dirs,
+                                    report.removed_source_dirs.clone(),
+                                ),
+                                &report,
+                            );
                         }
                     } else if local
                         && sources
@@ -1535,6 +1543,9 @@ impl AppState {
             .ok_or_else(|| UiError::new("invalidPath", "Ungültiger Pfad"))?;
         let mount_table = self.mount_table();
         let errors = self.shared.errors.clone();
+        // On a server only a copy that was read back can be taken back later.
+        let policy = self.load_core_settings().0.verify_policy;
+        let verify = crate::verification::mode(&sources[0], policy);
         self.submit_job_with_lane(
             name,
             Some(title),
@@ -1545,7 +1556,7 @@ impl AppState {
             lane,
             move |resolver| {
                 Box::new(move |job| {
-                    let job = job.with_error_resolver(Some(Arc::new(
+                    let job = job.with_verify(verify).with_error_resolver(Some(Arc::new(
                         crate::item_error::BridgeErrorResolver {
                             job: resolver.job.clone(),
                             bridge: errors,
@@ -2106,11 +2117,17 @@ impl AppState {
 
     pub fn load_settings(&self) -> LoadedSettingsDto {
         let (loaded, outcome) = self.load_core_settings();
+        *lock(&self.tools) = loaded.external_tools.clone();
         LoadedSettingsDto {
             interrupted_moves: dualfile_core::sort::interrupted_moves(),
             settings: SettingsDto::from(&loaded),
             outcome: outcome.into(),
         }
+    }
+
+    /// Leaves the accepted tools alone: only what the UI shows may be started.
+    pub fn terminal_shell(&self) -> String {
+        self.load_core_settings().0.terminal_shell
     }
 
     /// The profile list is not part of what the UI saves: the stored profiles (with their
@@ -2128,9 +2145,39 @@ impl AppState {
         updated.plugins = current.plugins;
         updated.version = settings::SETTINGS_VERSION;
         settings::save(&self.config_dir, &updated, false)?;
+        *lock(&self.tools) = updated.external_tools;
         self.discovery
             .set_enabled(updated.sidebar_discovery, self.shared.sink.as_ref());
         Ok(())
+    }
+
+    /// Starts a user-defined program. The UI names only the tool and the paths.
+    pub fn external_tool_run(
+        &self,
+        id: &str,
+        context: &dualfile_core::external_tool::ToolContext,
+    ) -> Result<(), UiError> {
+        use dualfile_core::external_tool::{start, ToolError};
+        let tool = lock(&self.tools)
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .ok_or_else(|| UiError::new("toolUnknown", ""))?;
+        // The sandbox sees other files under the same paths, so nothing is started from there.
+        if dualfile_core::packaging::packaging() == dualfile_core::packaging::Packaging::Flatpak {
+            return Err(UiError::new("toolFlatpak", ""));
+        }
+        start(&tool, context, &self.home).map_err(|error| {
+            log::warn!("External tool {id}: {}", error.kind());
+            UiError {
+                kind: error.kind().into(),
+                message: match &error {
+                    ToolError::Start(reason) => reason.clone(),
+                    _ => tool.program.clone(),
+                },
+                label: error.side().map(|side| side.as_str().into()),
+            }
+        })
     }
 
     /// Replaces the set of watched folders. An empty list stops watching.

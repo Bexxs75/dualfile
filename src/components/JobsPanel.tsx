@@ -15,6 +15,7 @@ export function JobsPanel() {
   const conflicts = useAppState(s => s.conflicts);
   const itemErrors = useAppState(s => s.itemErrors);
   const kinds = useAppState((state) => state.jobKinds);
+  const searches = useAppState(state => state.searches);
   // Papierkorb-Aufträge sind sofort fertig und stehen als Meldung da, nicht als Auftrag.
   // Vergleiche zeigt ihr Dialog mit eigenem Fortschritt.
   const shown = jobs.filter((job) => kinds[job.id] !== "trash" && kinds[job.id] !== "compare");
@@ -31,7 +32,7 @@ export function JobsPanel() {
         const info = summarizeJob(job);
         const finished = isFinished(job.state);
         const kind = kinds[job.id];
-        const presentation = formatJobPresentation({ job, kind, waiting: [...conflicts, ...itemErrors].some(q => q.jobId === job.id) }, tr);
+        const presentation = formatJobPresentation({ job, kind, waiting: [...conflicts, ...itemErrors].some(q => q.jobId === job.id), hits: Object.values(searches).find(s => s.jobId === job.id)?.entries.length }, tr);
         const name = kind === "undo" ? tr("action.undo") : jobDisplayName(job, tr);
         const failedText =
           kind === "undo" || info.failedCount === 0
@@ -82,6 +83,7 @@ export function JobsPanel() {
               ) : null}
               {job.state === "running" && job.bytesPerSecond > 0 ? <span>{tr("jobs.speed", { speed: formatBytes(job.bytesPerSecond, language) })}</span> : null}
             </div>
+            {finished && job.warnings.some(warning => warning.message === "partlyMoved") ? <p className="job-note">{tr("jobs.bothPlaces")}</p> : null}
             {failedText ? (
               <details className="job-errors" open={finished}>
                 <summary>{job.nameProblemCount

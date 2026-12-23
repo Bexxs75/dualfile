@@ -2,12 +2,12 @@
 //! store that keeps finished results on the Rust side. The UI only ever holds the number
 //! (job number = result id); the hits stay here and are fetched in pages.
 
-use crate::convert::{kind_name, vpath_text, UiError};
+use crate::convert::{kind_name, millis, vpath_text, UiError};
 use dualfile_core::search::{
     NameMode, SearchHit, SearchLimits, SearchOptions, SearchResult, StopReason, MAX_PATTERN_BYTES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +40,8 @@ pub struct SearchOptionsDto {
     pub text: Option<String>,
     pub text_regex: bool,
     pub text_case_sensitive: bool,
+    /// One hit per file: its first match.
+    pub first_match_only: bool,
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
     /// Milliseconds since 1970.
@@ -62,6 +64,7 @@ impl Default for SearchOptionsDto {
             text: None,
             text_regex: false,
             text_case_sensitive: false,
+            first_match_only: false,
             min_size: None,
             max_size: None,
             modified_after: None,
@@ -124,6 +127,7 @@ impl SearchOptionsDto {
             text: self.text.clone(),
             text_regex: self.text_regex,
             text_case_sensitive: self.text_case_sensitive,
+            first_match_only: self.first_match_only,
             min_size: self.min_size,
             max_size: self.max_size,
             modified_after: self.modified_after.map(time_of),
@@ -153,6 +157,8 @@ pub struct SearchHitDto {
     pub path: String,
     pub kind: &'static str,
     pub size: u64,
+    /// Milliseconds since 1970.
+    pub modified: Option<i64>,
     /// 1-based line number of a text hit; `None` for a name hit.
     pub line: Option<u64>,
     pub excerpt: Option<String>,
@@ -166,6 +172,7 @@ fn hit_dto(hit: &SearchHit) -> SearchHitDto {
         path: vpath_text(&hit.path),
         kind: kind_name(hit.kind),
         size: hit.size,
+        modified: hit.modified.map(millis),
         line: hit.line,
         excerpt: hit.excerpt.clone(),
         match_start: hit.match_start,
@@ -257,6 +264,18 @@ struct StoreInner {
     results: HashMap<u64, Arc<SearchResult>>,
     /// Searches that were reserved but have not delivered their result yet.
     running: usize,
+    /// Closed while searches were running: their results are dropped on arrival. Forgotten as
+    /// soon as nothing runs any more, so stray numbers cannot pile up.
+    discarded: HashSet<u64>,
+}
+
+impl StoreInner {
+    fn stopped(&mut self) {
+        self.running = self.running.saturating_sub(1);
+        if self.running == 0 {
+            self.discarded.clear();
+        }
+    }
 }
 
 /// Search results by job number. At most `MAX_SEARCHES` exist (running ones count); the UI
@@ -292,9 +311,15 @@ impl SearchStore {
         self.guard().results.get(&id).cloned()
     }
 
-    /// Frees the result; `false` if there was none.
+    /// Frees the result; `false` if there was none (yet). A search that still runs then frees
+    /// its slot when it ends.
     pub fn close(&self, id: u64) -> bool {
-        self.guard().results.remove(&id).is_some()
+        let mut inner = self.guard();
+        let found = inner.results.remove(&id).is_some();
+        if !found && inner.running > 0 {
+            inner.discarded.insert(id);
+        }
+        found
     }
 
     #[cfg(test)]
@@ -313,16 +338,17 @@ impl SearchReservation {
     pub fn finish(mut self, id: u64, result: SearchResult) {
         self.used = true;
         let mut inner = self.store.guard();
-        inner.running = inner.running.saturating_sub(1);
-        inner.results.insert(id, Arc::new(result));
+        if !inner.discarded.remove(&id) {
+            inner.results.insert(id, Arc::new(result));
+        }
+        inner.stopped();
     }
 }
 
 impl Drop for SearchReservation {
     fn drop(&mut self) {
         if !self.used {
-            let mut inner = self.store.guard();
-            inner.running = inner.running.saturating_sub(1);
+            self.store.guard().stopped();
         }
     }
 }
@@ -364,6 +390,38 @@ mod tests {
     }
 
     #[test]
+    fn a_result_closed_while_running_is_dropped_on_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = || {
+            search(
+                &VfsRouter::new(),
+                &VPath::local(dir.path()).unwrap(),
+                &SearchOptionsDto {
+                    name: Some("x".into()),
+                    ..SearchOptionsDto::default()
+                }
+                .to_core()
+                .unwrap(),
+                &JobHandle::silent(),
+            )
+            .unwrap()
+        };
+        let store = Arc::new(SearchStore::default());
+        let first = store.reserve().unwrap();
+        let second = store.reserve().unwrap();
+        // Nothing to free yet, but the result must not take a slot later.
+        assert!(!store.close(1));
+        first.finish(1, result());
+        assert!(store.get(1).is_none());
+        second.finish(2, result());
+        assert!(store.get(2).is_some());
+        // An unknown number is forgotten once nothing runs.
+        assert!(!store.close(3));
+        store.reserve().unwrap().finish(3, result());
+        assert!(store.get(3).is_some());
+    }
+
+    #[test]
     fn options_map_to_core_with_fixed_budgets() {
         let dto = SearchOptionsDto {
             name: Some("*.rs".into()),
@@ -383,5 +441,25 @@ mod tests {
             serde_json::from_str(r#"{"text":"x","textRegex":true,"inArchives":true}"#).unwrap();
         assert!(parsed.text_regex && parsed.in_archives && parsed.recursive);
         assert_eq!(parsed.archive_depth, 1);
+        assert!(!parsed.to_core().unwrap().first_match_only);
+        let first: SearchOptionsDto =
+            serde_json::from_str(r#"{"text":"x","firstMatchOnly":true}"#).unwrap();
+        assert!(first.to_core().unwrap().first_match_only);
+    }
+
+    #[test]
+    fn hits_send_the_modification_time_in_milliseconds() {
+        let hit = SearchHit {
+            path: VPath::local("/a.txt").unwrap(),
+            kind: dualfile_core::vfs::EntryKind::File,
+            size: 1,
+            modified: Some(UNIX_EPOCH + Duration::from_millis(1500)),
+            line: None,
+            excerpt: None,
+            match_start: 0,
+            match_len: 0,
+        };
+        let json = serde_json::to_value(hit_dto(&hit)).unwrap();
+        assert_eq!(json["modified"], 1500);
     }
 }

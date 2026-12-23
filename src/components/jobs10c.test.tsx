@@ -161,7 +161,7 @@ test("all state badges and fixed checksum failure text are displayed", async () 
   act(() => {
     for (const [id, state] of (["queued", "running", "paused", "done", "failed", "cancelled"] as const).entries()) {
       rt.store.dispatch({ type: "job", event: { type: "job", status: status({ id, state,
-        failed: state === "failed" ? [{ path: "x", kind: "verifyFailed", message: "backend detail" }] : [],
+        failed: state === "failed" ? [{ path: "x", kind: "verifyFailed", message: "backend detail" }, { path: "y", kind: "sourceRetained", message: "backend detail" }] : [],
       }) } });
     }
   });
@@ -169,6 +169,7 @@ test("all state badges and fixed checksum failure text are displayed", async () 
     expect(document.querySelector(`[data-state="${state}"] .job-state`)).toHaveTextContent(label);
   }
   expect(screen.getByText(/Die Prüfsumme stimmt nach dem Übertragen nicht überein/)).toBeVisible();
+  expect(screen.getByText(/Kopie angelegt. Die Quelle bleibt/)).toBeVisible();
   expect(screen.queryByText(/backend detail/)).toBeNull();
 });
 
@@ -189,4 +190,18 @@ test("job cards use honest entry counts, short ETA, skipped outcomes and waiting
   act(() => rt.store.dispatch({ type: "itemErrorAdd", error: { jobId: 3, name: "x", kind: "permission", message: "" } }));
   expect(screen.getByText("Wartet auf Eingabe")).toBeVisible();
   expect(screen.queryByText("noch ca. 12 s")).toBeNull();
+});
+
+test("a partly failed move says that copies now lie in both places", async () => {
+  const { rt } = await setup();
+  const failed = [{ path: "/a/tree/locked/x", message: "Zugriff verweigert" }];
+  act(() => {
+    rt.store.dispatch({ type: "jobKind", id: 1, kind: "move" });
+    rt.store.dispatch({ type: "job", event: { type: "job", status: status({ state: "failed", filesDone: 4, failed, warnings: [{ path: "/a/tree", message: "partlyMoved" }] }) } });
+  });
+  expect(screen.getByText("1 von 5 nicht verschoben")).toBeVisible();
+  expect(screen.getByText("Was kopiert, aber an der Quelle nicht gelöscht wurde, liegt jetzt an beiden Orten.")).toBeVisible();
+  // Without that note the line is absent, also for a move with other failures.
+  act(() => rt.store.dispatch({ type: "job", event: { type: "job", status: status({ id: 2, state: "failed", failed }) } }));
+  expect(screen.getAllByText(/liegt jetzt an beiden Orten/)).toHaveLength(1);
 });

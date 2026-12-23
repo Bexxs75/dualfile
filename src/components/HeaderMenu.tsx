@@ -54,7 +54,7 @@ export function HeaderMenu({ label, title, children, items, className = "", port
   }, [open]);
   useEffect(() => { if (!open) setSub(null); }, [open]);
   const renderMenu = (node: ReactNode) => portal ? createPortal(node, document.body) : node;
-  return <div className={`header-menu ${className}`} ref={root} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) && !menu.current?.contains(e.relatedTarget) && !subMenu.current?.contains(e.relatedTarget)) setOpen(false); }}>
+  return <div className={`header-menu ${className}`} ref={root} onKeyDownCapture={e => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget) && !menu.current?.contains(e.relatedTarget) && !subMenu.current?.contains(e.relatedTarget)) setOpen(false); }}>
     <button ref={trigger} type="button" className="header-chip" aria-label={label} title={open ? undefined : title} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
       onClick={() => { last.current = false; setOpen(!open); }} onKeyDown={e => {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); last.current = e.key === "ArrowUp"; setOpen(true); }

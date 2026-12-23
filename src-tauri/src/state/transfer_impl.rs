@@ -21,7 +21,7 @@ fn invalid() -> UiError {
 impl Store {
     fn insert(&self, stored: Stored) -> serde_json::Value {
         let token = token_text(ops::new_token());
-        let dto = serde_json::json!({"token": token, "rows": stored.plan.rows});
+        let dto = serde_json::json!({"token": token, "rows": stored.plan.rows, "available": stored.plan.available});
         let mut plans = lock(&self.0);
         plans.push_back((token, stored));
         if plans.len() > 8 {
@@ -63,14 +63,17 @@ impl AppState {
             self.exclusion_root(&destination),
         ];
         let profile = self.name_profile(&destination);
+        let settings = self.load_core_settings().0;
+        let verify = crate::verification::mode(&destination, settings.verify_policy);
         let plan = Plan::new(
             &*sv,
             &*dv,
             &paths,
             destination,
             moving,
+            verify,
             profile,
-            (&self.load_core_settings().0.exclusions, roots),
+            (&settings.exclusions, roots),
         );
         Ok(self.transfers.insert(Stored {
             plan,
@@ -101,6 +104,16 @@ impl AppState {
         let mut stored = self.transfers.take(token)?;
         if !stored.plan.select(indices) {
             return Err(invalid());
+        }
+        if stored
+            .target
+            .upgrade()
+            .is_some_and(|target| !stored.plan.fits(&*target))
+        {
+            return Err(UiError::new(
+                "noSpace",
+                "Die Auswahl passt nicht auf das Ziel",
+            ));
         }
         let sources = stored
             .plan

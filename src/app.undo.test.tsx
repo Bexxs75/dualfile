@@ -133,7 +133,7 @@ test("running undo can be cancelled from history and retried", async () => {
 test("English labels and all fixed error codes; backend labels are never displayed", async () => {
   const app = await setupApp({ language: "en", wrap: (api) => ({ ...api,
     undoList: async () => [{ id: 1, time: 0, kind: "move", label: "/private/backend-message", undone: false }],
-    undoRun: async () => ({ jobId: 1, ok: false, done: 3, remaining: 2, cancelled: false, items: [], more: 0, removedDirs: 0, errors: ["changed", "conflict", "alreadyUndone", "notFound", "unsupported", "notLocal", "io"] }),
+    undoRun: async () => ({ jobId: 1, ok: false, done: 3, remaining: 2, cancelled: false, items: [], more: 0, removedDirs: 0, keptCopies: 0, errors: ["changed", "conflict", "alreadyUndone", "notFound", "unsupported", "notLocal", "io"] }),
   }) });
   expect(document.querySelector(".undo-toast")).toBeNull();
   await app.user.click(screen.getByRole("button", { name: "Tools" }));
@@ -143,6 +143,44 @@ test("English labels and all fixed error codes; backend labels are never display
   expect(panel.getByText("3 of 5 undone, 2 remaining")).toBeInTheDocument();
   expect(panel.getByRole("status").querySelectorAll("p")).toHaveLength(7);
   expect(document.body).not.toHaveTextContent("/private/backend-message");
+});
+
+test("undo after a partly failed move says which copies it leaves, in the message and in the history", async () => {
+  const app = await setupApp({ wrap: (api) => ({ ...api,
+    undoList: async () => [{ id: 1, time: 0, kind: "move", label: "x", undone: false }],
+    undoRun: async () => ({ jobId: 1, ok: true, done: 1, remaining: 0, cancelled: false, items: [], more: 0, removedDirs: 0, keptCopies: 1, errors: [] }),
+  }) });
+  const panel = await openHistory(app);
+  await app.user.click(panel.getByRole("button", { name: "Rückgängig: Verschieben" }));
+  const text = "1 Kopie bleibt am Ziel. Ihre Quelle wurde beim Verschieben nicht entfernt und liegt weiter am ursprünglichen Ort.";
+  expect(panel.getByText(text)).toBeInTheDocument();
+  expect(document.querySelector(".toast")).toHaveTextContent(`1 rückgängig gemacht. ${text}`);
+});
+
+test("an undo across drives that came back only in part explains where things lie, in German and English", async () => {
+  for (const [language, open, button, texts] of [
+    ["de", ["Werkzeuge", "Verlauf der Änderungen …"], "Rückgängig: Verschieben", [
+      "Zugriff verweigert", "Am ursprünglichen Ort ist nicht genug Platz",
+      "Zurückkopiert. Die Kopie am Ziel bleibt, weil nicht sicher ist, dass beide noch übereinstimmen",
+      "Nur teilweise zurückgeholt. Am Ziel bleibt, was dort neu ist oder nicht sicher gelöscht werden konnte; schon Zurückkopiertes liegt dann an beiden Orten",
+    ]],
+    ["en", ["Tools", "Change history …"], "Undo: Move", [
+      "Access denied", "Not enough space at the original place",
+      "Copied back. The copy at the destination was kept because it is not certain that both still match",
+      "Only partly restored. Whatever is new at the destination or could not be deleted safely stays there; anything already copied back then exists in both places",
+    ]],
+  ] as const) {
+    const app = await setupApp({ language, wrap: (api) => ({ ...api,
+      undoList: async () => [{ id: 1, time: 0, kind: "move", label: "x", undone: false }],
+      undoRun: async () => ({ jobId: 1, ok: false, done: 0, remaining: 1, cancelled: false, items: [], more: 0, removedDirs: 0, keptCopies: 0, errors: ["denied", "noSpace", "retained", "partlyBack"] }),
+    }) });
+    await app.user.click(screen.getByRole("button", { name: open[0] }));
+    await app.user.click(screen.getByRole("menuitem", { name: open[1] }));
+    const panel = within(screen.getByRole("dialog"));
+    await app.user.click(panel.getByRole("button", { name: button }));
+    for (const text of texts) expect(panel.getByText(text)).toBeInTheDocument();
+    app.view.unmount();
+  }
 });
 
 test("Ctrl+N opens the connections dialog and Escape closes it", async () => {
