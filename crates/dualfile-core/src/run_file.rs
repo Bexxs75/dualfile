@@ -4,8 +4,8 @@ use crate::external_tool::{spawn_detached, tool_env_of_process};
 use crate::helpers::is_executable_file;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -69,6 +69,11 @@ fn kind_of(head: &[u8]) -> Option<ProgramKind> {
 /// The program at `path` (links followed), or `None` if the file is to be opened normally. The
 /// permission alone says nothing on FAT, NTFS or SMB, so the content has to match as well.
 pub fn check(path: &Path) -> Option<Program> {
+    inspect(path).map(|(program, _)| program)
+}
+
+/// `check` together with the real path of the file that was looked at.
+fn inspect(path: &Path) -> Option<(Program, PathBuf)> {
     let real = path.canonicalize().ok()?;
     if excluded(path) || excluded(&real) || !is_executable_file(&real) {
         return None;
@@ -78,7 +83,7 @@ pub fn check(path: &Path) -> Option<Program> {
     let meta = file.metadata().ok()?;
     let mut head = Vec::new();
     file.take(256).read_to_end(&mut head).ok()?;
-    Some(Program {
+    let program = Program {
         kind: kind_of(&head)?,
         token: format!(
             "{}:{}:{}:{}.{}:{}.{}:{:o}",
@@ -91,17 +96,23 @@ pub fn check(path: &Path) -> Option<Program> {
             meta.ctime_nsec(),
             meta.mode()
         ),
-    })
+    };
+    Some((program, real))
 }
 
 /// Starts the program `check` returned `token` for, in its folder and without arguments. It runs
-/// on its own; only its first moment is watched. Scripts need their real path, so the kernel
-/// opens the file once more after this last check.
+/// on its own; only its first moment is watched.
+///
+/// The real path is started, so a link cannot lead elsewhere any more. The kernel still opens
+/// that path once more right after this last check. Starting the open descriptor instead would
+/// not help scripts, whose interpreter needs a path, and would break programs handled by a
+/// binfmt interpreter (AppImageLauncher, qemu), which only gets `/proc/self/fd/N`.
 pub fn run(path: &Path, token: &str) -> Result<(), RunError> {
-    if check(path).is_none_or(|program| program.token != token) {
-        return Err(RunError::Changed);
-    }
-    let mut command = Command::new(path);
+    let (_, real) = inspect(path)
+        .filter(|(program, _)| program.token == token)
+        .ok_or(RunError::Changed)?;
+    let mut command = Command::new(real);
+    command.arg0(path);
     tool_env_of_process().apply(&mut command);
     command.current_dir(path.parent().unwrap_or(Path::new("/")));
     let ended = spawn_detached(command).map_err(|error| match error.raw_os_error() {
@@ -123,7 +134,6 @@ pub fn run(path: &Path, token: &str) -> Result<(), RunError> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
     use std::time::Instant;
 
     /// Written by a child: a parallel test forking here would inherit our writable descriptor,
@@ -284,6 +294,36 @@ mod tests {
         assert_eq!(run(&good, &asked), Err(RunError::Changed));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!dir.path().join("evil").exists() && !dir.path().join("good").exists());
+    }
+
+    #[test]
+    fn the_checked_target_of_a_link_starts_even_if_the_link_depends_on_the_folder() {
+        // `/proc/self/cwd` means another folder once the program has changed into its own.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let good = file(&root, "tool", "755", "#!/bin/sh\\necho end > good\\n");
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let depth = cwd.components().count() - 1;
+        let from_root = good.strip_prefix("/").unwrap();
+        // Seen from `folder`, as many levels up as from here lead to `root` instead of `/`.
+        let folder = root.join("s/".repeat(depth));
+        let decoy = root.join(from_root);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+        file(
+            decoy.parent().unwrap(),
+            "tool",
+            "755",
+            "#!/bin/sh\\necho end > evil\\n",
+        );
+        let target = Path::new("/proc/self/cwd")
+            .join("../".repeat(depth))
+            .join(from_root);
+        let link = folder.join("link");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        run_now(&link).unwrap();
+        assert!(!folder.join("evil").exists());
+        wait_for(&folder.join("good"));
     }
 
     #[test]
