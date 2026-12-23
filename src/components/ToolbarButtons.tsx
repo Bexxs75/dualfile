@@ -9,7 +9,7 @@ import { HeaderMenu } from "./HeaderMenu";
 import { Icon, isIconName, type IconName } from "./Icon";
 import { Modal } from "./Modal";
 
-const PICK: IconName[] = ["dir", "file", "copy", "swap", "edit", "rename", "search", "compare", "archive", "text", "code", "image", "images", "music", "film", "terminal", "app", "keyboard", "computer", "server", "network", "cloud", "connect", "disk", "usb", "home", "downloads", "trash", "pin", "history", "reload", "preview", "list", "grid", "columns", "hidden", "tools", "settings", "plus", "check"];
+const PICK: IconName[] = ["dir", "file", "copy", "swap", "wide", "edit", "rename", "search", "compare", "archive", "text", "code", "image", "images", "music", "film", "terminal", "app", "keyboard", "computer", "server", "network", "cloud", "connect", "disk", "usb", "home", "downloads", "trash", "pin", "history", "reload", "preview", "list", "grid", "columns", "hidden", "tools", "settings", "plus", "check"];
 const iconOf = (name: string): IconName => isIconName(name) ? name : "tools";
 /** Holding Enter must not trigger a button over and over (external tools would start many processes). */
 const noRepeat = (e: KeyboardEvent) => { if (e.repeat && e.key === "Enter") e.preventDefault(); };

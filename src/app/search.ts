@@ -17,7 +17,7 @@ export const SEARCH_COMMANDS: ReadonlySet<string> = new Set<Command>([
   "moveUp", "moveDown", "moveLeft", "moveRight", "extendLeft", "extendRight", "home", "end", "pageUp", "pageDown",
   "extendUp", "extendDown", "extendHome", "extendEnd", "extendPageUp", "extendPageDown",
   "toggleSelection", "selectByPattern", "deselectByPattern", "invertSelection", "selectAll", "escape",
-  "open", "goUp", "view", "edit", "quickView", "compareFiles", "refresh", "search",
+  "open", "goUp", "view", "edit", "quickView", "widePane", "compareFiles", "refresh", "search",
   "newTab", "closeTab", "nextTab", "prevTab", "switchPane", "swapPanes", "toggleHidden", "terminal",
   "toggleSidebar", "toggleSidebarIcons", "focusSidebar",
   "bookmark1", "bookmark2", "bookmark3", "bookmark4", "bookmark5", "bookmark6", "bookmark7", "bookmark8", "bookmark9",

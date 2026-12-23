@@ -48,6 +48,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   command("toggleHidden", "menu.view.hidden", "hidden");
   command("terminal", "menu.view.terminal", "terminal");
   command("quickView", "menu.view.quickView", "preview");
+  command("widePane", "menu.view.widePane", "wide");
   command("newTab", "action.newTab", "plus");
   command("closeTab", "action.closeTab", "close", s => s.windows[s.active].tabs.length > 1);
   command("copy", "action.copy", "copy", s => transferable(s, "copy"));

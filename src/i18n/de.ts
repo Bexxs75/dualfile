@@ -179,6 +179,7 @@ const de = {
   "toolbar.icon.file": "Datei",
   "toolbar.icon.copy": "Kopieren",
   "toolbar.icon.swap": "Tauschen",
+  "toolbar.icon.wide": "Breite",
   "toolbar.icon.edit": "Stift",
   "toolbar.icon.rename": "Umbenennen",
   "toolbar.icon.search": "Lupe",
@@ -1545,7 +1546,9 @@ const de = {
   "key.ctrl": "Strg",
   "terminal.exited": "[Prozess beendet]",
   "menu.view.quickView": "Schnellansicht",
+  "menu.view.widePane": "Aktives Fenster in voller Breite",
   "tip.quickView": "Schnellansicht ein-/ausschalten (Strg+Q)",
+  "tip.widePane": "Aktives Fenster auf die volle Breite ziehen und zurück",
 
   // Mehrfach-Umbenennen
   "action.multiRename": "Mehrfach-Umbenennen …",
@@ -1821,6 +1824,7 @@ const de = {
   "keys.cmd.undo": "Rückgängig",
   "keys.cmd.multiRename": "Mehrfach-Umbenennen",
   "keys.cmd.quickView": "Schnellansicht",
+  "keys.cmd.widePane": "Aktives Fenster in voller Breite",
   "keys.cmd.pack": "Packen",
   "keys.cmd.compareDirs": "Ordner vergleichen",
   "keys.cmd.compareFiles": "Dateien vergleichen",

@@ -179,6 +179,7 @@ const en: Record<keyof typeof de, string> = {
   "toolbar.icon.file": "File",
   "toolbar.icon.copy": "Copy",
   "toolbar.icon.swap": "Swap",
+  "toolbar.icon.wide": "Width",
   "toolbar.icon.edit": "Pencil",
   "toolbar.icon.rename": "Rename",
   "toolbar.icon.search": "Magnifier",
@@ -1548,7 +1549,9 @@ const en: Record<keyof typeof de, string> = {
   "key.ctrl": "Ctrl",
   "terminal.exited": "[process exited]",
   "menu.view.quickView": "Quick view",
+  "menu.view.widePane": "Active pane at full width",
   "tip.quickView": "Toggle quick view (Ctrl+Q)",
+  "tip.widePane": "Stretch the active pane to full width and back",
 
   // Multi-rename
   "action.multiRename": "Multi-rename …",
@@ -1824,6 +1827,7 @@ const en: Record<keyof typeof de, string> = {
   "keys.cmd.undo": "Undo",
   "keys.cmd.multiRename": "Multi-rename",
   "keys.cmd.quickView": "Quick view",
+  "keys.cmd.widePane": "Active pane at full width",
   "keys.cmd.pack": "Pack",
   "keys.cmd.compareDirs": "Compare folders",
   "keys.cmd.compareFiles": "Compare files",

@@ -26,6 +26,7 @@ export function splitArgs(text: string): { args: string[]; error?: "quote" } {
 export const joinArgs = (args: readonly string[]) => args.map(a => a && !/[\s"'\\]/.test(a) ? a : `'${a.replaceAll("'", `'\\''`)}'`).join(" ");
 export type ExpandError = { kind: "toolNoFiles" | "toolNoDirs" | "toolNothingSelected" | "toolNotLocal" | "toolNameUnreadable"; side: "l" | "r" | "c" };
 const usedBy = (args: readonly string[]) => new Set(args.flatMap(a => a.match(PLACEHOLDER) ?? []));
+export const usesSide = (args: readonly string[], side: "l" | "r") => [...usedBy(args)].some(p => p.endsWith(side));
 const paneOf = (context: ToolContext, side: string) => side === "r" || side === "c" && context.active === "r" ? context.right : context.left;
 /** Nur was das Werkzeug wirklich braucht: nicht benutzte Listen bleiben leer. */
 export function trimContext(args: readonly string[], context: ToolContext): ToolContext {

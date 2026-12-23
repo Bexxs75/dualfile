@@ -51,6 +51,7 @@ export function Toolbar() {
     { label: tr("header.manageConnections"), icon: "list", action: () => controller.openDialog({ kind: "connections" }) },
   );
   const commands = createCommands(state, controller, tr, kind => controller.openTool(kind, path));
+  const wideKey = commands.find(c => c.id === "widePane")!.shortcut;
   const tool = (id: string): HeaderMenuItem => {
     const command = commands.find(c => c.id === id)!;
     return { label: command.title, icon: command.icon, hint: command.shortcut, action: command.execute,
@@ -85,6 +86,7 @@ export function Toolbar() {
       {iconButton("hidden", tr("menu.view.hidden"), tr("tip.hidden"), () => controller.command("toggleHidden"), showHidden)}
       {iconButton("swap", tr("menu.view.swapPanes"), tr("tip.swapPanes"), () => controller.command("swapPanes"))}
       {iconButton("preview", tr("menu.view.quickView"), tr("tip.quickView"), () => controller.command("quickView"), quickView)}
+      {iconButton("wide", tr("menu.view.widePane"), `${tr("tip.widePane")}${wideKey ? ` (${wideKey})` : ""}`, () => controller.command("widePane"), state.wide)}
       <TerminalShortcutHint>{iconButton("terminal", tr("menu.view.terminal"), tr("hint.terminal.title"), () => controller.command("terminal"), terminal)}</TerminalShortcutHint>
       <HeaderMenu label={tr("header.tools")} items={tools}><Icon name="tools" />{tr("header.tools")}</HeaderMenu>
       <ToolbarButtons commands={commands} bar={bar} />

@@ -59,6 +59,16 @@ Right-click the toolbar and choose **New button …** to add a button with an ic
 
 You can have up to 20 buttons. They are stored in `settings.json` (settings version 10).
 
+### One pane at full width
+
+The button with the two outward arrows in the toolbar stretches the active pane to the full width, for example for long paths in search results. Click it again to see both panes. The other pane keeps its tabs, filter and selection.
+
+- **Tab** switches to the other pane, which is then shown at full width.
+- Commands that need the other pane bring it back first: copying and moving (F5/F6), packing, comparing folders, swapping panes, quick view and tools with placeholders for the hidden side.
+- While dragging you can drop on folders, the path and the sidebar. The hidden pane is not a target.
+- The command **Active pane at full width** is also in the command palette. It has no key by default; you can assign one under **Settings → Keyboard** or use it for your own toolbar button.
+- Dualfile always starts with both panes.
+
 ## Deutsch
 
 ### Speicherort der AppImage
@@ -117,3 +127,13 @@ Klicke mit der rechten Maustaste auf die Werkzeugleiste und wähle **Neuer Knopf
 - **Endgültig löschen** fragt weiterhin nach, bevor etwas gelöscht wird.
 
 Bis zu 20 Knöpfe sind möglich. Sie stehen in `settings.json` (Einstellungsversion 10).
+
+### Ein Fenster in voller Breite
+
+Der Knopf mit den zwei Pfeilen nach außen in der Werkzeugleiste zieht das aktive Fenster auf die volle Breite, zum Beispiel für lange Pfade in Suchergebnissen. Ein weiterer Klick zeigt wieder beide Fenster. Das andere Fenster behält Tabs, Filter und Markierung.
+
+- **Tab** wechselt zum anderen Fenster, das dann in voller Breite erscheint.
+- Befehle, die das andere Fenster brauchen, holen es zuerst zurück: Kopieren und Verschieben (F5/F6), Packen, Ordner vergleichen, Fenster tauschen, Schnellansicht und Werkzeuge mit Platzhaltern für die verborgene Seite.
+- Beim Ziehen kannst du auf Ordnern, dem Pfad und der Seitenleiste ablegen. Das verborgene Fenster ist kein Ziel.
+- Der Befehl **Aktives Fenster in voller Breite** steht auch in der Befehlspalette. Er hat ab Werk keine Taste; du kannst unter **Einstellungen → Tastatur** eine vergeben oder ihn auf einen eigenen Knopf legen.
+- Dualfile startet immer mit beiden Fenstern.

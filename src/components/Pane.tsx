@@ -345,9 +345,11 @@ export function Pane({ w }: { w: WinIdx }) {
   const trashView = useAppState(state => isTrashPath(activeTabOf(state, w).path));
   const searchView = useAppState(state => isSearchPath(activeTabOf(state, w).path));
   const thumbs = useAppState(state => state.view[w].mode === "thumbs");
+  const wide = useAppState(state => state.wide);
   return (
     <section
-      className={`pane${active ? " active" : ""}${dropTarget ? " drop" : ""}`}
+      className={`pane${active ? " active" : ""}${dropTarget ? " drop" : ""}${wide ? " wide" : ""}`}
+      hidden={wide && !active}
       data-pane={w}
       aria-label={tr(w === 0 ? "pane.left" : "pane.right")}
       onMouseDown={() => controller.setActive(w)}
