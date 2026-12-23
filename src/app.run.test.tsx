@@ -155,3 +155,38 @@ test("the question can be switched off in the settings and is on by default", as
   await app.user.click(box);
   await waitFor(() => expect(app.runtime.store.getState().settings.confirmRun).toBe(false));
 });
+
+test("the dialog shows characters that could disguise the name", async () => {
+  const app = await setup();
+  const path = `${DOCS}/foto\u202egnp.\u200bsh\n\u00a0x  y`;
+  act(() => app.runtime.controller.openDialog({ kind: "runProgram", path, program }));
+  const box = await dialog();
+  const shown = "foto⟨U+202E⟩gnp.⟨U+200B⟩sh⟨U+000A⟩⟨U+00A0⟩x  y";
+  expect(box.querySelector(".run-path")!.textContent).toBe(`${DOCS}/${shown}`);
+  expect(box.querySelector("header")!.textContent).toContain(`„${shown}“ starten?`);
+});
+
+test("a search hit behind a link stays blocked if the tab changes while the link is followed", async () => {
+  const app = await setup({ settings: { confirmRun: false } });
+  const { controller, store } = app.runtime;
+  act(() => controller.command("search"));
+  fireEvent.change(await screen.findByLabelText("Dateiname"), { target: { value: app.name } });
+  fireEvent.submit(screen.getByLabelText("Dateiname").closest("form")!);
+  await app.runJobs();
+  await waitFor(() => expect(app.names(0)).toEqual([app.name]));
+  const { listings } = store.getState();
+  const link = listings[0].entries.find(e => e.name !== "..")!;
+  Object.assign(link, { kind: "symlink", brokenLink: false });
+  let fail: () => void = () => {};
+  const list = vi.spyOn(app.api, "list").mockImplementation(() => new Promise((_, no) => { fail = () => no(new CoreError("", "notDirectory")); }));
+  act(() => controller.activateRow(0, listings[0].entries.indexOf(link)));
+  await waitFor(() => expect(list).toHaveBeenCalled());
+  list.mockRestore();
+  await act(async () => { controller.selectTab(0, 0); });
+  expect(store.getState().windows[0].activeTab).toBe(0);
+  await act(async () => fail());
+  await waitFor(() => expect(app.check).toHaveBeenCalled());
+  await settle();
+  expect(app.run).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});

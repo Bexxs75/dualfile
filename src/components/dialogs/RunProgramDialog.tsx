@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { useController, useT } from "../../app/context";
 import type { Program } from "../../ipc/types";
-import { baseName, oneLine } from "../../state/paths";
+import { baseName, unmasked } from "../../state/paths";
 import { Modal } from "../Modal";
 import { selectText } from "./selectText";
 
@@ -14,7 +14,7 @@ export function RunProgramDialog({ path, program }: { path: string; program: Pro
   return (
     <Modal onKeyDown={event => selectText(event, textRegion.current)}
       role="alertdialog"
-      title={tr("dialog.run.title", { name: oneLine(baseName(path)) })}
+      title={tr("dialog.run.title", { name: unmasked(baseName(path)) })}
       onClose={close}
       footer={
         <>
@@ -26,7 +26,7 @@ export function RunProgramDialog({ path, program }: { path: string; program: Pro
       }
     ><div ref={textRegion} className="dlg-text">
       <p>{tr(`dialog.run.${program.kind}`)}</p>
-      <p><bdi className="run-path">{oneLine(path)}</bdi></p>
+      <p><bdi dir="ltr" className="run-path">{unmasked(path)}</bdi></p>
       <p className="muted">{tr("dialog.run.hint")}</p>
     </div></Modal>
   );

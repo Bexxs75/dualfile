@@ -718,7 +718,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   async function openEntry(w: WinIdx, entry: Entry | undefined): Promise<void> {
     if (!entry) return;
-    const dir = activeTabOf(get(), w).path;
+    const tab = activeTabOf(get(), w); // vor jedem `await`: Hier wurde geöffnet, auch wenn der Tab wechselt.
+    const dir = tab.path;
     if (entry.name === "..") return goUp(w);
     const path = joinPath(dir, entry.name);
     const name = entryLabel(entry);
@@ -735,7 +736,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (!entry.brokenLink && (await navigateTo(w, path))) return;
       if (entry.brokenLink) return toast(tr("error.openFailed", { name }), "error");
     }
-    if (path.startsWith("/") && (await openProgram(w, path))) return;
+    if (path.startsWith("/") && (await openProgram(w, tab, path))) return;
     // Remote files are copied to a local temp file by the backend before opening; that fetch can
     // take a moment, so say what is happening.
     if (parseRemotePath(path)) toast(tr("info.openingRemote", { name }), "info");
@@ -753,11 +754,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
    * Startet eine ausführbare lokale Datei, ab Werk erst nach Rückfrage. `false`: ganz normal öffnen.
    * Im Suchergebnis startet nichts, wie bei den eigenen Werkzeugen; Skripte öffnen sich dort als Text.
    */
-  async function openProgram(w: WinIdx, path: string): Promise<boolean> {
+  async function openProgram(w: WinIdx, tab: ReturnType<typeof activeTabOf>, path: string): Promise<boolean> {
     if (starting.has(path)) return true;
     starting.add(path);
     try {
-      const tab = activeTabOf(get(), w);
       const program = await api.programCheck(path).catch((error: unknown) => {
         if (error instanceof CoreError && error.kind === "runFlatpak") throw error;
         return null; // die Ursache nennt das normale Öffnen
