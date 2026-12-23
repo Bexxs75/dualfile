@@ -127,6 +127,8 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       const command = mapKey(event, context, state.settings.keybindings);
       if (command) {
         event.preventDefault();
+        // Gehaltenes Enter öffnet nur einmal: Es soll kein Programm mehrfach oder im nächsten Ordner starten.
+        if (command === "open" && event.repeat) return;
         controller.command(command);
         return;
       }

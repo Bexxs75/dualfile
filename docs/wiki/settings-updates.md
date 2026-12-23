@@ -22,6 +22,21 @@ Dualfile writes a per-user XDG autostart entry, `~/.config/autostart/de.thebexxs
 
 **Start minimized** starts Dualfile with `--minimized`, without showing the window first: with the tray icon enabled it waits in the tray, otherwise it starts minimized in the task bar. Dualfile checks that a panel really shows tray icons (a StatusNotifier host); if none appears within about ten seconds after login, the window goes to the task bar instead and minimizing or closing does not hide it for that session. The setting is read from disk again whenever the settings are opened or focused. Starting Dualfile again while it runs brings the existing window to the front. The optional `autostart_prompted` in `settings.json` only records that the question was answered.
 
+### Starting programs
+
+A double click, Enter or **Open** in the context menu starts an executable file: a program, an AppImage or a script. Dualfile asks first and shows the full path. **Cancel** has the focus; **Open with default application** opens the file as before, for example a script in the editor.
+
+**Settings → File list → Ask before starting programs** switches the question off (default: on). `confirm_run` in `settings.json` stores the choice.
+
+- A file counts as a program if it has the execute permission **and** its content is a Linux program (ELF) or starts with an interpreter line such as `#!/bin/sh`. Everything else opens normally, including documents on FAT, NTFS and network drives, where every file carries the permission.
+- A downloaded AppImage usually lacks the permission. Set it with `chmod +x`, for example in the terminal of Dualfile; until then it opens as before.
+- The program runs with your user rights in the folder of the file, without arguments and without a terminal, so you do not see its text output. It keeps running when you close Dualfile.
+- If the file is changed or replaced while the question is open, it is not started.
+- **F4** opens a script for editing and never starts it.
+- Menu entries (`.desktop`) and libraries (`.so`) are not started this way. They are opened with the default application, as before.
+- Only local files are started. Files on servers connected in Dualfile and in archives open as before. In search results, show the file in its folder first (Backspace).
+- The Flatpak version cannot start programs. It says so; scripts open as text.
+
 ### Your own tools
 
 **Settings → Tools** lists your own programs, for example BeyondCompare or a terminal. Each one has a name, a program, arguments and an optional key. They appear at the top of the **Tools** menu and in the command palette (Ctrl+K).
@@ -90,6 +105,21 @@ Das optionale Feld `last_seen_version` in `settings.json` speichert die zuletzt 
 Dualfile legt einen XDG-Autostart-Eintrag für deinen Benutzer an: `~/.config/autostart/de.thebexxs.dualfile.desktop` (oder unterhalb von `$XDG_CONFIG_HOME`, wenn das gesetzt ist). Administratorrechte sind nicht nötig. Der Eintrag startet die AppImage-Datei selbst; verschiebst du die AppImage, berichtigt Dualfile den Pfad, sobald es das nächste Mal vom neuen Ort aus läuft. **Aus** entfernt den Eintrag. Eine gleichnamige Datei, die nicht von Dualfile stammt, bleibt unangetastet und wird neben der Einstellung als Fehler gemeldet, ebenso ein nicht beschreibbarer Ordner. Die Einstellung zeigt immer, was der Eintrag auf der Platte sagt: Löschst du ihn oder schaltest ihn in den Autostart-Einstellungen deines Desktops ab, steht dort **Aus**.
 
 **Minimiert starten** startet Dualfile mit `--minimized`, ohne das Fenster vorher zu zeigen: Mit eingeschaltetem Tray-Symbol wartet es im Tray, sonst startet es minimiert in der Taskleiste. Dualfile prüft, ob eine Leiste Tray-Symbole wirklich anzeigt (StatusNotifier-Host); erscheint innerhalb von etwa zehn Sekunden nach der Anmeldung keiner, kommt das Fenster stattdessen in die Taskleiste, und Minimieren oder Schließen versteckt es in dieser Sitzung nicht. Die Einstellung wird bei jedem Öffnen oder Fokussieren der Einstellungen neu von der Platte gelesen. Ein weiterer Start, während Dualfile läuft, holt das vorhandene Fenster nach vorn. Das optionale Feld `autostart_prompted` in `settings.json` hält nur fest, dass die Frage beantwortet wurde.
+
+### Programme starten
+
+Doppelklick, Enter oder **Öffnen** im Kontextmenü starten eine ausführbare Datei: ein Programm, eine AppImage oder ein Skript. Dualfile fragt vorher nach und zeigt den vollständigen Pfad. Der Fokus liegt auf **Abbrechen**; **Mit Standardprogramm öffnen** öffnet die Datei wie bisher, zum Beispiel ein Skript im Editor.
+
+**Einstellungen → Dateiliste → Vor dem Starten von Programmen nachfragen** schaltet die Frage ab (ab Werk an). In `settings.json` steht die Wahl unter `confirm_run`.
+
+- Als Programm gilt eine Datei, wenn sie das Ausführen-Recht hat **und** ihr Inhalt ein Linux-Programm (ELF) ist oder mit einer Interpreter-Zeile wie `#!/bin/sh` beginnt. Alles andere öffnet sich normal, auch Dokumente auf FAT, NTFS und Netzlaufwerken, wo jede Datei das Recht trägt.
+- Einer heruntergeladenen AppImage fehlt das Recht meist. Setze es mit `chmod +x`, zum Beispiel im Terminal von Dualfile; bis dahin öffnet sie sich wie bisher.
+- Das Programm läuft mit deinen Benutzerrechten im Ordner der Datei, ohne Argumente und ohne Terminal; seine Textausgabe siehst du also nicht. Es läuft weiter, wenn du Dualfile schließt.
+- Wird die Datei geändert oder ausgetauscht, während die Frage offen ist, startet sie nicht.
+- **F4** öffnet ein Skript zum Bearbeiten und startet es nie.
+- Menüeinträge (`.desktop`) und Bibliotheken (`.so`) werden so nicht gestartet. Sie öffnen sich wie bisher mit dem Standardprogramm.
+- Gestartet werden nur lokale Dateien. Dateien auf in Dualfile verbundenen Servern und in Archiven öffnen sich wie bisher. Im Suchergebnis zeige die Datei erst im Ordner (Rücktaste).
+- Die Flatpak-Fassung kann keine Programme starten und sagt das; Skripte öffnen sich als Text.
 
 ### Eigene Werkzeuge
 

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 
 pub const MAX_TOOLS: usize = 50;
 pub const MAX_TOOLS_JSON: usize = 64 * 1024;
@@ -414,6 +415,11 @@ fn tool_env(
     plan
 }
 
+/// `tool_env` for the environment of this process.
+pub(crate) fn tool_env_of_process() -> EnvPlan {
+    tool_env(std::env::vars_os(), std::env::var_os("APPDIR").as_deref())
+}
+
 fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf, ToolError> {
     let direct = match program.strip_prefix("~/") {
         Some(rest) => Some(home.join(rest)),
@@ -432,14 +438,11 @@ fn resolve_program(program: &str, home: &Path, search: &OsStr) -> Result<PathBuf
     }
 }
 
-/// Starts the tool and returns at once. Its own thread starts it and waits for the end, so there
-/// is never a process without someone to reap it. The exit status is ignored (comparison programs
-/// regularly end with 1).
+/// Starts the tool and returns at once.
 pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<(), ToolError> {
     let args = expand(&tool.args, context)?;
     check_paths(&tool.args, context)?;
-    let appdir = std::env::var_os("APPDIR");
-    let env = tool_env(std::env::vars_os(), appdir.as_deref());
+    let env = tool_env_of_process();
     let search = env.replace.get(OsStr::new("PATH")).cloned();
     let program = resolve_program(&tool.program, home, &search.unwrap_or_default())?;
     let folder = Path::new(&context.pane(Side::Current).dir);
@@ -451,7 +454,22 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
             folder
         } else {
             home
-        })
+        });
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
+        std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
+        _ => ToolError::Start(error.to_string()),
+    };
+    // The exit status is ignored: comparison programs regularly end with 1.
+    spawn_detached(command).map(drop).map_err(failed)
+}
+
+/// Starts `command` in its own process group and without our streams, so it outlives Dualfile.
+/// Its own thread starts it and waits for the end, so there is never a process without someone
+/// to reap it; the exit status arrives on the returned channel.
+/// No `pre_exec` here: std would then use `execvp`, which hands an unknown format to `/bin/sh`.
+pub(crate) fn spawn_detached(mut command: Command) -> std::io::Result<Receiver<ExitStatus>> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -460,28 +478,23 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let failed = |error: std::io::Error| match error.kind() {
-        std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
-        std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
-        _ => ToolError::Start(error.to_string()),
-    };
-    let (started, result) = std::sync::mpsc::channel();
+    let (started, result) = channel();
+    let (ended, status) = channel();
     std::thread::Builder::new()
         .name("external-tool".into())
         .spawn(move || match command.spawn() {
             Ok(mut child) => {
                 let _ = started.send(Ok(()));
-                let _ = child.wait();
+                if let Ok(status) = child.wait() {
+                    let _ = ended.send(status);
+                }
             }
             Err(error) => {
                 let _ = started.send(Err(error));
             }
-        })
-        .map_err(failed)?;
-    result
-        .recv()
-        .map_err(|error| ToolError::Start(error.to_string()))?
-        .map_err(failed)
+        })?;
+    result.recv().map_err(std::io::Error::other)??;
+    Ok(status)
 }
 
 #[cfg(test)]

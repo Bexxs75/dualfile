@@ -93,6 +93,8 @@
     "allow-sync-plan-page",
     "allow-run-sync",
     "allow-external-tool-run",
+    "allow-program-check",
+    "allow-program-run",
     "allow-sort-plan",
     "allow-sort-plan-page",
     "allow-sort-run",

@@ -11,7 +11,7 @@ import { formatJobPresentation } from "../state/jobPresentation";
 // Verbindet Zustand, Zustandsmodule und die API: alle Abläufe, die etwas anstoßen (Laden, Kopieren,
 // Löschen …). Komponenten rufen nur diese Methoden und lesen den Zustand.
 import { CoreError, type DualfileApi, type NativeDropEvent } from "../ipc/api";
-import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, RenameItem, Resolution, Settings, ThumbSize } from "../ipc/types";
+import type { ConflictInfo, CoreEvent, Entry, JobStatus, PackFormat, Program, RenameItem, Resolution, Settings, ThumbSize } from "../ipc/types";
 import { createTranslator, errorKey, resolveLanguage, type Language, type TranslationKey, type TranslationParams } from "../i18n";
 import type { Command } from "../state/keymap";
 import { bookmarkNumber } from "../state/keymap";
@@ -735,6 +735,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (!entry.brokenLink && (await navigateTo(w, path))) return;
       if (entry.brokenLink) return toast(tr("error.openFailed", { name }), "error");
     }
+    if (path.startsWith("/") && (await openProgram(w, path))) return;
     // Remote files are copied to a local temp file by the backend before opening; that fetch can
     // take a moment, so say what is happening.
     if (parseRemotePath(path)) toast(tr("info.openingRemote", { name }), "info");
@@ -742,6 +743,59 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       await launchExternal(path);
     } catch (error) {
       toast(`${tr("error.openFailed", { name })} ${describeError(error, { path })}`, "error");
+    }
+  }
+
+  /** Dateien, die gerade geprüft oder gestartet werden: Ein zweites Enter löst nichts Weiteres aus. */
+  const starting = new Set<string>();
+
+  /**
+   * Startet eine ausführbare lokale Datei, ab Werk erst nach Rückfrage. `false`: ganz normal öffnen.
+   * Im Suchergebnis startet nichts, wie bei den eigenen Werkzeugen; Skripte öffnen sich dort als Text.
+   */
+  async function openProgram(w: WinIdx, path: string): Promise<boolean> {
+    if (starting.has(path)) return true;
+    starting.add(path);
+    try {
+      const tab = activeTabOf(get(), w);
+      const program = await api.programCheck(path).catch((error: unknown) => {
+        if (error instanceof CoreError && error.kind === "runFlatpak") throw error;
+        return null; // die Ursache nennt das normale Öffnen
+      });
+      if (!program) return false;
+      if (isSearchPath(tab.path)) {
+        if (program.kind === "script") return false;
+        toast(tr("run.search", { name: baseName(path) }), "error", false);
+        return true;
+      }
+      // Inzwischen woanders oder in einem Dialog: weder eine Frage darüberlegen noch etwas starten.
+      const now = activeTabOf(get(), w);
+      if (disposed || get().dialog || now.identity !== tab.identity || now.path !== tab.path) return true;
+      if (get().settings.confirmRun !== false) dispatch({ type: "dialog", dialog: { kind: "runProgram", path, program } });
+      else await startProgram(path, program);
+    } catch (error) {
+      toast(describeError(error, { name: baseName(path) }), "error");
+    } finally {
+      starting.delete(path);
+    }
+    return true;
+  }
+
+  async function startProgram(path: string, program: Program): Promise<void> {
+    await api.programRun(path, program.token);
+    toast(tr("run.started", { name: baseName(path) }));
+  }
+
+  /** Nach der Rückfrage. */
+  async function runProgram(path: string, program: Program): Promise<void> {
+    if (starting.has(path)) return;
+    starting.add(path);
+    try {
+      await startProgram(path, program);
+    } catch (error) {
+      toast(describeError(error, { name: baseName(path) }), "error");
+    } finally {
+      starting.delete(path);
     }
   }
 
@@ -2421,6 +2475,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     closeLister,
     listerStep,
     openExternalPath,
+    runProgram,
     describeError,
     typeahead,
     isTypeaheadKey,

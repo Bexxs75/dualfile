@@ -66,6 +66,7 @@ export type Dialog =
   | { kind: "pack"; w: WinIdx; sources: readonly string[]; sourceNames: readonly string[]; destination: string; drive: string; existing: readonly string[]; suggestion: string }
   /** Ein Archiv ließ sich nicht öffnen; `path` ist die Archivdatei, `external` sagt, ob „Extern öffnen“ möglich ist. */
   | { kind: "xdgMissing"; path: string }
+  | { kind: "runProgram"; path: string; program: import("../ipc/types").Program }
   | { kind: "archiveError"; missingRar: boolean; path: string; message: string; external: boolean }
   | { kind: "properties"; entry: Entry; path: string; multiple?: boolean }
   | { kind: "pattern"; mode: "select" | "deselect"; w: WinIdx }
@@ -213,6 +214,7 @@ export const defaultSettings: Settings = {
   accentAutomatic: true,
   showParentEntry: true,
   showMountBanner: true,
+  confirmRun: true,
   springLoad: true,
   springLoadDelayMs: 1250,
   terminalHeight: 260,

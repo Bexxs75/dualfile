@@ -42,6 +42,7 @@ import { JobsPanel } from "./components/JobsPanel";
 import { NoticeBar } from "./components/NoticeBar";
 import { Lister } from "./components/lister/Lister";
 import { Pane } from "./components/Pane";
+import { RunProgramDialog } from "./components/dialogs/RunProgramDialog";
 import { ThumbCacheDialog } from "./components/dialogs/ThumbCacheDialog";
 import { Ribbon } from "./components/Ribbon";
 import { UndoHistory } from "./components/UndoHistory";
@@ -76,6 +77,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
       {dialog?.kind === "pack" ? (
         <PackDialog sourceNames={dialog.sourceNames} destination={dialog.destination} existing={dialog.existing} suggestion={dialog.suggestion} />
       ) : null}
+      {dialog?.kind === "runProgram" ? <RunProgramDialog path={dialog.path} program={dialog.program} /> : null}
       {dialog?.kind === "xdgMissing" && <MissingOpenerDialog path={dialog.path} />}
       {dialog?.kind === "archiveError" ? <ArchiveErrorDialog missingRar={dialog.missingRar} path={dialog.path} message={dialog.message} external={dialog.external} /> : null}
       {dialog?.kind === "properties" ? <PropertiesDialog key={dialog.path} {...dialog} /> : null}

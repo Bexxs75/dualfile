@@ -253,6 +253,8 @@ struct SettingsProjection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show_mount_banner: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm_run: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load_delay_ms: Option<u32>,
@@ -342,6 +344,8 @@ pub struct SettingsPatch {
     show_parent_entry: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show_mount_banner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm_run: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,6 +440,9 @@ impl SettingsPatch {
         }
         if let Some(value) = self.show_mount_banner {
             settings.show_mount_banner = value;
+        }
+        if let Some(value) = self.confirm_run {
+            settings.confirm_run = value;
         }
         if let Some(value) = self.spring_load {
             settings.spring_load = value;
@@ -1344,6 +1351,7 @@ mod tests {
             "language",
             "showParentEntry",
             "showMountBanner",
+            "confirmRun",
             "springLoad",
             "springLoadDelayMs",
             "thumbSize",

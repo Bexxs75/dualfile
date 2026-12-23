@@ -222,6 +222,8 @@ export function createTauriApi(): DualfileApi {
     makeDir: (parent, name) => call("make_dir", { parent, name }),
     makeFile: (parent, name) => call("make_file", { parent, name }),
     openExternal: (path) => call("open_external", { path }),
+    programCheck: (path) => call("program_check", { path }),
+    programRun: (path, token) => call("program_run", { path, token }),
     openUrl: (url) => call("open_url", { url }),
     logInfo: () => call("log_info"),
     logRead: (anonymize) => call("log_read", { anonymize }),
