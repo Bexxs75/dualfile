@@ -363,6 +363,11 @@ pub struct OpReport {
     pub kept_copies: Vec<(VPath, VPath)>,
     /// Merged source folders of a move that may be the target folder itself: they stay.
     pub unsure_dirs: Vec<VPath>,
+    /// The chosen folder being copied and the folder it is copied to.
+    pub copy_root: Option<(VPath, VPath)>,
+    /// That folder holds its own copy, reached in a second way: the rest of it is not copied
+    /// and nothing of it is removed.
+    pub nested: bool,
 }
 pub const NAME_SCAN_LIMITS: (usize, usize) = (200_000, 200);
 
@@ -810,6 +815,70 @@ fn look_for_helper(sv: &dyn Vfs, dv: &dyn Vfs, from: &VPath, to: &VPath) -> Resu
             })
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Two names that may be one, shown by two servers: case and the form of accents may differ.
+fn alike(a: &str, b: &str) -> bool {
+    let letters = |name: &str| -> Vec<char> {
+        let accent = |c: &char| ('\u{300}'..='\u{36f}').contains(c);
+        name.chars().filter(|c| !accent(c)).collect()
+    };
+    let (a, b) = (letters(a), letters(b));
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b) || !a.is_ascii() || !b.is_ascii())
+}
+
+/// Whether the walk through `src` has arrived in the copy it is writing: the chosen folder is
+/// copied into itself, reached in a second way (a server connection and a mount). Without this
+/// the copy would copy itself until the path is too long.
+///
+/// The way there leads through the new copy `root`, so only a folder with that name is looked
+/// at; every other one costs nothing. `target` exists already at this point. In the copy it
+/// must show up below `src` as well, which is one question to the source.
+fn is_own_copy(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    src: &VPath,
+    root: &VPath,
+    target: &VPath,
+    created: bool,
+    job: &JobHandle,
+) -> Result<bool> {
+    let name = |path: &VPath| Some(path.path().file_name()?.to_string_lossy().into_owned());
+    let (Some(here), Some(copy)) = (name(src), name(root)) else {
+        return Ok(false);
+    };
+    if src.scheme() == Scheme::Archive || !alike(&here, &copy) {
+        return Ok(false);
+    }
+    let Ok(below) = target.path().strip_prefix(root.path()) else {
+        return Ok(false);
+    };
+    let mut echo = src.clone();
+    for part in below {
+        echo = join(&echo, &part.to_string_lossy())?;
+    }
+    match sv.stat_fresh(&echo) {
+        Ok(entry) if entry.kind == EntryKind::Dir => {}
+        Ok(_) | Err(Error::NotFound(_) | Error::NotADirectory(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    // The source may really hold such a folder.
+    match same_folder(sv, dv, src, root, job).unwrap_or(Alias::Unknown) {
+        Alias::Yes => Ok(true),
+        Alias::No => Ok(false),
+        // One folder holds the same names on both ways. A new one is still empty.
+        Alias::Unknown => {
+            let known: Vec<_> = dv.list(target)?.into_iter().map(|e| e.name).collect();
+            // FTP servers may leave out names with a leading dot.
+            let other = |name: &str| {
+                (created || !name.starts_with('.')) && !known.iter().any(|k| alike(k, name))
+            };
+            Ok(!sv.list(&echo)?.iter().any(|entry| other(&entry.name)))
+        }
     }
 }
 
@@ -1429,6 +1498,8 @@ fn copy_one(
     job: &JobHandle,
     report: &mut OpReport,
 ) {
+    report.copy_root = None;
+    report.nested = false;
     #[cfg(target_os = "linux")]
     let origin = if sv.is_local() {
         Origin::Handle {
@@ -1488,6 +1559,11 @@ fn copy_one_attempt(
         };
         if job.is_cancelled() {
             report.cancelled = true;
+            return;
+        }
+        if report.nested {
+            // Neither a retry nor a decision changes that.
+            failed(report, &path, error, job);
             return;
         }
         match job
@@ -1696,6 +1772,17 @@ fn copy_dir(
                 .push(crate::vfs::CreatedDir::capture(target.clone()));
         }
     }
+    match report.copy_root.clone().filter(|(chosen, _)| chosen != src) {
+        None => report.copy_root = Some((src.clone(), target.clone())),
+        Some((_, root)) => match is_own_copy(sv, dv, src, &root, target, created_dir, job) {
+            Ok(false) => {}
+            Ok(true) => {
+                report.nested = true;
+                return Err((src.clone(), Error::DestinationInsideSource));
+            }
+            Err(error) => return Err((src.clone(), error)),
+        },
+    }
     let list_result: Result<Vec<SourceChild>> = if let Some(checked) = &job.checked_names {
         checked.get(src).cloned().ok_or(Error::NameScanIncomplete)
     } else {
@@ -1778,6 +1865,9 @@ fn copy_dir(
                 }
             },
             (Err(e), _) | (_, Err(e)) => failed(report, src, e, job),
+        }
+        if report.nested {
+            return Ok(false);
         }
         if job.checkpoint() {
             report.cancelled = true;
@@ -2387,7 +2477,10 @@ fn remove_copied(
     report.cancelled |= copied.cancelled;
     // A partial directory copy is safe to keep, but is not enough evidence to
     // remove any part of its source tree.
-    if !copied.cancelled && (job.verify != VerifyMode::Sha256 || (complete_copy && !skipped_copy)) {
+    if !copied.cancelled
+        && !copied.nested
+        && (job.verify != VerifyMode::Sha256 || (complete_copy && !skipped_copy))
+    {
         // Skipped paths need the same ancestor protection as failed copies.
         let parts = MovedParts {
             root: src,
