@@ -1637,8 +1637,14 @@ impl AppState {
         let recorder = self.undo_recorder(dirs.clone());
         self.submit_job_titled(name, title, dirs, move |_| {
             Box::new(move |job| {
-                let report = ops::trash_items(&LocalVfs, &items, job);
-                recorder.record(recorder.journal.record_trash(&report.done));
+                let mut report = ops::trash_items(&LocalVfs, &items, job);
+                let recorded = recorder.journal.record_trash(&report);
+                if matches!(recorded, Ok(Some(_))) {
+                    report
+                        .warnings
+                        .push((report.done[0].clone(), "undoRecorded".into()));
+                }
+                recorder.record(recorded);
                 report
             })
         })

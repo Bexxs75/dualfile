@@ -128,6 +128,7 @@ impl UndoJournal {
                     done: false,
                     verified: None,
                     back: None,
+                    trash_identity: None,
                 });
                 Ok(())
             })();

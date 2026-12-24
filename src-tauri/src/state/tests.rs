@@ -245,7 +245,14 @@ fn undo_copy_trash_mkdir_and_move_roundtrip() {
     // Restore and remove the temporary test payload through the public core path.
     f.state.restore_from_trash(&[f.p("dest/a")]).unwrap();
     let trash = f.state.trash(&[f.p("dest/a")]).unwrap();
-    assert_eq!(f.finish(trash).state, JobState::Done);
+    let finished = f.finish(trash);
+    assert_eq!(finished.state, JobState::Done);
+    assert!(finished
+        .report
+        .unwrap()
+        .warnings
+        .iter()
+        .any(|(_, code)| code == "undoRecorded"));
     assert!(f.state.jobs.status(trash).unwrap().lane.is_none());
     let entry = f.state.undo_list()[0].clone();
     assert_eq!(entry.kind, "trash");

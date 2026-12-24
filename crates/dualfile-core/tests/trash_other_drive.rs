@@ -166,17 +166,22 @@ fn a_trashed_item_comes_back_to_its_drive() {
         assert_eq!(fs::read_to_string(&file).unwrap(), "payload");
         assert_tree(&folder);
         assert_eq!(places.in_trash(), (vec![], vec![]));
-        // So does undo.
+        // Undo must leave an older copy of the same original in the home trash.
+        LocalVfs.trash(&p(&file)).unwrap();
+        fs::write(&file, "new").unwrap();
         let job = JobHandle::silent();
         let report = ops::trash_items(&LocalVfs, &[p(&file), p(&folder)], &job);
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         let journal = UndoJournal::new();
-        let id = journal.record_trash(&report.done).unwrap().unwrap();
+        let id = journal.record_trash(&report).unwrap().unwrap();
         let undone = journal.undo(id, &LocalVfs, &job).unwrap();
         assert!(undone.failed.is_empty(), "{:?}", undone.failed);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "payload");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
         assert_tree(&folder);
-        assert_eq!(places.in_trash(), (vec![], vec![]));
+        assert_eq!(
+            fs::read_to_string(places.trash.join("files/f.txt")).unwrap(),
+            "payload"
+        );
     });
 }
 

@@ -4,7 +4,7 @@
 //!
 //! Verified sort moves also retain a content hash and the reviewed roots.
 //! VFS checks and mutations are separate calls, not an atomic filesystem transaction.
-use crate::ops::{restore_from_trash, JobHandle};
+use crate::ops::{JobHandle, OpReport};
 use crate::vfs::{CreatedDir, EntryKind, LocalVfs, RemovedDir, ReplaceMode, Scheme, VPath, Vfs};
 use crate::Error;
 use std::collections::{HashMap, VecDeque};
@@ -131,6 +131,7 @@ impl Fingerprint {
     }
 }
 struct Item {
+    trash_identity: Option<(u64, u64)>,
     verified: Option<(
         crate::scan_fs::Meta,
         crate::sort::transfer::Hash,
@@ -255,6 +256,7 @@ impl UndoJournal {
                 verified: m.hash.map(|h| (m.observed, h, m.review)),
                 done: false,
                 back: None,
+                trash_identity: None,
             })
             .collect();
         self.insert(UndoKind::Move, items, dirs, restore)
@@ -330,6 +332,7 @@ impl UndoJournal {
                     fingerprint: Fingerprint::from_entry(stat(b)?),
                     done: false,
                     back: None,
+                    trash_identity: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -408,6 +411,7 @@ impl UndoJournal {
                 fingerprint,
                 done: false,
                 back: None,
+                trash_identity: None,
             });
         }
         if kind == UndoKind::MakeDir && items.iter().any(|i| i.fingerprint.kind != EntryKind::Dir) {
@@ -422,27 +426,32 @@ impl UndoJournal {
         }
         self.insert(kind, items, dirs, Vec::new())
     }
-    /// Called after trashing. Resolves each original to exactly one trash entry.
-    /// Linux trash discovery necessarily reads the system trash, outside input paths.
-    pub fn record_trash(&self, originals: &[VPath]) -> Result<Option<UndoId>> {
-        if originals.iter().any(|p| p.scheme() != Scheme::Local) {
+    /// Record only payloads identified by this job, never by deletion time or list order.
+    pub fn record_trash(&self, report: &OpReport) -> Result<Option<UndoId>> {
+        if report.done.is_empty() || report.done.iter().any(|p| p.scheme() != Scheme::Local) {
             return Ok(None);
         }
-        let items = originals
-            .iter()
-            .map(|original| {
-                let target = trash_target(original)?;
-                Ok(Item {
+        #[cfg(not(target_os = "linux"))]
+        return Err(UndoError::Unsupported);
+        #[cfg(target_os = "linux")]
+        {
+            let entries = trash::os_limited::list().map_err(|_| UndoError::Io)?;
+            let mut items = Vec::new();
+            for original in &report.done {
+                let identity = *report.trashed.get(original).ok_or(UndoError::Conflict)?;
+                let (target, _) = trash_target(&entries, original, identity)?;
+                items.push(Item {
                     verified: None,
                     fingerprint: Fingerprint::read(&LocalVfs, &target)?,
                     target,
                     original: Some(original.clone()),
+                    trash_identity: Some(identity),
                     done: false,
                     back: None,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.insert(UndoKind::Trash, items, Vec::new(), Vec::new())
+                });
+            }
+            self.insert(UndoKind::Trash, items, Vec::new(), Vec::new())
+        }
     }
     fn insert(
         &self,
@@ -937,12 +946,21 @@ fn revert(
         UndoKind::Trash => {
             let original = item.original.as_ref().ok_or(UndoError::Io)?;
             vacant(vfs, original)?;
-            if trash_target(original)? != item.target {
-                return Err(UndoError::Changed);
-            }
-            let report = restore_from_trash(std::slice::from_ref(original))?;
-            if !report.done.contains(original) {
-                return Err(UndoError::NotFound);
+            #[cfg(not(target_os = "linux"))]
+            return Err(UndoError::Unsupported);
+            #[cfg(target_os = "linux")]
+            {
+                let entries = trash::os_limited::list().map_err(|_| UndoError::Io)?;
+                let (target, entry) = trash_target(
+                    &entries,
+                    original,
+                    item.trash_identity.ok_or(UndoError::Changed)?,
+                )?;
+                if target != item.target {
+                    return Err(UndoError::Changed);
+                }
+                crate::trash_move::restore(vec![entry.clone()])
+                    .map_err(|(_, reason)| reason.map(UndoError::from).unwrap_or(UndoError::Io))?;
             }
         }
         UndoKind::Copy | UndoKind::MakeDir | UndoKind::MakeFile => {
@@ -959,31 +977,34 @@ fn revert(
     Ok(())
 }
 #[cfg(target_os = "linux")]
-fn trash_target(original: &VPath) -> Result<VPath> {
-    let entries = trash::os_limited::list().map_err(|_| UndoError::Io)?;
-    let mut matches = entries
+fn trash_target<'a>(
+    entries: &'a [trash::TrashItem],
+    original: &VPath,
+    identity: (u64, u64),
+) -> Result<(VPath, &'a trash::TrashItem)> {
+    let mut found = None;
+    for entry in entries
         .iter()
-        .filter(|e| e.original_path() == original.path());
-    let item = matches.next().ok_or(UndoError::NotFound)?;
-    if matches.next().is_some() {
-        return Err(UndoError::Conflict);
+        .filter(|e| e.original_path() == original.path())
+    {
+        // Linux IDs are .trashinfo paths. Keep the actual root and collision suffix.
+        let info = std::path::Path::new(&entry.id);
+        let root = info
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or(UndoError::Io)?;
+        let target = VPath::local(
+            root.join("files")
+                .join(info.file_stem().ok_or(UndoError::Io)?),
+        )?;
+        if stamp(&target).map(|s| (s.0, s.1)) == Some(identity) {
+            if found.is_some() {
+                return Err(UndoError::Conflict);
+            }
+            found = Some((target, entry));
+        }
     }
-    // trash 5 documents Linux IDs as absolute .trashinfo paths. Freedesktop
-    // stores the payload under ../files/<stem>, including collision suffixes.
-    let info = std::path::Path::new(&item.id);
-    let root = info
-        .parent()
-        .and_then(|p| p.parent())
-        .ok_or(UndoError::Io)?;
-    VPath::local(
-        root.join("files")
-            .join(info.file_stem().ok_or(UndoError::Io)?),
-    )
-    .map_err(Into::into)
-}
-#[cfg(not(target_os = "linux"))]
-fn trash_target(_: &VPath) -> Result<VPath> {
-    Err(UndoError::Unsupported)
+    found.ok_or(UndoError::NotFound)
 }
 
 #[cfg(test)]
@@ -1026,6 +1047,7 @@ mod tests {
             },
             done: false,
             back: None,
+            trash_identity: None,
         };
         let record = Record {
             entry: UndoEntry {
@@ -1456,7 +1478,14 @@ mod tests {
         );
         assert_eq!(j.record_copy_created(&[local], true).unwrap(), None);
         assert_eq!(j.record_make_dir(&remote).unwrap(), None);
-        assert_eq!(j.record_trash(&[remote]).unwrap(), None);
+        assert_eq!(
+            j.record_trash(&OpReport {
+                done: vec![remote],
+                ..Default::default()
+            })
+            .unwrap(),
+            None
+        );
         assert!(j.list().is_empty());
     }
     #[test]
@@ -1577,15 +1606,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|i| i.original_path() == file.path()));
-        let id = j
-            .record_trash(std::slice::from_ref(&file))
-            .unwrap()
-            .unwrap();
-        assert!(j
-            .undo(id, &LocalVfs, &JobHandle::silent())
-            .unwrap()
-            .remaining
-            .is_empty());
+        crate::ops::restore_from_trash(std::slice::from_ref(&file)).unwrap();
         assert_eq!(fs::read(file.path()).unwrap(), b"copy");
         let folder = p(d.path().join("folder"));
         fs::create_dir(folder.path()).unwrap();
@@ -1617,26 +1638,40 @@ mod tests {
         let j = UndoJournal::new();
         let file = p(d.path().join("trash"));
         fs::write(file.path(), b"old").unwrap();
-        LocalVfs.trash(&file).unwrap();
-        let id = j
-            .record_trash(std::slice::from_ref(&file))
-            .unwrap()
-            .unwrap();
+        let trash = || {
+            crate::ops::trash_items(&LocalVfs, std::slice::from_ref(&file), &JobHandle::silent())
+        };
+        let report = trash();
+        let id = j.record_trash(&report).unwrap().unwrap();
         fs::write(file.path(), b"keep").unwrap();
         assert_eq!(
             j.undo(id, &LocalVfs, &JobHandle::silent()).unwrap().failed[0].1,
             UndoError::Conflict
         );
         fs::remove_file(file.path()).unwrap();
-        let payload = trash_target(&file).unwrap();
+        let entries = trash::os_limited::list().unwrap();
+        let (payload, _) = trash_target(&entries, &file, report.trashed[&file]).unwrap();
         fs::write(payload.path(), b"changed").unwrap();
         assert_eq!(
             j.undo(id, &LocalVfs, &JobHandle::silent()).unwrap().failed[0].1,
             UndoError::Changed
         );
+        // Two names for the same inode and original path are ambiguous.
+        fs::hard_link(payload.path(), file.path()).unwrap();
+        assert_eq!(j.record_trash(&trash()).unwrap_err(), UndoError::Conflict);
         fs::write(file.path(), b"second").unwrap();
-        LocalVfs.trash(&file).unwrap();
-        assert_eq!(j.record_trash(&[file]).unwrap_err(), UndoError::Conflict);
+        let second = trash();
+        fs::write(file.path(), b"third").unwrap();
+        let third = trash();
+        let id = j.record_trash(&second).unwrap().unwrap();
+        assert!(j
+            .undo(id, &LocalVfs, &JobHandle::silent())
+            .unwrap()
+            .failed
+            .is_empty());
+        assert_eq!(fs::read(file.path()).unwrap(), b"second");
+        assert_eq!(fs::read(payload.path()).unwrap(), b"changed");
+        assert!(j.record_trash(&third).unwrap().is_some());
     }
 
     #[test]

@@ -1207,7 +1207,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     // Papierkorb-Aufträge stehen nicht in der Auftragsliste: Ergebnis erst nach dem Ende melden.
     const job = await waitForJob(id);
     if (!job) return;
-    if (job.state === "done" && job.failed.length === 0) return toast(tr("toast.trashed", { count: paths.length, name: baseName(paths[0] ?? "") }));
+    if (job.state === "done" && job.failed.length === 0) {
+      const undo = job.warnings.some(warning => warning.message === "undoRecorded");
+      return toast(tr(undo ? "toast.trashed" : "toast.trashedNoUndo", { count: paths.length, name: baseName(paths[0] ?? "") }));
+    }
     const first = job.failed[0];
     toast([tr("toast.trashIncomplete", { name: baseName(first?.path ?? paths[0] ?? ""), failed: job.failed.length || paths.length, total: paths.length }), first ? failureReason(first, tr) : ""].filter(Boolean).join(" "), "error");
   }

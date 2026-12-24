@@ -2653,8 +2653,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       pairs.push([path, key]);
       changed(parentOf(path));
     }
+    const previous = nextUndo;
     recordUndo("trash", pairs);
-    publish(job.id, { state: "done", filesDone: paths.length, ...(reviewed ? { donePaths: paths } : {}) });
+    const warnings = !reviewed && nextUndo !== previous ? [{ path: paths[0]!, message: "undoRecorded" }] : [];
+    publish(job.id, { state: "done", filesDone: paths.length, warnings, ...(reviewed ? { donePaths: paths } : {}) });
     return job.id;
   }
 
@@ -2714,7 +2716,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       checkpoint: async id => { const job=jobs.get(id)!;await checkpoint(job);await pause(job); },
       report: (id, filesDone, bytesDone) => publish(id, {filesDone, bytesDone}),
       cancel: id => {void api.cancelJob(id);},
-      trash: paths => api.trash(paths),
+      trash: paths => trashItems(paths, true),
     }),
 
     requestClose() { const count = [...statuses.values()].filter(s => !isTerminal(s.state)).length; if (count) emit({ type: "closeRequested", count }); },

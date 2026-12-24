@@ -181,7 +181,7 @@ impl AppState {
                             .get(path.path())
                             .map_or(Some("changed".into()), |e| reason(e).map(str::to_owned))
                     });
-                    recorder.record(recorder.journal.record_trash(&report.done));
+                    recorder.record(recorder.journal.record_trash(&report));
                     report
                 })
             },

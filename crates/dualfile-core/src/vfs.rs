@@ -643,6 +643,10 @@ pub trait Vfs: Send + Sync {
     fn read_link(&self, p: &VPath) -> Result<String>;
     fn create_symlink(&self, target: &str, at: &VPath) -> Result<()>;
     fn trash(&self, p: &VPath) -> Result<()>;
+    /// Device and inode of the trashed payload when known.
+    fn trash_with_identity(&self, p: &VPath) -> Result<Option<(u64, u64)>> {
+        self.trash(p).map(|()| None)
+    }
     /// Remove an owned empty directory if the backend can check its identity
     /// and enforce emptiness at removal. Never remove directory contents.
     fn trash_empty_created_dir(&self, _dir: &CreatedDir) -> Result<()> {
@@ -1391,6 +1395,9 @@ impl Vfs for LocalVfs {
         }
     }
     fn trash(&self, p: &VPath) -> Result<()> {
+        self.trash_with_identity(p).map(|_| ())
+    }
+    fn trash_with_identity(&self, p: &VPath) -> Result<Option<(u64, u64)>> {
         fs::symlink_metadata(p.path())
             .map_err(|e| from_io("Papierkorb-Eintrag prüfen", p.path(), e))?;
         #[cfg(target_os = "linux")]
@@ -1399,7 +1406,7 @@ impl Vfs for LocalVfs {
             other => other.map_err(|(error, _)| error),
         };
         #[cfg(not(target_os = "linux"))]
-        let result = trash::delete(p.path());
+        let result = trash::delete(p.path()).map(|()| None);
         result.map_err(|error| match error {
             #[cfg(all(
                 unix,

@@ -1275,6 +1275,8 @@ const de = {
   // Meldungen (Toasts)
   "toast.trashed.one": "„{name}“ liegt im Papierkorb. Rückgängig mit Strg+Z.",
   "toast.trashed.other": "{count} Elemente liegen im Papierkorb. Rückgängig mit Strg+Z.",
+  "toast.trashedNoUndo.one": "„{name}“ liegt im Papierkorb.",
+  "toast.trashedNoUndo.other": "{count} Elemente liegen im Papierkorb.",
   "toast.trashIncomplete": "Nicht in den Papierkorb verschoben: „{name}“ ({failed} von {total}).",
   "toast.restored.one": "„{name}“ wurde wiederhergestellt.",
   "toast.restored.other": "{count} Elemente wurden wiederhergestellt.",

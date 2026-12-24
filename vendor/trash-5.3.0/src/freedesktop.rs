@@ -44,8 +44,9 @@ fn never_across(_: &Path, _: &Path) -> Result<(), MoveFailure> {
 }
 
 /// dualfile patch (#153): like `delete`, with `across` for an item on another file system than
-/// the home trash.
-pub fn delete_with(path: &Path, across: MoveAcross<'_>) -> Result<(), Error> {
+/// the home trash. Returns where the item lies in the trash now (#171): the caller must not
+/// guess it from the original path.
+pub fn delete_with(path: &Path, across: MoveAcross<'_>) -> Result<Option<PathBuf>, Error> {
     delete_canonicalized(crate::canonicalize_paths([path])?, across)
 }
 
@@ -58,11 +59,12 @@ impl PlatformTrashContext {
 }
 impl TrashContext {
     pub(crate) fn delete_all_canonicalized(&self, full_paths: Vec<PathBuf>) -> Result<(), Error> {
-        delete_canonicalized(full_paths, &mut never_across)
+        delete_canonicalized(full_paths, &mut never_across).map(|_| ())
     }
 }
 
-fn delete_canonicalized(full_paths: Vec<PathBuf>, across: MoveAcross<'_>) -> Result<(), Error> {
+fn delete_canonicalized(full_paths: Vec<PathBuf>, across: MoveAcross<'_>) -> Result<Option<PathBuf>, Error> {
+    let mut payload = None;
     let home_trash = canonicalize_path_or_parents(home_trash()?.as_path())?;
     let sorted_mount_points = get_sorted_mount_points()?;
     let home_trash_topdir = get_first_topdir_containing_path(&home_trash, &sorted_mount_points);
@@ -76,7 +78,7 @@ fn delete_canonicalized(full_paths: Vec<PathBuf>, across: MoveAcross<'_>) -> Res
             debug!("The topdir was identical to the 'home trash' topdir, so moving to the home trash.");
             // Note that the following function creates the trash folder
             // and its required subfolders in case they don't exist.
-            move_to_trash(path, &home_trash, across).map_err(|(p, e)| fs_error(p, e))?;
+            payload = Some(move_to_trash(path, &home_trash, across).map_err(|(p, e)| fs_error(p, e))?);
         } else {
             // Try the per-volume trash first ($topdir/.Trash/$uid or
             // $topdir/.Trash-$uid).  When that fails because the
@@ -91,20 +93,24 @@ fn delete_canonicalized(full_paths: Vec<PathBuf>, across: MoveAcross<'_>) -> Res
                 let euid = unsafe { libc::geteuid() };
                 let trash = dualfile_platform::trash_dir::prepare_trash_dir(&trash_path, euid)
                     .map_err(|e| (trash_path.clone(), e))?;
-                move_to_trash(&path, pinned_trash_path(&trash, &trash_path), &mut never_across)
+                let pinned = pinned_trash_path(&trash, &trash_path);
+                let moved = move_to_trash(&path, &pinned, &mut never_across)?;
+                // The pinned path ends with `trash`; report it under its lasting name.
+                payload = Some(trash_path.join(moved.strip_prefix(&pinned).unwrap_or(&moved)));
+                Ok(())
             }) {
                 Ok(()) => {}
                 // dualfile patch (#153): also if the trash of the drive lies on another file
                 // system than the item (btrfs subvolumes, bind mounts).
                 Err((_, ref e)) if matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::CrossesDevices) => {
                     debug!("Per-volume trash on {:?} failed ({}), falling back to home trash.", topdir, e);
-                    move_to_trash(path, &home_trash, across).map_err(|(p, e)| fs_error(p, e))?;
+                    payload = Some(move_to_trash(path, &home_trash, across).map_err(|(p, e)| fs_error(p, e))?);
                 }
                 Err((p, e)) => return Err(fs_error(p, e)),
             }
         }
     }
-    Ok(())
+    Ok(payload)
 }
 
 pub fn list() -> Result<Vec<TrashItem>, Error> {
@@ -673,7 +679,7 @@ fn move_to_trash(
     src: impl AsRef<Path>,
     trash_folder: impl AsRef<Path>,
     across: MoveAcross<'_>,
-) -> Result<(), FsError> {
+) -> Result<PathBuf, FsError> {
     let src = src.as_ref();
     let trash_folder = trash_folder.as_ref();
     let files_folder = trash_folder.join("files");
@@ -767,12 +773,10 @@ fn move_to_trash(
             }
             Ok(_) => {
                 // We did it!
-                break;
+                return Ok(path);
             }
         }
     }
-
-    Ok(())
 }
 
 /// An error may mean that a collision was found.
