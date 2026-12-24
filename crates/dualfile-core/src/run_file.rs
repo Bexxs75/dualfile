@@ -49,12 +49,27 @@ pub enum RunError {
 /// without FUSE, for example).
 const GRACE: Duration = Duration::from_millis(1000);
 
+/// Whether a file of this name is a menu entry. Desktops start such a file instead of showing it.
+pub fn launcher_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".desktop")
+}
+
+/// Whether `path` or what it links to is a menu entry. Handed to `xdg-open`, its command may run
+/// without a question (#162).
+pub fn is_launcher(path: &Path) -> bool {
+    let named = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| launcher_name(&name.to_string_lossy()))
+    };
+    named(path) || std::fs::canonicalize(path).is_ok_and(|target| named(&target))
+}
+
 /// Menu entries and libraries carry the permission, too, but are not started. A menu entry may
 /// even name an interpreter (`#!/usr/bin/env xdg-open`).
 fn excluded(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = name.to_ascii_lowercase();
-    name.ends_with(".desktop") || name.ends_with(".so") || name.contains(".so.")
+    launcher_name(&name) || name.ends_with(".so") || name.contains(".so.")
 }
 
 fn kind_of(head: &[u8]) -> Option<ProgramKind> {

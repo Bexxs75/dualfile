@@ -52,7 +52,7 @@ export function errorKey(kind: string): TranslationKey {
     case "notPermitted": return "sidebar.errorPermission";
     case "trashPurgeFailed": return "sidebar.errorTrash";
     case "noSpace": return "error.noSpace";
-    case "runChanged": case "runInterpreter": case "runFormat": case "runStart": case "runEnded": case "runFlatpak": case "runNotExecutable": case "runPermission": case "runDrive": return `error.${kind}`;
+    case "runChanged": case "runInterpreter": case "runFormat": case "runStart": case "runEnded": case "runFlatpak": case "runNotExecutable": case "runPermission": case "runDrive": case "launcherNotOpened": return `error.${kind}`;
     case "smbSecurity": return "error.smbSecurity";
     case "smbUnreachable": return "error.smbUnreachable";
     case "smbShareMissing": return "error.smbShareMissing";

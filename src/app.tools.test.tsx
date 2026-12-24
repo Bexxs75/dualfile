@@ -136,6 +136,9 @@ test("errors name the tool and the pane and stay out of the log", async () => {
   expect(app.toasts().at(-1)).toBe("Vergleich nicht gestartet: Markiere im rechten Fenster mindestens eine Datei.");
   await act(() => app.runtime.controller.runExternalTool("t1"));
   expect(app.toasts().at(-1)).toBe("Vergleich nicht gestartet: Programm „bcompare“ nicht gefunden.");
+  app.run.mockRejectedValueOnce(new CoreError("xdg-open", "toolLauncher"));
+  await act(() => app.runtime.controller.runExternalTool("t1"));
+  expect(app.toasts().at(-1)).toContain("Befehl einer Programmverknüpfung");
   await act(() => app.runtime.controller.runExternalTool("gone"));
   expect(app.toasts().at(-1)).toBe("Dieses Werkzeug gibt es nicht mehr.");
   expect(log).not.toHaveBeenCalled();

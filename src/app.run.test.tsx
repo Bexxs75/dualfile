@@ -105,6 +105,16 @@ test("documents open as before, also when the check fails, and F4 never starts a
   expect(screen.queryByRole("alertdialog")).toBeNull();
 });
 
+test.each(["{Enter}", "{F4}"])("a refused menu entry says why and can still be viewed (%s)", async key => {
+  const app = await setup({}, null);
+  app.open.mockRejectedValue(new CoreError("", "launcherNotOpened"));
+  await app.user.click(app.row(0, app.name));
+  await app.user.keyboard(key);
+  await waitFor(() => expect(app.toasts().join()).toContain("F3 zeigt ihren Inhalt"));
+  await app.user.keyboard("{F3}");
+  await waitFor(() => expect(app.runtime.store.getState().lister).not.toBeNull());
+});
+
 test("files in archives are not even checked", async () => {
   const app = await setup({ left: archiveRootOf(`${DOWNLOADS}/rezept-paket.tar.gz`) });
   await app.user.dblClick(app.row(0, app.names(0).find(n => /\.\w+$/.test(n) && !/\.(zip|tar|gz)$/.test(n))!));
