@@ -12,7 +12,7 @@ Please update: this release closes cases in which opening, copying or deleting f
 ### Changed
 
 - Copies keep the permissions of their source and are never more open than it, locally and on SFTP and NFS servers, also while the copy is still running. New files follow your umask. SMB, FTP and WebDAV have no such permissions.
-- Dualfile no longer passes program shortcuts (`.desktop` files) to the default application, neither with Enter, double click or Open nor with F4, because their command could start without asking. A message explains it; F3 shows the content. Your own tools are not started on such a file if that could run its command.
+- Dualfile no longer passes program shortcuts (`.desktop` files) to the default application, neither with Enter, double click or Open nor with F4, because their command could start without asking. A message explains it; F3 shows the content. Your own tools that would pass such a file straight to the default application are not started on it.
 - Changing the user, the sign-in method or another connection setting of a saved server ends the running connection. With a different account or sign-in method, the stored password is removed and Dualfile asks for it again.
 
 ### Fixed

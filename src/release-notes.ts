@@ -12,7 +12,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       ],
       improved: [
         "Kopien behalten die Rechte der Quelle und sind nie offener als diese, lokal und auf SFTP- und NFS-Servern, auch schon während des Kopierens. Neue Dateien richten sich nach deiner umask. SMB, FTP und WebDAV kennen solche Rechte nicht.",
-        "Programmverknüpfungen (.desktop) gibt Dualfile nicht mehr an das Standardprogramm weiter, weder mit Enter, Doppelklick oder Öffnen noch mit F4, weil dabei ihr Befehl ohne Rückfrage starten könnte. Eine Meldung erklärt das, F3 zeigt den Inhalt. Eigene Werkzeuge starten nicht, wenn sie den Befehl ausführen könnten.",
+        "Programmverknüpfungen (.desktop) gibt Dualfile nicht mehr an das Standardprogramm weiter, weder mit Enter, Doppelklick oder Öffnen noch mit F4, weil dabei ihr Befehl ohne Rückfrage starten könnte. Eine Meldung erklärt das, F3 zeigt den Inhalt. Eigene Werkzeuge, die eine solche Datei direkt an das Standardprogramm geben würden, starten dafür nicht.",
         "Änderst du bei einem gespeicherten Server den Benutzer, die Anmeldeart oder eine andere Verbindungsangabe, wird die laufende Verbindung getrennt. Bei anderem Konto oder anderer Anmeldeart wird das gespeicherte Passwort entfernt und neu abgefragt.",
       ],
       fixed: [
@@ -29,7 +29,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       ],
       improved: [
         "Copies keep the permissions of their source and are never more open than it, locally and on SFTP and NFS servers, also while the copy is still running. New files follow your umask. SMB, FTP and WebDAV have no such permissions.",
-        "Dualfile no longer passes program shortcuts (.desktop files) to the default application, neither with Enter, double click or Open nor with F4, because their command could start without asking. A message explains it, F3 shows the content. Your own tools do not start if they could run the command.",
+        "Dualfile no longer passes program shortcuts (.desktop files) to the default application, neither with Enter, double click or Open nor with F4, because their command could start without asking. A message explains it, F3 shows the content. Your own tools that would pass such a file straight to the default application are not started on it.",
         "If you change the user, the sign-in method or another connection setting of a saved server, the running connection is closed. With a different account or sign-in method, the stored password is removed and asked for again.",
       ],
       fixed: [
