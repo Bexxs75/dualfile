@@ -677,7 +677,8 @@ pub struct ConnectionState {
     /// Profiles being connected right now (one attempt at a time per profile).
     pub connecting: Mutex<HashSet<String>>,
     /// Read-modify-write of the profile list in the settings file.
-    pub settings_lock: Mutex<()>,
+    /// Holds names reserved while a save releases the lock for the keychain.
+    pub settings_lock: Mutex<HashSet<String>>,
     pub pin_locks: Mutex<HashMap<PinKey, Arc<Mutex<()>>>>,
 }
 
@@ -692,7 +693,7 @@ impl ConnectionState {
             active: Mutex::default(),
             pending: Mutex::default(),
             connecting: Mutex::default(),
-            settings_lock: Mutex::new(()),
+            settings_lock: Mutex::default(),
             pin_locks: Mutex::default(),
         }
     }

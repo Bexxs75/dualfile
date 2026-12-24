@@ -222,6 +222,9 @@ fn profile_keychain_calls_do_not_hold_settings_lock() {
                     f.state.connection_delete(&id)
                 } else {
                     profile.save_secret = action != "turn_off";
+                    if action == "turn_off" {
+                        profile.name = "Renamed".into();
+                    }
                     f.state.connection_save(profile).map(|_| ())
                 }
             });
@@ -232,6 +235,11 @@ fn profile_keychain_calls_do_not_hold_settings_lock() {
             if available {
                 let mut other = dto("OpenSSH", ConnectionProtocol::Sftp);
                 other.transport = SshTransport::Openssh;
+                if action == "turn_off" {
+                    other.name = "RENAMED".into();
+                    assert_eq!(kind(f.state.connection_save(other.clone())), "invalidInput");
+                    other.name = "OpenSSH".into();
+                }
                 f.state.connection_save(other).unwrap();
             }
             release_tx.send(()).unwrap();
@@ -1544,4 +1552,33 @@ fn every_session_field_counts_and_nothing_else() {
     for (field, change) in cosmetic {
         assert!(!differs(change), "{field}");
     }
+}
+
+#[test]
+fn webdav_downgrade_drops_the_saved_password() {
+    let f = fixture();
+    let mut d = dto("Saved", ConnectionProtocol::Webdav);
+    d.tls = ConnectionTls::Explicit;
+    d.port = 8443;
+    d.share = "/dav".into();
+    d.save_secret = true;
+    d.id = f.save(d.clone());
+    f.state.secret_set(&d.id, PW.into()).unwrap();
+    d.tls = ConnectionTls::None;
+    d.allow_plaintext = true;
+    assert!(!f.state.connection_save(d).unwrap().secret_set);
+}
+
+#[test]
+fn duplicate_name_keeps_the_saved_password_on_login_change() {
+    let f = fixture();
+    f.save(dto("Taken", ConnectionProtocol::Ftps));
+    let mut d = dto("Saved", ConnectionProtocol::Ftps);
+    d.save_secret = true;
+    d.id = f.save(d.clone());
+    f.state.secret_set(&d.id, PW.into()).unwrap();
+    d.name = "Taken".into();
+    d.user = "other".into();
+    assert_eq!(kind(f.state.connection_save(d.clone())), "invalidInput");
+    assert!(f.state.connections.vault.get(&super::secret_key(&d.id)).is_some());
 }

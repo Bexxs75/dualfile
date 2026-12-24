@@ -1784,6 +1784,24 @@ fn copy_dir(
         },
     }
     let list_result: Result<Vec<SourceChild>> = if let Some(checked) = &job.checked_names {
+        // A newly created copy cannot be in the preflight list. Probe just its name
+        // without adding any unchecked children to the transfer.
+        let (_, root) = report.copy_root.as_ref().unwrap();
+        if let Some(name) = root.path().file_name().and_then(|n| n.to_str()) {
+            let candidate = join(src, name).map_err(|e| (src.clone(), e))?;
+            if !checked.contains_key(&candidate) {
+                // The candidate is the root itself, so there is no suffix to follow.
+                let error = match is_own_copy(sv, dv, &candidate, root, root, false, job) {
+                    Ok(false) => None,
+                    Ok(true) => Some(Error::DestinationInsideSource),
+                    Err(error) => Some(error),
+                };
+                if let Some(error) = error {
+                    report.nested = true;
+                    return Err((candidate, error));
+                }
+            }
+        }
         checked.get(src).cloned().ok_or(Error::NameScanIncomplete)
     } else {
         #[cfg(target_os = "linux")]

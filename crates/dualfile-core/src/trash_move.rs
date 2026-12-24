@@ -11,7 +11,7 @@ use trash::os_limited::MoveFailure;
 
 use crate::error::{from_io, Error, Result};
 use crate::ops::{move_as, JobHandle, OpReport, VerifyMode};
-use crate::safe_remove::same_bytes;
+use crate::safe_remove::{look, same_bytes};
 use crate::vfs::{LocalVfs, VPath};
 
 /// Moves `path` to the trash. The second value is the reason if the checked move failed; it says
@@ -88,17 +88,26 @@ fn move_across(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)>
 }
 
 fn move_link(from: &Path, to: &Path) -> Result<()> {
-    let read = || fs::read_link(from).map_err(|e| from_io("Linkziel lesen", from, e));
-    let link = read()?;
-    std::os::unix::fs::symlink(&link, to).map_err(|e| from_io("Link anlegen", to, e))?;
-    let removed = read().and_then(|now| match now == link {
-        true => fs::remove_file(from).map_err(|e| from_io("Quelle entfernen", from, e)),
-        false => Err(Error::ChangedSincePlan(from.into())),
-    });
-    if removed.is_err() {
-        let _ = fs::remove_file(to);
+    let source = VPath::local(from)?;
+    let target = VPath::local(to)?;
+    let original = look(&LocalVfs, &source)?;
+    let link = original
+        .link_text()
+        .ok_or_else(|| Error::ChangedSincePlan(from.into()))?;
+    std::os::unix::fs::symlink(link, to).map_err(|e| from_io("Link anlegen", to, e))?;
+    let copy = look(&LocalVfs, &target)?;
+    #[cfg(test)]
+    if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
+        hook(&target);
     }
-    removed
+    // Never unlink the destination on failure. Its name may already belong to someone else.
+    if look(&LocalVfs, &source)? != original {
+        return Err(Error::ChangedSincePlan(from.into()));
+    }
+    if copy.link_text() != Some(link) || look(&LocalVfs, &target)? != copy {
+        return Err(Error::ChangedSincePlan(to.into()));
+    }
+    fs::remove_file(from).map_err(|e| from_io("Quelle entfernen", from, e))
 }
 
 /// Refuses before the copy what could not be removed after it: every folder that holds something
@@ -158,8 +167,14 @@ fn discard(report: &OpReport, from: &Path, to: &Path) {
             let _ = fs::remove_file(path);
         }
     }
-    for (_, target) in &report.kept_copies {
-        if target.path().is_symlink() {
+    for (source, target) in &report.kept_copies {
+        let Some(proof) = report.proofs.get(source) else {
+            continue;
+        };
+        if proof.target.link_text().is_some()
+            && look(&LocalVfs, source).is_ok_and(|now| now == proof.source)
+            && look(&LocalVfs, target).is_ok_and(|now| now == proof.target)
+        {
             let _ = fs::remove_file(target.path());
         }
     }
@@ -238,5 +253,48 @@ mod tests {
         assert!(matches!(error, Error::Exists(_)) && !target_kept);
         assert_eq!(fs::read(&to).unwrap(), b"foreign");
         assert!(from.join("a").exists());
+    }
+
+    #[test]
+    fn a_replaced_link_target_never_costs_the_source() {
+        for change_source in [false, true] {
+            let (home, drive) = two_drives();
+            let (from, to) = (drive.path().join("link"), home.path().join("link"));
+            std::os::unix::fs::symlink("original", &from).unwrap();
+            let source = from.clone();
+            let hooks = Hooks {
+                published: Some(Rc::new(move |path| {
+                    fs::remove_file(path.path()).unwrap();
+                    fs::write(path.path(), "foreign").unwrap();
+                    if change_source {
+                        fs::remove_file(&source).unwrap();
+                        std::os::unix::fs::symlink("changed", &source).unwrap();
+                    }
+                })),
+                ..Hooks::default()
+            };
+            hooked(hooks, &from, &to);
+            assert!(from.is_symlink());
+            assert_eq!(fs::read(&to).unwrap(), b"foreign");
+        }
+    }
+
+    #[test]
+    fn discard_leaves_a_foreign_link_in_a_copied_folder() {
+        let (home, drive) = two_drives();
+        let (from, to) = (drive.path().join("tree"), home.path().join("tree"));
+        fs::create_dir(&from).unwrap();
+        std::os::unix::fs::symlink("original", from.join("link")).unwrap();
+        let target = to.join("link");
+        let hooks = Hooks {
+            before_check: Some(Rc::new(move |_| {
+                fs::remove_file(&target).unwrap();
+                std::os::unix::fs::symlink("foreign", &target).unwrap();
+            })),
+            ..Hooks::default()
+        };
+        hooked(hooks, &from, &to);
+        assert_eq!(fs::read_link(from.join("link")).unwrap(), Path::new("original"));
+        assert_eq!(fs::read_link(to.join("link")).unwrap(), Path::new("foreign"));
     }
 }

@@ -14,7 +14,7 @@ use crate::connections::{
 };
 use crate::convert::{connect_error, vpath_text, CoreEventDto, UiError};
 use dualfile_core::connections::{
-    new_profile_id, parse_profile_path, validate_connections, ConnectionProfile,
+    name_key, new_profile_id, parse_profile_path, validate_connections, ConnectionProfile,
     ConnectionProtocol, ConnectionTls, SshTransport,
 };
 use dualfile_core::settings::{self, LoadOutcome, Settings};
@@ -75,9 +75,10 @@ fn session_identity(profile: &ConnectionProfile) -> ConnectionProfile {
     }
 }
 
-/// Another account or another kind of secret: a stored password no longer belongs to it.
+/// A stored password must not follow a login change or a downgrade to plaintext.
 fn login_changed(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
     old.protocol != new.protocol
+        || (old.tls != ConnectionTls::None && new.tls == ConnectionTls::None)
         || old.user != new.user
         || old.domain != new.domain
         || old.guest != new.guest
@@ -224,8 +225,8 @@ impl AppState {
         &self,
         dto: ConnectionProfileDto,
     ) -> Result<ConnectionEntryDto, UiError> {
-        let _guard = lock(&self.connections.settings_lock);
-        let current = self.load_for_update()?;
+        let mut reserved = lock(&self.connections.settings_lock);
+        let mut current = self.load_for_update()?;
         let mut profile = dto.into_profile();
         if lock(&self.connections.connecting).contains(&profile.id) {
             return Err(invalid("Die Verbindung wird gerade aufgebaut"));
@@ -254,7 +255,10 @@ impl AppState {
                 profile.pins = old.pins.clone();
             }
         }
-        profile.validate().map_err(invalid)?;
+        let name = name_key(&profile.name);
+        if reserved.contains(&name) {
+            return Err(invalid("Es gibt schon ein Profil mit diesem Namen"));
+        }
         let session_changed = existing.is_some_and(|i| {
             session_identity(&current.connections[i]) != session_identity(&profile)
         });
@@ -266,32 +270,48 @@ impl AppState {
         // that had saved a secret gets here (deleting nothing is not an error either way).
         let clear_secret = existing.is_some_and(|i| current.connections[i].save_secret)
             && (!profile.save_secret || server_changed || new_login);
-        let previous = existing.map(|i| current.connections[i].clone());
+        let previous = match existing {
+            Some(i) => Some(std::mem::replace(
+                &mut current.connections[i],
+                profile.clone(),
+            )),
+            None => {
+                current.connections.push(profile.clone());
+                None
+            }
+        };
+        validate_connections(&current.connections).map_err(invalid)?;
         // Reserve this profile across potentially blocking keychain/backend calls.
         lock(&self.connections.connecting).insert(profile.id.clone());
         let _profile_guard = ConnectingGuard {
             state: self,
             id: profile.id.clone(),
         };
-        drop(_guard);
-        if clear_secret && !self.connections.vault.delete(&secret_key(&profile.id)) {
-            return Err(secret_removal_failed());
+        if clear_secret {
+            // Reserve the validated name too, so another profile cannot take it mid-delete.
+            reserved.insert(name.clone());
+            drop(reserved);
+            let removed = self.connections.vault.delete(&secret_key(&profile.id));
+            reserved = lock(&self.connections.settings_lock);
+            reserved.remove(&name);
+            if !removed {
+                return Err(secret_removal_failed());
+            }
+            current = self.load_for_update()?;
+            let saved = current
+                .connections
+                .iter_mut()
+                .find(|p| p.id == profile.id)
+                .ok_or_else(profile_changed)?;
+            if Some(&*saved) != previous.as_ref() {
+                return Err(profile_changed());
+            }
+            *saved = profile.clone();
         }
-        let _settings_guard = lock(&self.connections.settings_lock);
-        let mut current = self.load_for_update()?;
-        let existing = current.connections.iter().position(|p| p.id == profile.id);
-        if existing.map(|i| &current.connections[i]) != previous.as_ref() {
-            return Err(invalid("Das Verbindungsprofil wurde geändert"));
-        }
-        match existing {
-            Some(index) => current.connections[index] = profile.clone(),
-            None => current.connections.push(profile.clone()),
-        }
-        validate_connections(&current.connections).map_err(invalid)?;
         self.save_profiles_and_pins(&current)?;
         // The profile changed: an open question about its old fingerprint is void.
         lock(&self.connections.pending).remove(&profile.id);
-        drop(_settings_guard);
+        drop(reserved);
         if session_changed {
             self.drop_connection(&profile.id);
         }
@@ -886,13 +906,20 @@ impl AppState {
         discovered: Vec<dualfile_core::system_places::SystemPlace>,
         urls: Vec<String>,
     ) -> Result<Vec<ConnectionEntryDto>, UiError> {
-        let _guard = lock(&self.connections.settings_lock);
+        let reserved = lock(&self.connections.settings_lock);
         let mut settings = self.load_for_update()?;
+        let before = settings.connections.len();
         settings.connections =
             dualfile_core::system_places::import_places(&settings.connections, &discovered, &urls)
                 .map_err(invalid)?;
+        if settings.connections[before..]
+            .iter()
+            .any(|p| reserved.contains(&name_key(&p.name)))
+        {
+            return Err(invalid("Es gibt schon ein Profil mit diesem Namen"));
+        }
         settings::save(&self.config_dir, &settings, false)?;
-        drop(_guard);
+        drop(reserved);
         self.shared.sink.emit(CoreEventDto::ConnectionsChanged);
         Ok(settings
             .connections

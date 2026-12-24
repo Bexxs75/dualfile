@@ -2370,3 +2370,29 @@ fn a_nested_copy_is_noticed_without_the_helper_file_and_in_an_older_copy() {
         assert!(!s.local("data/sub/data/sub/data/f.txt").exists(), "{what}");
     }
 }
+
+#[test]
+fn checked_names_do_not_hide_a_nested_copy() {
+    for moving in [true, false] {
+        let s = Shared::new(Scheme::Sftp, false);
+        let sources = [s.a.vp("/data")];
+        let dir = s.b.vp("/data/sub");
+        let job = JobHandle::silent();
+        let scan = ops::scan_names(
+            &s.a,
+            &sources,
+            crate::names::NameProfile::Compatible,
+            ops::NAME_SCAN_LIMITS,
+            &job,
+        );
+        let job = job.with_checked_names(scan);
+        let report = if moving {
+            ops::move_(&s.a, &sources, &s.b, &dir, None, &job)
+        } else {
+            ops::copy(&s.a, &sources, &s.b, &dir, None, &job)
+        };
+        assert!(matches!(report.failed[..], [(_, Error::DestinationInsideSource)]));
+        assert!(s.local("data/f.txt").exists());
+        assert!(s.local("data/sub/g.txt").exists());
+    }
+}

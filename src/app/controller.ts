@@ -409,16 +409,20 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         if (!entry.connectionId) return;
         const p = entry.profile;
         let host = p.host, user = p.user, port = p.port || (p.protocol === "smb" ? 445 : p.protocol === "sftp" ? 22 : 21);
+        let known = true;
         if (p.transport === "openssh") {
           try {
             const resolved = await api.sshHostResolve(p.host);
             host = resolved.hostname; user ||= resolved.user; port = p.port || resolved.port;
-          } catch { /* Profile values remain available if resolution fails. */ }
+          } catch { known = false; }
         }
         const endpoint = `${user ? `${user}@` : ""}${host.includes(":") ? `[${host}]` : host}:${port}`;
         // Die erste Sicht gilt: der Kern trennt z. B. beim Benutzerwechsel nicht, die Verbindung bleibt die alte.
-        const identity = remote[entry.connectionId]?.identity ?? JSON.stringify([p.id, p.protocol, p.transport ?? "builtin",
-          p.host, p.port, p.user, p.share, p.domain, p.guest, p.export, p.uid, p.gid, endpoint]);
+        const previous = remote[entry.connectionId];
+        const identity = previous ? previous.identity : !known ? undefined : JSON.stringify([
+          p.id, p.protocol, p.transport ?? "builtin", p.host.toLowerCase(), p.port, p.user,
+          p.share, p.domain, p.guest, p.export, p.uid, p.gid, user, host.toLowerCase(), port,
+        ]);
         remote[entry.connectionId] = { profile: p, connected: entry.connected, endpoint, identity };
       }));
       if (!disposed && request === connectionRequest) dispatch({ type: "connections", entries, remote });

@@ -1,5 +1,5 @@
 import { act } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { HOME, setupApp } from "./test-utils";
 import { activeTabOf } from "./app/state";
 import { newSshProfile } from "./components/dialogs/ConnectionProfileForm";
@@ -9,8 +9,9 @@ import type { ConnectionProfile } from "./ipc/types";
 
 /** #151: Die Ordnersperre folgt einer Neuverbindung, aber nur zu demselben Server und Benutzer. */
 
-async function lockedDisconnected() {
+async function lockedDisconnected(failResolution = false) {
   const app = await setupApp({ left: HOME });
+  if (failResolution) vi.spyOn(app.api, "sshHostResolve").mockRejectedValue(new Error("offline"));
   const { controller, store } = app.runtime;
   const { profile } = await app.api.connectionSave({ ...newSshProfile("eddie"), transport: "openssh", user: "anna" });
   await act(async () => { await controller.refreshConnections(); });
@@ -93,4 +94,25 @@ test("ein anderes Profil zum selben Server öffnet den gesperrten Tab nicht", as
   await viaList(setup, other);
   await expect.poll(() => app.runtime.store.getState().connections.some(e => e.connected)).toBe(true);
   expect(tab()).toMatchObject(before);
+});
+
+test("fehlgeschlagene SSH-Auflösung belegt keine gemeinsame Identität", async () => {
+  const setup = await lockedDisconnected(true);
+  const { app, profile, tab } = setup;
+  const before = { path: tab().path, lockRoot: tab().lockRoot };
+  await viaList(setup, profile);
+  await expect.poll(() => app.runtime.store.getState().connections.some(e => e.connected)).toBe(true);
+  expect(tab()).toMatchObject(before);
+});
+
+test("Großschreibung von Alias und Host erhält die Ordnersperre", async () => {
+  const setup = await lockedDisconnected();
+  const { app, profile, root, tab } = setup;
+  const { profile: edited } = await app.api.connectionSave({ ...profile, host: profile.host.toUpperCase() });
+  await act(async () => { await app.runtime.controller.refreshConnections(); });
+  await viaList(setup, edited);
+  await expect.poll(() => app.runtime.store.getState().connections.some(e => e.connected)).toBe(true);
+  const live = parseRemotePath(tab().path)!.root;
+  expect(live).not.toBe(root);
+  expect(tab()).toMatchObject({ path: `${live}/projekte/app`, lockRoot: `${live}/projekte` });
 });
