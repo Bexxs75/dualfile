@@ -241,6 +241,8 @@ fn profile_keychain_calls_do_not_hold_settings_lock() {
                     other.name = "OpenSSH".into();
                 }
                 f.state.connection_save(other).unwrap();
+                assert_eq!(kind(f.state.secret_set(&id, PW.into())), "invalidInput");
+                assert_eq!(kind(f.state.connection_reset_trust(&id)), "invalidInput");
             }
             release_tx.send(()).unwrap();
             writer.join().unwrap().unwrap();
@@ -1111,7 +1113,7 @@ fn deleting_a_profile_without_saved_secret_ignores_a_broken_keychain() {
 fn deleting_a_connecting_profile_is_refused() {
     let f = fixture();
     let id = f.save(dto("FTPS", ConnectionProtocol::Ftps));
-    crate::state::lock(&f.state.connections.connecting).insert(id.clone());
+    lock(&f.state.connections.connecting).insert(id.clone(), super::ProfileUse::Connect);
     assert_eq!(kind(f.state.connection_delete(&id)), "invalidInput");
     assert!(f.state.profile(&id).is_ok());
 }

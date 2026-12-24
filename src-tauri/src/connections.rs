@@ -665,6 +665,12 @@ pub struct ActiveConnection {
     pub info: ConnectionInfo,
 }
 
+/// Trust reset can invalidate an in-flight connection, but must leave edits alone.
+pub enum ProfileUse {
+    Connect,
+    Edit,
+}
+
 /// The connection part of `AppState`.
 pub struct ConnectionState {
     pub backend: Arc<dyn ConnectionBackend>,
@@ -674,8 +680,8 @@ pub struct ConnectionState {
     pub active: Mutex<HashMap<String, ActiveConnection>>,
     /// profile id -> the fingerprint the user is being asked about
     pub pending: Mutex<HashMap<String, PendingTrust>>,
-    /// Profiles being connected right now (one attempt at a time per profile).
-    pub connecting: Mutex<HashSet<String>>,
+    /// One reservation at a time per profile.
+    pub connecting: Mutex<HashMap<String, ProfileUse>>,
     /// Read-modify-write of the profile list in the settings file.
     /// Holds names reserved while a save releases the lock for the keychain.
     pub settings_lock: Mutex<HashSet<String>>,

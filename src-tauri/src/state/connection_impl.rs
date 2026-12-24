@@ -9,8 +9,8 @@ use super::{lock, AppState};
 use crate::connections::{
     ftp_profile, normalize_fingerprint, pin_infos, pin_protocol, pin_to_entry, pin_to_remote,
     sftp_profile, ActiveConnection, ConnectOutcomeDto, ConnectionEntryDto, ConnectionProfileDto,
-    DecisionConfirm, PendingTrust, SecretStoreDto, SessionPins, TrustDecisionDto, MAX_SECRET_BYTES,
-    TRUST_QUESTION_TTL,
+    DecisionConfirm, PendingTrust, ProfileUse, SecretStoreDto, SessionPins, TrustDecisionDto,
+    MAX_SECRET_BYTES, TRUST_QUESTION_TTL,
 };
 use crate::convert::{connect_error, vpath_text, CoreEventDto, UiError};
 use dualfile_core::connections::{
@@ -102,6 +102,19 @@ impl Drop for ConnectingGuard<'_> {
 }
 
 impl AppState {
+    /// Caller holds settings_lock until the reservation is in place.
+    fn reserve_profile(&self, id: &str, usage: ProfileUse) -> Result<ConnectingGuard<'_>, UiError> {
+        let mut busy = lock(&self.connections.connecting);
+        if busy.contains_key(id) {
+            return Err(invalid("Die Verbindung wird gerade aufgebaut"));
+        }
+        busy.insert(id.to_owned(), usage);
+        Ok(ConnectingGuard {
+            state: self,
+            id: id.to_owned(),
+        })
+    }
+
     /// The settings as stored; a file of a newer version is never touched.
     pub(super) fn load_for_update(&self) -> Result<Settings, UiError> {
         let (loaded, outcome) = self.load_core_settings();
@@ -228,9 +241,6 @@ impl AppState {
         let mut reserved = lock(&self.connections.settings_lock);
         let mut current = self.load_for_update()?;
         let mut profile = dto.into_profile();
-        if lock(&self.connections.connecting).contains(&profile.id) {
-            return Err(invalid("Die Verbindung wird gerade aufgebaut"));
-        }
         let existing = if profile.id.is_empty() {
             profile.id = new_profile_id(&current.connections);
             None
@@ -282,11 +292,7 @@ impl AppState {
         };
         validate_connections(&current.connections).map_err(invalid)?;
         // Reserve this profile across potentially blocking keychain/backend calls.
-        lock(&self.connections.connecting).insert(profile.id.clone());
-        let _profile_guard = ConnectingGuard {
-            state: self,
-            id: profile.id.clone(),
-        };
+        let _profile_guard = self.reserve_profile(&profile.id, ProfileUse::Edit)?;
         if clear_secret {
             // Reserve the validated name too, so another profile cannot take it mid-delete.
             reserved.insert(name.clone());
@@ -333,14 +339,7 @@ impl AppState {
             return Err(not_found_profile());
         };
         let had_saved_secret = existing.save_secret;
-        if lock(&self.connections.connecting).contains(profile_id) {
-            return Err(invalid("Die Verbindung wird gerade aufgebaut"));
-        }
-        lock(&self.connections.connecting).insert(profile_id.to_owned());
-        let _profile_guard = ConnectingGuard {
-            state: self,
-            id: profile_id.to_owned(),
-        };
+        let _profile_guard = self.reserve_profile(profile_id, ProfileUse::Edit)?;
         drop(_guard);
         self.drop_connection(profile_id);
         lock(&self.connections.pending).remove(profile_id);
@@ -391,13 +390,21 @@ impl AppState {
         if target.transport == SshTransport::Openssh {
             return Err(invalid("OpenSSH verwaltet known_hosts selbst"));
         }
+        let busy = lock(&self.connections.connecting);
         for profile in &mut current.connections {
             if pin_protocol(profile) == pin_protocol(&target) {
+                let before = profile.pins.len();
                 profile.pins.retain(|pin| {
                     !(pin.host.eq_ignore_ascii_case(&target.host) && pin.port == target.port)
                 });
+                if (profile.id == profile_id || profile.pins.len() != before)
+                    && matches!(busy.get(&profile.id), Some(ProfileUse::Edit))
+                {
+                    return Err(invalid("Das Verbindungsprofil wird gerade geändert"));
+                }
             }
         }
+        drop(busy);
         self.save_profiles_and_pins(&current)?;
         if let Some(protocol) = pin_protocol(&target) {
             self.connections.pins.reset_generation(&PinKey::new(
@@ -420,7 +427,10 @@ impl AppState {
     }
 
     pub fn secret_set(&self, profile_id: &str, secret: String) -> Result<SecretStoreDto, UiError> {
+        let settings_guard = lock(&self.connections.settings_lock);
+        let _guard = self.reserve_profile(profile_id, ProfileUse::Edit)?;
         let profile = self.profile(profile_id)?;
+        drop(settings_guard);
         if profile.protocol == ConnectionProtocol::System
             || profile.transport == SshTransport::Openssh
         {
@@ -561,13 +571,7 @@ impl AppState {
                 "OpenSSH ist auf dieser Plattform nicht verfügbar",
             ));
         }
-        if !lock(&self.connections.connecting).insert(profile_id.to_owned()) {
-            return Err(invalid("Die Verbindung wird gerade aufgebaut"));
-        }
-        let _guard = ConnectingGuard {
-            state: self,
-            id: profile_id.to_owned(),
-        };
+        let _guard = self.reserve_profile(profile_id, ProfileUse::Connect)?;
         drop(settings_guard);
         self.prune_active();
         let active = lock(&self.connections.active).get(profile_id).cloned();

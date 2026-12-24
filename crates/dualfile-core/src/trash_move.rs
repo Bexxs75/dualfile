@@ -60,7 +60,7 @@ fn move_across(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)>
     if meta.is_symlink() {
         // Without the check of a move whether the target lies inside the source: that follows
         // the link, and a link to the home folder would be refused.
-        return move_link(from, to).map_err(early);
+        return move_link(from, to);
     }
     let source = VPath::local(from).map_err(early)?;
     let target = VPath::local(to).map_err(early)?;
@@ -87,27 +87,29 @@ fn move_across(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)>
     Err((error, fs::symlink_metadata(to).is_ok()))
 }
 
-fn move_link(from: &Path, to: &Path) -> Result<()> {
-    let source = VPath::local(from)?;
-    let target = VPath::local(to)?;
-    let original = look(&LocalVfs, &source)?;
+fn move_link(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)> {
+    let early = |error| (error, false);
+    let source = VPath::local(from).map_err(early)?;
+    let target = VPath::local(to).map_err(early)?;
+    let original = look(&LocalVfs, &source).map_err(early)?;
     let link = original
         .link_text()
-        .ok_or_else(|| Error::ChangedSincePlan(from.into()))?;
-    std::os::unix::fs::symlink(link, to).map_err(|e| from_io("Link anlegen", to, e))?;
-    let copy = look(&LocalVfs, &target)?;
+        .ok_or_else(|| early(Error::ChangedSincePlan(from.into())))?;
+    std::os::unix::fs::symlink(link, to).map_err(|e| early(from_io("Link anlegen", to, e)))?;
+    let late = |error| (error, fs::symlink_metadata(to).is_ok());
+    let copy = look(&LocalVfs, &target).map_err(late)?;
     #[cfg(test)]
     if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
         hook(&target);
     }
     // Never unlink the destination on failure. Its name may already belong to someone else.
-    if look(&LocalVfs, &source)? != original {
-        return Err(Error::ChangedSincePlan(from.into()));
+    if look(&LocalVfs, &source).map_err(late)? != original {
+        return Err(late(Error::ChangedSincePlan(from.into())));
     }
-    if copy.link_text() != Some(link) || look(&LocalVfs, &target)? != copy {
-        return Err(Error::ChangedSincePlan(to.into()));
+    if copy.link_text() != Some(link) || look(&LocalVfs, &target).map_err(late)? != copy {
+        return Err(late(Error::ChangedSincePlan(to.into())));
     }
-    fs::remove_file(from).map_err(|e| from_io("Quelle entfernen", from, e))
+    fs::remove_file(from).map_err(|e| late(from_io("Quelle entfernen", from, e)))
 }
 
 /// Refuses before the copy what could not be removed after it: every folder that holds something
@@ -253,6 +255,24 @@ mod tests {
         assert!(matches!(error, Error::Exists(_)) && !target_kept);
         assert_eq!(fs::read(&to).unwrap(), b"foreign");
         assert!(from.join("a").exists());
+    }
+
+    #[test]
+    fn a_changed_source_leaves_the_published_link_in_the_trash() {
+        let (home, drive) = two_drives();
+        let (from, to) = (drive.path().join("link"), home.path().join("link"));
+        std::os::unix::fs::symlink("original", &from).unwrap();
+        let source = from.clone();
+        let hooks = Hooks {
+            published: Some(Rc::new(move |_| {
+                fs::remove_file(&source).unwrap();
+                fs::write(&source, "foreign").unwrap();
+            })),
+            ..Hooks::default()
+        };
+        let (_, target_kept) = hooked(hooks, &from, &to);
+        assert_eq!(fs::read_link(&to).unwrap(), Path::new("original"));
+        assert!(target_kept);
     }
 
     #[test]

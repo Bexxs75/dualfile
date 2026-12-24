@@ -882,6 +882,34 @@ fn is_own_copy(
     }
 }
 
+/// Probe the copy's name when the normal walk cannot see it.
+fn check_copy_child(
+    sv: &dyn Vfs,
+    dv: &dyn Vfs,
+    src: &VPath,
+    report: &mut OpReport,
+    job: &JobHandle,
+    checked: Option<&HashMap<VPath, Vec<SourceChild>>>,
+) -> std::result::Result<(), (VPath, Error)> {
+    let Some((_, root)) = &report.copy_root else {
+        return Ok(());
+    };
+    let Some(name) = root.path().file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    let candidate = join(src, name).map_err(|e| (src.clone(), e))?;
+    if checked.is_some_and(|dirs| dirs.contains_key(&candidate)) {
+        return Ok(());
+    }
+    let error = match is_own_copy(sv, dv, &candidate, root, root, false, job) {
+        Ok(false) => return Ok(()),
+        Ok(true) => Error::DestinationInsideSource,
+        Err(error) => error,
+    };
+    report.nested = true;
+    Err((candidate, error))
+}
+
 /// Whether replacing `dst` by `src` would put a file in its own place. `Ok(None)`: it is safe
 /// to replace. Otherwise the reason to leave both alone.
 fn replaces_itself(
@@ -1614,7 +1642,14 @@ fn copy_one_inner(
     };
     let (target, replace) = match decide(sv, dv, src, dest, resolver, report, job)? {
         Some(v) => v,
-        None => return Ok(()),
+        None => {
+            // A skipped folder is never visited by copy_dir. It may contain the
+            // destination itself, in which case even copied siblings must stay.
+            if job.moving && entry_kind == EntryKind::Dir && !report.cancelled {
+                check_copy_child(sv, dv, src, report, job, None)?;
+            }
+            return Ok(());
+        }
     };
     let existing = dv.stat(&target).ok();
     if job.reviewed.is_some() && existing.is_some() {
@@ -1786,22 +1821,7 @@ fn copy_dir(
     let list_result: Result<Vec<SourceChild>> = if let Some(checked) = &job.checked_names {
         // A newly created copy cannot be in the preflight list. Probe just its name
         // without adding any unchecked children to the transfer.
-        let (_, root) = report.copy_root.as_ref().unwrap();
-        if let Some(name) = root.path().file_name().and_then(|n| n.to_str()) {
-            let candidate = join(src, name).map_err(|e| (src.clone(), e))?;
-            if !checked.contains_key(&candidate) {
-                // The candidate is the root itself, so there is no suffix to follow.
-                let error = match is_own_copy(sv, dv, &candidate, root, root, false, job) {
-                    Ok(false) => None,
-                    Ok(true) => Some(Error::DestinationInsideSource),
-                    Err(error) => Some(error),
-                };
-                if let Some(error) = error {
-                    report.nested = true;
-                    return Err((candidate, error));
-                }
-            }
-        }
+        check_copy_child(sv, dv, src, report, job, Some(checked))?;
         checked.get(src).cloned().ok_or(Error::NameScanIncomplete)
     } else {
         #[cfg(target_os = "linux")]

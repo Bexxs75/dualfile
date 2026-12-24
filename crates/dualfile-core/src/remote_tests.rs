@@ -2372,6 +2372,23 @@ fn a_nested_copy_is_noticed_without_the_helper_file_and_in_an_older_copy() {
 }
 
 #[test]
+fn skipping_a_folder_conflict_cannot_hide_a_nested_move() {
+    let s = Shared::new(Scheme::Sftp, false);
+    std::fs::create_dir(s.local("data/sub/data")).unwrap();
+    std::fs::write(s.local("data/sub/data/sub"), b"existing").unwrap();
+    let report = ops::move_(
+        &s.a,
+        &[s.a.vp("/data")],
+        &s.b,
+        &s.b.vp("/data/sub"),
+        None,
+        &JobHandle::silent(),
+    );
+    assert!(s.local("data/f.txt").exists());
+    assert!(matches!(report.failed[..], [(_, Error::DestinationInsideSource)]));
+}
+
+#[test]
 fn checked_names_do_not_hide_a_nested_copy() {
     for moving in [true, false] {
         let s = Shared::new(Scheme::Sftp, false);
