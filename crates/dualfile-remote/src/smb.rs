@@ -364,8 +364,7 @@ impl SftpTransport for SmbTransport {
             return Err(TransportError::Rejected);
         };
         let data = run(self.timeout, reader.read_at(offset, buf.len() as u64))?;
-        buf[..data.len()].copy_from_slice(&data);
-        Ok(data.len())
+        copy_reply(buf, &data)
     }
     fn write(&mut self, h: SftpHandle, offset: u64, data: &[u8]) -> TResult<()> {
         let Some(Handle::Writer {
@@ -461,6 +460,15 @@ impl SftpTransport for SmbTransport {
     }
 }
 
+/// A server that returns more than was asked for breaks the protocol: reject, never truncate.
+fn copy_reply(buf: &mut [u8], data: &[u8]) -> TResult<usize> {
+    let out = buf
+        .get_mut(..data.len())
+        .ok_or(TransportError::SmbFailure)?;
+    out.copy_from_slice(data);
+    Ok(data.len())
+}
+
 fn file_times(
     permissions: Option<u32>,
     mtime: Option<SystemTime>,
@@ -507,7 +515,7 @@ impl SmbTransport {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_error, split_path, SmbProfile, SmbVfs};
+    use super::{copy_reply, map_error, split_path, SmbProfile, SmbVfs};
     use crate::error::TransportError;
     use crate::profile::SftpAuth;
     use crate::secret::Secret;
@@ -518,6 +526,20 @@ mod tests {
     };
     use std::io::{Read, Write};
     use std::sync::Arc;
+
+    #[test]
+    fn smb_read_rejects_a_reply_longer_than_requested() {
+        let mut buf = [0u8; 4];
+        assert!(matches!(
+            copy_reply(&mut buf, b"12345"),
+            Err(TransportError::SmbFailure)
+        ));
+        assert_eq!(buf, [0; 4], "nothing is copied, the reply is not truncated");
+        assert_eq!(copy_reply(&mut buf, b"ab").unwrap(), 2);
+        assert_eq!(&buf, b"ab\0\0");
+        assert_eq!(copy_reply(&mut buf, b"1234").unwrap(), 4);
+        assert_eq!(copy_reply(&mut buf, b"").unwrap(), 0);
+    }
 
     #[test]
     fn smb_listing_budget_rejects_an_oversized_single_batch() {

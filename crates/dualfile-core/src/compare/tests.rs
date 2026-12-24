@@ -907,6 +907,27 @@ fn target_changed_in_place_after_the_exchange_is_swapped_back() {
 }
 
 #[test]
+fn a_panic_after_the_exchange_keeps_the_displaced_file() {
+    let (_d, l, r) = pair();
+    put(l.join("f.txt"), "from left", 100);
+    put(r.join("f.txt"), "old", 10);
+    let plan = replace_plan(&l, &r);
+    // Release builds unwind: the staging guard must not delete the displaced file.
+    set_hook(&sync::hooks::AFTER_EXCHANGE, |_| {
+        panic!("after the exchange")
+    });
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan)));
+    clear_hooks();
+    assert!(outcome.is_err());
+    let kept = fs::read_dir(&r)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("f.txt"))
+        .find(|p| p.exists())
+        .expect("staging folder with the displaced file");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "old");
+}
+
+#[test]
 fn target_swapped_to_other_file_after_the_exchange_is_swapped_back() {
     let (_d, l, r) = pair();
     put(l.join("f.txt"), "from left", 100);

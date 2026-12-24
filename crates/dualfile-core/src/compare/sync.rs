@@ -936,19 +936,24 @@ fn replace_by_exchange(
         }
         return;
     }
+    // The staging folder now holds the displaced file, which may be the user's: a panic
+    // from here on (release builds unwind) must not let the guard delete it.
+    staging.armed = false;
     #[cfg(test)]
     hooks::fire(&hooks::AFTER_EXCHANGE, &staged);
     if let Err(reason) = verify_in(&staged, expected, false) {
         match exchange(&staged, to.path()) {
-            Ok(()) => skip(
-                report,
-                to,
-                &format!("Ziel hat sich geändert: {reason}"),
-                job,
-            ),
+            Ok(()) => {
+                staging.armed = true; // it holds our copy again
+                skip(
+                    report,
+                    to,
+                    &format!("Ziel hat sich geändert: {reason}"),
+                    job,
+                )
+            }
             Err(e) => {
-                // The displaced file may be the user's: keep the staging folder.
-                staging.armed = false;
+                // The guard stays disarmed: the staging folder is kept.
                 job.emit(ProgressEvent::ItemFailed(to.clone()));
                 report.failed.push((
                     to.clone(),
@@ -962,6 +967,7 @@ fn replace_by_exchange(
         }
         return;
     }
+    staging.armed = true; // verified: the displaced file is the one to replace
     if let Err(e) = std::fs::remove_file(&staged) {
         report.warnings.push((
             to.clone(),
