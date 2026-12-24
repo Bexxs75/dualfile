@@ -30,6 +30,25 @@ fn per_drive_trash_folders_are_checked_for_list_delete_and_restore() {
             .filter(|i| i.original_parent == drive)
             .collect();
         assert_eq!(mine.len(), 1);
+        use dualfile_core::{
+            ops::{trash_items, JobHandle},
+            undo::UndoJournal,
+            vfs::{LocalVfs, VPath},
+        };
+        fs::write(&doc, "new").unwrap();
+        let job = JobHandle::silent();
+        let report = trash_items(&LocalVfs, &[VPath::local(&doc).unwrap()], &job);
+        // Force identical deletion times even when the test straddles a second.
+        fs::copy(
+            own.join("info/doc.txt.trashinfo"),
+            own.join("info/doc.txt.2.trashinfo"),
+        )
+        .unwrap();
+        let journal = UndoJournal::new();
+        let id = journal.record_trash(&report).unwrap().unwrap();
+        assert!(journal.undo(id, &LocalVfs, &job).unwrap().failed.is_empty());
+        assert_eq!(fs::read_to_string(&doc).unwrap(), "new");
+        fs::remove_file(&doc).unwrap();
         trash::os_limited::restore_all(mine).unwrap();
         assert_eq!(fs::read_to_string(&doc).unwrap(), "mine");
 

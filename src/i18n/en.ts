@@ -1279,6 +1279,8 @@ const en: Record<keyof typeof de, string> = {
   // Messages (toasts)
   "toast.trashed.one": "“{name}” is in the Trash. Undo with Ctrl+Z.",
   "toast.trashed.other": "{count} items are in the Trash. Undo with Ctrl+Z.",
+  "toast.trashedNoUndo.one": "“{name}” is in the Trash.",
+  "toast.trashedNoUndo.other": "{count} items are in the Trash.",
   "toast.trashIncomplete": "Not moved to the Trash: “{name}” ({failed} of {total}).",
   "toast.restored.one": "“{name}” was restored.",
   "toast.restored.other": "{count} items were restored.",

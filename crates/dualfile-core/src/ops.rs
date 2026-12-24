@@ -359,6 +359,8 @@ pub struct OpReport {
     pub proofs: HashMap<VPath, Proof>,
     /// Device and inode of every local file this operation wrote, by its name.
     pub written: HashMap<VPath, (u64, u64)>,
+    /// Trashed payloads by original path, for undo.
+    pub trashed: HashMap<VPath, (u64, u64)>,
     /// New copies of a move whose source could not be removed: these exist in both places.
     pub kept_copies: Vec<(VPath, VPath)>,
     /// Merged source folders of a move that may be the target folder itself: they stay.
@@ -2696,8 +2698,13 @@ pub fn trash_items_checked(
             r.warnings.push((p.clone(), reason));
             continue;
         }
-        match v.trash(p) {
-            Ok(()) => r.done.push(p.clone()),
+        match v.trash_with_identity(p) {
+            Ok(identity) => {
+                if let Some(id) = identity {
+                    r.trashed.insert(p.clone(), id);
+                }
+                r.done.push(p.clone());
+            }
             Err(e) => failed(&mut r, p, e, job),
         }
     }

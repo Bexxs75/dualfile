@@ -282,7 +282,7 @@ impl AppState {
                             )
                             .map(str::to_owned)
                         });
-                    recorder.record(recorder.journal.record_trash(&report.done));
+                    recorder.record(recorder.journal.record_trash(&report));
                     // Consume the snapshot after use. UI rescans after the job completes.
                     slot.lock_unpoisoned().result = None;
                     report.cancelled |= job.is_cancelled();

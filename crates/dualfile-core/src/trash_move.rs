@@ -14,22 +14,31 @@ use crate::ops::{move_as, JobHandle, OpReport, VerifyMode};
 use crate::safe_remove::{look, same_bytes};
 use crate::vfs::{LocalVfs, VPath};
 
-/// Moves `path` to the trash. The second value is the reason if the checked move failed; it says
-/// more than the error of the crate.
-pub(crate) fn delete(path: &Path) -> std::result::Result<(), (trash::Error, Option<Error>)> {
-    with_mover(|across| trash::os_limited::delete_with(path, across))
+// Preserve the more specific reason when the checked move failed.
+type TrashResult<T> = std::result::Result<T, (trash::Error, Option<Error>)>;
+
+/// Moves `path` to the trash and reports the payload's device and inode if available.
+pub(crate) fn delete(path: &Path, source: &fs::Metadata) -> TrashResult<Option<(u64, u64)>> {
+    // A rename keeps the inode. A checked cross-device move creates a new one.
+    let mut identity = Some((source.dev(), source.ino()));
+    with_mover(|across| {
+        trash::os_limited::delete_with(path, &mut |from, to| {
+            across(from, to)?;
+            identity = fs::symlink_metadata(to).ok().map(|m| (m.dev(), m.ino()));
+            Ok(())
+        })
+    })?;
+    Ok(identity)
 }
 
 /// Brings `items` back to their original places; see [`delete`] for the error.
-pub(crate) fn restore(
-    items: Vec<trash::TrashItem>,
-) -> std::result::Result<(), (trash::Error, Option<Error>)> {
+pub(crate) fn restore(items: Vec<trash::TrashItem>) -> TrashResult<()> {
     with_mover(|across| trash::os_limited::restore_all_with(items, across))
 }
 
 fn with_mover(
     run: impl FnOnce(trash::os_limited::MoveAcross<'_>) -> std::result::Result<(), trash::Error>,
-) -> std::result::Result<(), (trash::Error, Option<Error>)> {
+) -> TrashResult<()> {
     let mut reason = None;
     let result = run(&mut |from, to| {
         reason = None;

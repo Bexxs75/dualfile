@@ -21,6 +21,7 @@ Please update: this release closes cases in which opening, copying or deleting f
 - Trash on a drive without its own trash: moving to the home trash now copies, verifies and only then deletes. Before, a failure could leave a folder half moved, a link to a folder copied the whole folder behind it, and restoring always failed.
 - Copying or moving a folder into itself through a second way to the same place (for example a server connection and a mounted folder) nested it over and over. Dualfile now stops and removes nothing; a partial copy may remain in the destination.
 - When moving to the Trash failed, completely or partly, Dualfile still reported success and offered Undo. It now reports success only after the job has finished without errors, and shows an error otherwise.
+- Undo now restores the correct version even when the Trash already contains an item from the same path.
 - A faulty or malicious SMB server could crash Dualfile with an oversized answer.
 - Certain nested update or plugin data could crash Dualfile.
 
