@@ -57,5 +57,5 @@ dualfile-plugin = { path = "../crates/dualfile-plugin", features = ["example-bin
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "unwind"
+panic = "abort"
 strip = true
