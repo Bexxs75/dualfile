@@ -1798,7 +1798,7 @@ fn copy_dir(
         return Err((src.clone(), Error::SameEntry));
     }
     if created_dir {
-        if let Err(e) = dv.mkdir(target) {
+        if let Err(e) = dv.mkdir_like(target, source_mode) {
             return Err((target.clone(), e));
         }
         if target.scheme() == Scheme::Local {
@@ -2139,6 +2139,11 @@ fn copy_file(
     let source = before.filter(|before| source_seen().as_ref() == Some(before));
     // Before publishing: set later, the time could hide a foreign change or mark a foreign file.
     let own_time = source_modified.filter(|time| output.set_modified(*time).is_ok());
+    #[cfg(test)]
+    let source_mode = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.mode.or(source_mode));
+    // Likewise the permissions: the content must not be more open under its name than the source.
+    // If that fails, they are tried again below, which leaves a warning.
+    let own_mode = dv.is_local() && source_mode.is_some_and(|mode| output.set_mode(mode).is_ok());
     if let Err(e) = output.commit() {
         drop(output);
         if matches!(e, Error::Exists(_)) && retries < 5 {
@@ -2180,8 +2185,7 @@ fn copy_file(
     if let Some(hook) = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.published.clone()) {
         hook(target);
     }
-    #[cfg(test)]
-    let source_mode = crate::safe_remove::HOOKS.with_borrow(|hooks| hooks.mode.or(source_mode));
+    let source_mode = source_mode.filter(|_| !own_mode);
     let modified = source_modified.filter(|_| own_time.is_none());
     // A local copy is read through its handle, so its attributes come first and nothing set
     // later can hide a change. Elsewhere the copy is read by name, which the mode of the

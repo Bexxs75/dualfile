@@ -486,6 +486,11 @@ pub trait WriteFinish: Write + Send {
     fn set_modified(&mut self, _modified: SystemTime) -> Result<()> {
         Err(Error::Unsupported("Änderungszeit vor dem Anlegen setzen"))
     }
+    /// Sets the permissions before the file gets its final name, so that it is never more open
+    /// than its source. After an error the file stays private to its owner.
+    fn set_mode(&mut self, _mode: u32) -> Result<()> {
+        Err(Error::Unsupported("Rechte vor dem Anlegen setzen"))
+    }
 }
 
 /// What the lister needs to know about a file before reading it.
@@ -629,6 +634,11 @@ pub trait Vfs: Send + Sync {
 
     fn create_write(&self, p: &VPath, mode: WriteMode) -> Result<Box<dyn WriteFinish>>;
     fn mkdir(&self, p: &VPath) -> Result<()>;
+    /// `mkdir` for the copy of a folder with these permissions: from the start the new folder is
+    /// not more open than that, except that its owner can fill it. Default: a plain `mkdir`.
+    fn mkdir_like(&self, p: &VPath, _source_mode: Option<u32>) -> Result<()> {
+        self.mkdir(p)
+    }
     fn rename(&self, from: &VPath, to: &VPath, mode: ReplaceMode) -> Result<()>;
     fn read_link(&self, p: &VPath) -> Result<String>;
     fn create_symlink(&self, target: &str, at: &VPath) -> Result<()>;
@@ -777,6 +787,7 @@ impl LocalVfs {
             target: p.path().to_path_buf(),
             file: Some(file),
             mode,
+            own_mode: false,
             sealed: false,
             committed: false,
             finalized: false,
@@ -864,6 +875,8 @@ pub(crate) struct LocalWrite {
     target: PathBuf,
     file: Option<File>,
     mode: WriteMode,
+    /// `set_mode` decided on the permissions, `commit` leaves them alone.
+    own_mode: bool,
     /// No more writes: the content is being published.
     sealed: bool,
     committed: bool,
@@ -931,6 +944,27 @@ impl WriteFinish for LocalWrite {
         file.set_modified(modified)
             .map_err(|e| from_io("Rechte und Änderungszeit setzen", &self.target, e))
     }
+    #[cfg(unix)]
+    fn set_mode(&mut self, mode: u32) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        self.own_mode = true;
+        let file = self.file.as_ref().ok_or(Error::Disconnected)?;
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o777))
+            .map_err(|e| from_io("Dateirechte setzen", &self.target, e))
+    }
+}
+
+/// The umask of this process. It is only read: `umask(2)` would have to change it for a moment,
+/// for all threads.
+#[cfg(unix)]
+fn umask() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let value = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
+            u32::from_str_radix(value.trim(), 8).ok()
+        })
+        .unwrap_or(0o022)
 }
 
 impl LocalWrite {
@@ -952,14 +986,14 @@ impl LocalWrite {
             file.sync_all()
                 .map_err(|e| from_io("Datei sichern", &self.temp, e))?;
             #[cfg(unix)]
-            {
+            if !self.own_mode {
                 use std::os::unix::fs::PermissionsExt;
-                let permissions = if self.mode == WriteMode::Replace {
-                    fs::metadata(&self.target)
-                        .map(|m| m.permissions())
-                        .unwrap_or_else(|_| fs::Permissions::from_mode(0o644))
-                } else {
-                    fs::Permissions::from_mode(0o644)
+                let replaced = (self.mode == WriteMode::Replace)
+                    .then(|| fs::metadata(&self.target).ok())
+                    .flatten();
+                let permissions = match replaced {
+                    Some(meta) => meta.permissions(),
+                    None => fs::Permissions::from_mode(0o666 & !umask()),
                 };
                 file.set_permissions(permissions)
                     .map_err(|e| from_io("Dateirechte setzen", &self.temp, e))?;
@@ -1249,6 +1283,15 @@ impl Vfs for LocalVfs {
     }
     fn mkdir(&self, p: &VPath) -> Result<()> {
         fs::create_dir(p.path()).map_err(|e| from_io("Ordner anlegen", p.path(), e))
+    }
+    #[cfg(unix)]
+    fn mkdir_like(&self, p: &VPath, source_mode: Option<u32>) -> Result<()> {
+        let Some(mode) = source_mode else {
+            return self.mkdir(p);
+        };
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), mode & 0o777 | 0o700)
+            .create(p.path())
+            .map_err(|e| from_io("Ordner anlegen", p.path(), e))
     }
     fn rename(&self, from: &VPath, to: &VPath, mode: ReplaceMode) -> Result<()> {
         if mode == ReplaceMode::Replace {

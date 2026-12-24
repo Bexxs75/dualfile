@@ -1670,6 +1670,126 @@ mod preserve {
         }
     }
 
+    /// Runs `hook` with every target when it appears under its name.
+    fn when_published<T>(hook: impl Fn(&std::path::Path) + 'static, run: impl FnOnce() -> T) -> T {
+        use crate::safe_remove::{Hooks, HOOKS};
+        HOOKS.set(Hooks {
+            published: Some(std::rc::Rc::new(move |target| hook(target.path()))),
+            ..Default::default()
+        });
+        let result = run();
+        HOOKS.set(Hooks::default());
+        result
+    }
+
+    #[test]
+    fn a_private_folder_is_never_open_while_it_is_copied_or_after_a_stop() {
+        for (stop, moving) in [(false, false), (true, false), (false, true), (true, true)] {
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            let tree = a.path().join("tree");
+            fs::create_dir_all(tree.join("sub")).unwrap();
+            for name in ["sub/a", "sub/b", "z"] {
+                fs::write(tree.join(name), b"x").unwrap();
+                set_mode(&tree.join(name), 0o644);
+            }
+            set_mode(&tree.join("sub"), 0o750);
+            set_mode(&tree, 0o700);
+            let out = b.path().join("tree");
+            let job = JobHandle::silent();
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let hook = {
+                let (out, job, seen) = (out.clone(), job.clone(), seen.clone());
+                move |_: &std::path::Path| {
+                    seen.borrow_mut()
+                        .push((mode(&out) & 0o077, mode(&out.join("sub")) & 0o027));
+                    if stop {
+                        job.cancel();
+                    }
+                }
+            };
+            let report = when_published(hook, || {
+                let sources = [VPath::local(&tree).unwrap()];
+                let target = VPath::local(b.path()).unwrap();
+                match moving {
+                    true => move_with_strategy(
+                        &LocalVfs,
+                        &sources,
+                        &LocalVfs,
+                        &target,
+                        None,
+                        &job,
+                        MoveStrategy::ForceCopy,
+                    ),
+                    false => copy(&LocalVfs, &sources, &LocalVfs, &target, None, &job),
+                }
+            });
+            assert_eq!(report.cancelled, stop);
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            assert_eq!(*seen.borrow(), vec![(0, 0); if stop { 1 } else { 3 }]);
+            assert_eq!((mode(&out), mode(&out.join("sub"))), (0o700, 0o750));
+            assert_eq!(tree.exists(), stop || !moving);
+        }
+    }
+
+    #[test]
+    fn a_file_appears_with_the_mode_of_its_source_also_when_it_replaces_one() {
+        for source in [0o600, 0o640, 0o755, 0o444] {
+            for replace in [false, true] {
+                let a = tempfile::tempdir().unwrap();
+                let b = tempfile::tempdir().unwrap();
+                fs::write(a.path().join("f"), b"new").unwrap();
+                set_mode(&a.path().join("f"), source);
+                if replace {
+                    fs::write(b.path().join("f"), b"old").unwrap();
+                    set_mode(&b.path().join("f"), 0o666);
+                }
+                let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+                let hook = {
+                    let seen = seen.clone();
+                    move |target: &std::path::Path| seen.set(mode(target))
+                };
+                let report = when_published(hook, || {
+                    copy(
+                        &LocalVfs,
+                        &[VPath::local(a.path().join("f")).unwrap()],
+                        &LocalVfs,
+                        &VPath::local(b.path()).unwrap(),
+                        Some(&Choose(Resolution::Overwrite)),
+                        &JobHandle::silent(),
+                    )
+                });
+                assert!(report.failed.is_empty() && report.warnings.is_empty());
+                assert_eq!(seen.get(), source, "replace: {replace}");
+                assert_eq!(mode(&b.path().join("f")), source);
+            }
+        }
+    }
+
+    #[test]
+    fn merging_leaves_the_mode_of_an_existing_folder() {
+        for (from, to) in [(0o700, 0o755), (0o755, 0o700)] {
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            for (root, mode) in [(a.path(), from), (b.path(), to)] {
+                fs::create_dir(root.join("d")).unwrap();
+                set_mode(&root.join("d"), mode);
+            }
+            fs::write(a.path().join("d/f"), b"x").unwrap();
+            let report = copy(
+                &LocalVfs,
+                &[VPath::local(a.path().join("d")).unwrap()],
+                &LocalVfs,
+                &VPath::local(b.path()).unwrap(),
+                Some(&Choose(Resolution::Overwrite)),
+                &JobHandle::silent(),
+            );
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            assert!(b.path().join("d/f").exists());
+            assert_eq!(mode(&b.path().join("d")), to);
+        }
+    }
+
     #[test]
     fn copy_keeps_time_and_mode_of_files_and_subdirectories() {
         let a = tempfile::tempdir().unwrap();

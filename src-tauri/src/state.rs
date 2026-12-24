@@ -564,7 +564,7 @@ fn remote_open_name(path: &dualfile_core::vfs::VPath) -> String {
         .unwrap_or("datei");
     // The local copy is handed to xdg-open: a `.desktop` entry would be *launched* (its Exec=
     // line run) instead of shown. Neutralise that extension so the copy opens as plain text.
-    if name.to_ascii_lowercase().ends_with(".desktop") {
+    if dualfile_core::run_file::launcher_name(name) {
         format!("{name}.txt")
     } else {
         name.to_string()
@@ -2018,6 +2018,9 @@ impl AppState {
         }
         std::fs::metadata(path.path())
             .map_err(|error| io_error("Die Datei", path.path(), &error))?;
+        if dualfile_core::run_file::is_launcher(path.path()) {
+            return Err(UiError::new("launcherNotOpened", ""));
+        }
         spawn_opener_reporting(xdg_open_command(path.path()))
     }
 

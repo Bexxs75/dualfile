@@ -511,6 +511,57 @@ fn open_path_without_registered_connections_is_disconnected() {
     ));
 }
 
+/// In a child process: the umask belongs to the whole process.
+#[test]
+fn new_entries_without_a_source_mode_follow_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "DUALFILE_TEST_UMASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "remote_tests::new_entries_without_a_source_mode_follow_the_umask",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let server = MemServer::new(Scheme::Sftp, "umask");
+    server.dir("/d");
+    server.put("/d/f", b"x", 1);
+    for (umask, dir, file) in [
+        (0o022, 0o755, 0o644),
+        (0o002, 0o775, 0o664),
+        (0o077, 0o700, 0o600),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = VPath::local(tmp.path()).unwrap();
+        unsafe { libc::umask(umask) };
+        let local = crate::vfs::LocalVfs;
+        let report = ops::copy(
+            &*server,
+            &[server.vp("/d")],
+            &local,
+            &at,
+            None,
+            &JobHandle::silent(),
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        ops::make_file(&local, &at, "new").unwrap();
+        for (name, expected) in [("d", dir), ("d/f", file), ("new", file)] {
+            let meta = std::fs::metadata(tmp.path().join(name)).unwrap();
+            assert_eq!(
+                meta.permissions().mode() & 0o777,
+                expected,
+                "{name}, umask {umask:03o}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------- copy / resume
 
 fn copy_one(
@@ -2385,7 +2436,10 @@ fn skipping_a_folder_conflict_cannot_hide_a_nested_move() {
         &JobHandle::silent(),
     );
     assert!(s.local("data/f.txt").exists());
-    assert!(matches!(report.failed[..], [(_, Error::DestinationInsideSource)]));
+    assert!(matches!(
+        report.failed[..],
+        [(_, Error::DestinationInsideSource)]
+    ));
 }
 
 #[test]
@@ -2408,7 +2462,10 @@ fn checked_names_do_not_hide_a_nested_copy() {
         } else {
             ops::copy(&s.a, &sources, &s.b, &dir, None, &job)
         };
-        assert!(matches!(report.failed[..], [(_, Error::DestinationInsideSource)]));
+        assert!(matches!(
+            report.failed[..],
+            [(_, Error::DestinationInsideSource)]
+        ));
         assert!(s.local("data/f.txt").exists());
         assert!(s.local("data/sub/g.txt").exists());
     }
