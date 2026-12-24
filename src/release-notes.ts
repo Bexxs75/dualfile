@@ -18,7 +18,8 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       fixed: [
         "Ein auf einen Serverordner gesperrter Tab funktioniert auch nach dem Neuverbinden mit demselben Server und Benutzer.",
         "Papierkorb bei Laufwerken ohne eigenen Papierkorb: Dualfile kopiert, prüft die Kopie und löscht erst dann. Vorher konnte ein Ordner halb verschoben zurückbleiben, eine Verknüpfung auf einen Ordner kopierte dessen ganzen Inhalt, und Wiederherstellen scheiterte.",
-        "Ein Ordner wird nicht mehr in sich selbst kopiert oder verschoben, wenn derselbe Ort auf zwei Wegen geöffnet ist, etwa als Serververbindung und als eingehängter Ordner.",
+        "Ist derselbe Ort auf zwei Wegen geöffnet, etwa als Serververbindung und als eingehängter Ordner, stoppt Dualfile das Kopieren oder Verschieben eines Ordners in sich selbst und entfernt nichts. Eine Teilkopie kann im Ziel zurückbleiben.",
+        "Scheitert das Verschieben in den Papierkorb ganz oder teilweise, erscheint jetzt eine Fehlermeldung. Vorher meldete Dualfile trotzdem Erfolg.",
         "Zwei Abstürze behoben: bei einer zu langen Antwort eines SMB-Servers und bei bestimmten Update- oder Plugin-Daten.",
       ],
     },
@@ -34,7 +35,8 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       fixed: [
         "A tab locked to a server folder keeps working after you reconnect to the same server with the same user.",
         "Trash for drives without their own trash: Dualfile copies, verifies the copy and only then deletes. Before, a folder could be left half moved, a link to a folder copied everything behind it, and restoring failed.",
-        "A folder is no longer copied or moved into itself when the same place is open in two ways, for example as a server connection and as a mounted folder.",
+        "When the same place is open in two ways, for example as a server connection and as a mounted folder, Dualfile stops copying or moving a folder into itself and removes nothing. A partial copy may remain in the destination.",
+        "If moving to the Trash fails completely or partly, an error is now shown. Before, Dualfile reported success anyway.",
         "Two crashes fixed: on an oversized answer from an SMB server and on certain update or plugin data.",
       ],
     },

@@ -21,6 +21,7 @@ import { deletePreset, emptyTags, sanitizePresets, savePreset, type MultiRenameR
 import {
   confirmDelete as confirmDeleteToken,
   deleteDialogModel,
+  failureReason,
   isFinished,
   planOperation,
   planPaths,
@@ -1194,15 +1195,21 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function trashPaths(paths: string[], captured: PaneTargets): Promise<void> {
+    let id: number;
     try {
-      const id = await api.trash(paths);
+      id = await api.trash(paths);
       dispatch({ type: "jobKind", id, kind: "trash" });
-      toast(tr("toast.trashed", { count: paths.length, name: baseName(paths[0] ?? "") }));
     } catch (error) {
       if (error instanceof CoreError && NO_FALLBACK_KINDS.has(error.kind)) return fail(error, { path: paths[0] });
       // Papierkorb nicht möglich: nur mit ausdrücklicher Rückfrage endgültig löschen.
-      await planPermanentDelete(captured, "trashFailed");
+      return planPermanentDelete(captured, "trashFailed");
     }
+    // Papierkorb-Aufträge stehen nicht in der Auftragsliste: Ergebnis erst nach dem Ende melden.
+    const job = await waitForJob(id);
+    if (!job) return;
+    if (job.state === "done" && job.failed.length === 0) return toast(tr("toast.trashed", { count: paths.length, name: baseName(paths[0] ?? "") }));
+    const first = job.failed[0];
+    toast([tr("toast.trashIncomplete", { name: baseName(first?.path ?? paths[0] ?? ""), failed: job.failed.length || paths.length, total: paths.length }), first ? failureReason(first, tr) : ""].filter(Boolean).join(" "), "error");
   }
 
   async function planPermanentDelete(captured: PaneTargets, reason: "permanent" | "trashFailed"): Promise<void> {

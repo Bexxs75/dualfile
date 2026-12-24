@@ -327,6 +327,21 @@ describe("Papierkorb, Löschen, Rückgängig", () => {
     expect(await screen.findByText("1 rückgängig gemacht")).toBeInTheDocument();
   });
 
+  test.each(["failed", "done"] as const)("Papierkorb-Auftrag mit Fehlern (%s): Fehlermeldung statt Erfolg und Strg+Z", async state => {
+    const app = await setupApp({ left: DOCS, wrap: api => ({ ...api, trash: async () => 999 }) });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{F8}");
+    await screen.findByRole("alertdialog");
+    await app.user.keyboard("{Enter}");
+    expect(screen.queryByText(/im Papierkorb\./)).toBeNull();
+    act(() => app.runtime.store.dispatch({ type: "job", event: { type: "job", status: {
+      id: 999, name: "Papierkorb", state, queuePosition: null, etaSeconds: null, lane: null, bytesDone: 0, bytesTotal: 0, filesDone: 0, bytesPerSecond: 0,
+      failed: [{ path: `${DOCS}/notizen.txt`, message: "Keine Berechtigung" }], skipped: [], warnings: [],
+    } } }));
+    expect(await screen.findByText("Nicht in den Papierkorb verschoben: „notizen.txt“ (1 von 1). Keine Berechtigung")).toBeInTheDocument();
+    expect(screen.queryByText(/im Papierkorb\./)).toBeNull();
+  });
+
   test("Entf wirkt auf die ganze Markierung", async () => {
     const app = await setupApp({ left: DOCS });
     await app.user.keyboard("{Control>}a{/Control}{Delete}");
