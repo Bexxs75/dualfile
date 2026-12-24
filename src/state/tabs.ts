@@ -1,5 +1,5 @@
 import type { TabState, WindowSession } from "../ipc/types";
-import { isSearchPath, normalizePath, parentPath, parseRemotePath } from "./paths";
+import { isSearchPath, normalizePath, parentPath, parseRemotePath, sameRemoteServer, type RemoteConnections } from "./paths";
 import { createSelection, type SelectionState } from "./selection";
 
 /** Ein Tab: persistierbarer Teil (`TabState`) plus flüchtiger Zustand (Auswahl, Verlauf). */
@@ -26,6 +26,23 @@ function withinLock(tab: Tab, target: string): boolean {
   if (!tab.lockRoot) return true;
   const root = tab.lockRoot; // "/", server and archive roots already end in "/"
   return target === root || target.startsWith(root.endsWith("/") ? root : root + "/");
+}
+
+/**
+ * A reconnected server has a new ID: the tab's path, history and lock follow the ID of `target`,
+ * but only from connections to the very same server and user, or the lock would be worth nothing.
+ */
+function followReconnect(tab: Tab, target: string, connections: RemoteConnections): Tab {
+  const to = parseRemotePath(target)?.root;
+  if (!to) return tab;
+  const rebase = (p: string): string => {
+    const from = parseRemotePath(p)?.root;
+    return from && from !== to && sameRemoteServer(p, target, connections) ? to + p.slice(from.length) : p;
+  };
+  return {
+    ...tab, path: rebase(tab.path), back: tab.back.map(rebase), forward: tab.forward.map(rebase),
+    ...(tab.lockRoot ? { lockRoot: rebase(tab.lockRoot) } : {}),
+  };
 }
 
 /** Toggle the folder lock of the tab at `index`: lock to its current folder, or unlock. */
@@ -121,13 +138,15 @@ export function selectTab(w: WindowState, index: number): WindowState {
  * wurde, und die Auswahl (Namen) wäre im neuen Ordner bedeutungslos – beides wird zurückgesetzt.
  * Derselbe Pfad ist kein Schritt im Verlauf.
  */
-export function navigate(w: WindowState, path: string): WindowState {
+export function navigate(w: WindowState, path: string, connections: RemoteConnections = {}): WindowState {
   const target = normalizePath(path);
-  return replaceActive(w, (tab) =>
-    target === tab.path || !withinLock(tab, target)
-      ? tab
-      : { ...tab, path: target, filter: "", chips: undefined, selection: createSelection(), back: [...tab.back, tab.path], forward: [] },
-  );
+  return replaceActive(w, (tab) => {
+    const current = tab.lockRoot ? followReconnect(tab, target, connections) : tab;
+    if (!withinLock(current, target)) return tab;
+    return target === current.path
+      ? current
+      : { ...current, path: target, filter: "", chips: undefined, selection: createSelection(), back: [...current.back, current.path], forward: [] };
+  });
 }
 
 /** Rücktaste: eine Ebene hoch; an der Wurzel bleibt es "/" (kein Verlaufseintrag). */
@@ -172,17 +191,10 @@ export function forward(w: WindowState): WindowState {
 }
 
 /** Resolve a history target to its current connection ID without adding a navigation step. */
-export function resolveHistory(w: WindowState, direction: "back" | "forward", path: string): WindowState {
-  const entry = historyTarget(activeTab(w), direction);
-  if (entry === undefined) return w;
+export function resolveHistory(w: WindowState, direction: "back" | "forward", path: string, connections: RemoteConnections): WindowState {
+  if (historyTarget(activeTab(w), direction) === undefined) return w;
   const target = normalizePath(path);
-  // A reconnected server has a new ID: lock and history must follow, or the lock would refuse the live server.
-  const from = parseRemotePath(entry)?.root, to = parseRemotePath(target)?.root;
-  const rebase = (p: string): string => (from && to && p.startsWith(from) ? to + p.slice(from.length) : p);
-  const moved = replaceActive(direction === "back" ? back(w) : forward(w), (tab) => ({
-    ...tab, path: target, back: tab.back.map(rebase), forward: tab.forward.map(rebase),
-    ...(tab.lockRoot ? { lockRoot: rebase(tab.lockRoot) } : {}),
-  }));
+  const moved = replaceActive(direction === "back" ? back(w) : forward(w), (tab) => ({ ...followReconnect(tab, target, connections), path: target }));
   return withinLock(activeTab(moved), target) ? moved : w;
 }
 

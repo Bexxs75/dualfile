@@ -415,8 +415,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
             host = resolved.hostname; user ||= resolved.user; port = p.port || resolved.port;
           } catch { /* Profile values remain available if resolution fails. */ }
         }
-        remote[entry.connectionId] = { profile: p, connected: entry.connected,
-          endpoint: `${user ? `${user}@` : ""}${host.includes(":") ? `[${host}]` : host}:${port}` };
+        const endpoint = `${user ? `${user}@` : ""}${host.includes(":") ? `[${host}]` : host}:${port}`;
+        // Die erste Sicht gilt: der Kern trennt z. B. beim Benutzerwechsel nicht, die Verbindung bleibt die alte.
+        const identity = remote[entry.connectionId]?.identity ?? JSON.stringify([p.id, p.protocol, p.transport ?? "builtin",
+          p.host, p.port, p.user, p.share, p.domain, p.guest, p.export, p.uid, p.gid, endpoint]);
+        remote[entry.connectionId] = { profile: p, connected: entry.connected, endpoint, identity };
       }));
       if (!disposed && request === connectionRequest) dispatch({ type: "connections", entries, remote });
     } catch (error) { if (!disposed && request === connectionRequest) fail(error); }
@@ -523,8 +526,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         type: "window",
         w,
         // Aus einem Such-Tab geht es immer in einem neuen Tab weiter; die Trefferliste bleibt.
-        update: (win) => history ? tabs.resolveHistory(win, history, listing.path)
-          : isSearchPath(tabs.activeTab(win).path) ? tabs.openFolderTab(win, listing.path) : tabs.navigate(win, listing.path),
+        update: (win) => history ? tabs.resolveHistory(win, history, listing.path, get().remoteConnections)
+          : isSearchPath(tabs.activeTab(win).path) ? tabs.openFolderTab(win, listing.path) : tabs.navigate(win, listing.path, get().remoteConnections),
         listing: { path: listing.path, entries: listing.entries },
         focusName: focusName ?? null,
       });
