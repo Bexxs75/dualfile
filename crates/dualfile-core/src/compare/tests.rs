@@ -380,7 +380,7 @@ fn kinds(plan: &SyncPlan) -> Vec<String> {
     plan.actions
         .iter()
         .map(|a| match a {
-            SyncAction::MakeDir { path } => format!("mkdir {}", name(path)),
+            SyncAction::MakeDir { path, .. } => format!("mkdir {}", name(path)),
             SyncAction::Copy {
                 to,
                 overwrite: true,
@@ -591,6 +591,26 @@ fn select_makes_a_new_plan_with_a_new_token() {
 }
 
 // -------------------------------------------------------------------- run_sync
+
+#[test]
+fn a_private_folder_stays_private_when_it_is_synchronised() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, l, r) = mixed_trees();
+    for (name, mode) in [("private", 0o700), ("locked", 0o500)] {
+        put(l.join(name).join("a.txt"), "a", 0);
+        fs::set_permissions(l.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let result = compare(&l, &r, &CompareOptions::default());
+    let plan = plan_sync(&result, SyncMode::LeftToRight, &Default::default()).unwrap();
+    let report = run(&plan);
+    fs::set_permissions(l.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for name in ["private", "locked"] {
+        assert!(r.join(name).join("a.txt").exists());
+        let mode = fs::metadata(r.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{name}");
+    }
+}
 
 #[test]
 fn run_copies_missing_entries_with_content_links_and_folders() {
@@ -904,6 +924,27 @@ fn target_changed_in_place_after_the_exchange_is_swapped_back() {
         "changed meanwhile"
     );
     no_staging_left(&r);
+}
+
+#[test]
+fn a_panic_after_the_exchange_keeps_the_displaced_file() {
+    let (_d, l, r) = pair();
+    put(l.join("f.txt"), "from left", 100);
+    put(r.join("f.txt"), "old", 10);
+    let plan = replace_plan(&l, &r);
+    // Release builds unwind: the staging guard must not delete the displaced file.
+    set_hook(&sync::hooks::AFTER_EXCHANGE, |_| {
+        panic!("after the exchange")
+    });
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan)));
+    clear_hooks();
+    assert!(outcome.is_err());
+    let kept = fs::read_dir(&r)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("f.txt"))
+        .find(|p| p.exists())
+        .expect("staging folder with the displaced file");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "old");
 }
 
 #[test]

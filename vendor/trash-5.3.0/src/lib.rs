@@ -439,6 +439,16 @@ pub mod os_limited {
 
     use super::{platform, Error, TrashItem, TrashItemMetadata};
 
+    // dualfile patch (#153): moving over a drive boundary is left to the caller.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android"),
+        feature = "freedesktop"
+    ))]
+    pub use super::platform::{delete_with, MoveAcross, MoveFailure};
+
     /// Returns all [`TrashItem`]s that are currently in the trash.
     ///
     /// The items are in no particular order and must be sorted when any kind of ordering is required.
@@ -606,6 +616,29 @@ pub mod os_limited {
     where
         I: IntoIterator<Item = TrashItem>,
     {
+        platform::restore_all(without_twins(items)?)
+    }
+
+    /// dualfile patch (#153): like [`restore_all`], with `across` for an item whose original
+    /// place is on another file system than its trash.
+    #[cfg(all(
+        unix,
+        not(target_os = "macos"),
+        not(target_os = "ios"),
+        not(target_os = "android"),
+        feature = "freedesktop"
+    ))]
+    pub fn restore_all_with<I>(items: I, across: MoveAcross<'_>) -> Result<(), Error>
+    where
+        I: IntoIterator<Item = TrashItem>,
+    {
+        platform::restore_all_with(without_twins(items)?, across)
+    }
+
+    fn without_twins<I>(items: I) -> Result<Vec<TrashItem>, Error>
+    where
+        I: IntoIterator<Item = TrashItem>,
+    {
         // Check for twins here cause that's pretty platform independent.
         struct ItemWrapper<'a>(&'a TrashItem);
         impl PartialEq for ItemWrapper<'_> {
@@ -626,6 +659,7 @@ pub mod os_limited {
                 return Err(Error::RestoreTwins { path: item.original_path(), items });
             }
         }
-        platform::restore_all(items)
+        drop(item_set);
+        Ok(items)
     }
 }

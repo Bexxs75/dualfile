@@ -95,5 +95,5 @@ export function scriptWarning(program: string, argText: string): boolean {
     return flag > 0 && (all[flag + 1]?.match(PLACEHOLDER) ?? []).some(p => p !== "%%");
   });
 }
-const TOOL_ERRORS = ["toolNoFiles", "toolNoDirs", "toolNothingSelected", "toolNotLocal", "toolNameUnreadable", "toolMissing", "toolTooMany", "toolNotFound", "toolNotExecutable", "toolStart", "toolUnknown", "toolChanged", "toolUnsaved", "toolFlatpak"] as const;
+const TOOL_ERRORS = ["toolNoFiles", "toolNoDirs", "toolNothingSelected", "toolNotLocal", "toolNameUnreadable", "toolMissing", "toolTooMany", "toolNotFound", "toolNotExecutable", "toolLauncher", "toolStart", "toolUnknown", "toolChanged", "toolUnsaved", "toolFlatpak"] as const;
 export const isToolError = (kind: string): kind is typeof TOOL_ERRORS[number] => (TOOL_ERRORS as readonly string[]).includes(kind);

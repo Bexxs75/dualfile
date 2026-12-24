@@ -21,6 +21,7 @@ import { deletePreset, emptyTags, sanitizePresets, savePreset, type MultiRenameR
 import {
   confirmDelete as confirmDeleteToken,
   deleteDialogModel,
+  failureReason,
   isFinished,
   planOperation,
   planPaths,
@@ -409,14 +410,21 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         if (!entry.connectionId) return;
         const p = entry.profile;
         let host = p.host, user = p.user, port = p.port || (p.protocol === "smb" ? 445 : p.protocol === "sftp" ? 22 : 21);
+        let known = true;
         if (p.transport === "openssh") {
           try {
             const resolved = await api.sshHostResolve(p.host);
             host = resolved.hostname; user ||= resolved.user; port = p.port || resolved.port;
-          } catch { /* Profile values remain available if resolution fails. */ }
+          } catch { known = false; }
         }
-        remote[entry.connectionId] = { profile: p, connected: entry.connected,
-          endpoint: `${user ? `${user}@` : ""}${host.includes(":") ? `[${host}]` : host}:${port}` };
+        const endpoint = `${user ? `${user}@` : ""}${host.includes(":") ? `[${host}]` : host}:${port}`;
+        // Die erste Sicht gilt: der Kern trennt z. B. beim Benutzerwechsel nicht, die Verbindung bleibt die alte.
+        const previous = remote[entry.connectionId];
+        const identity = previous ? previous.identity : !known ? undefined : JSON.stringify([
+          p.id, p.protocol, p.transport ?? "builtin", p.host.toLowerCase(), p.port, p.user,
+          p.share, p.domain, p.guest, p.export, p.uid, p.gid, user, host.toLowerCase(), port,
+        ]);
+        remote[entry.connectionId] = { profile: p, connected: entry.connected, endpoint, identity };
       }));
       if (!disposed && request === connectionRequest) dispatch({ type: "connections", entries, remote });
     } catch (error) { if (!disposed && request === connectionRequest) fail(error); }
@@ -523,8 +531,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         type: "window",
         w,
         // Aus einem Such-Tab geht es immer in einem neuen Tab weiter; die Trefferliste bleibt.
-        update: (win) => history ? tabs.resolveHistory(win, history, listing.path)
-          : isSearchPath(tabs.activeTab(win).path) ? tabs.openFolderTab(win, listing.path) : tabs.navigate(win, listing.path),
+        update: (win) => history ? tabs.resolveHistory(win, history, listing.path, get().remoteConnections)
+          : isSearchPath(tabs.activeTab(win).path) ? tabs.openFolderTab(win, listing.path) : tabs.navigate(win, listing.path, get().remoteConnections),
         listing: { path: listing.path, entries: listing.entries },
         focusName: focusName ?? null,
       });
@@ -1187,15 +1195,21 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function trashPaths(paths: string[], captured: PaneTargets): Promise<void> {
+    let id: number;
     try {
-      const id = await api.trash(paths);
+      id = await api.trash(paths);
       dispatch({ type: "jobKind", id, kind: "trash" });
-      toast(tr("toast.trashed", { count: paths.length, name: baseName(paths[0] ?? "") }));
     } catch (error) {
       if (error instanceof CoreError && NO_FALLBACK_KINDS.has(error.kind)) return fail(error, { path: paths[0] });
       // Papierkorb nicht möglich: nur mit ausdrücklicher Rückfrage endgültig löschen.
-      await planPermanentDelete(captured, "trashFailed");
+      return planPermanentDelete(captured, "trashFailed");
     }
+    // Papierkorb-Aufträge stehen nicht in der Auftragsliste: Ergebnis erst nach dem Ende melden.
+    const job = await waitForJob(id);
+    if (!job) return;
+    if (job.state === "done" && job.failed.length === 0) return toast(tr("toast.trashed", { count: paths.length, name: baseName(paths[0] ?? "") }));
+    const first = job.failed[0];
+    toast([tr("toast.trashIncomplete", { name: baseName(first?.path ?? paths[0] ?? ""), failed: job.failed.length || paths.length, total: paths.length }), first ? failureReason(first, tr) : ""].filter(Boolean).join(" "), "error");
   }
 
   async function planPermanentDelete(captured: PaneTargets, reason: "permanent" | "trashFailed"): Promise<void> {

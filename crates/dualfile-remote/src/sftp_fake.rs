@@ -87,6 +87,7 @@ pub struct SftpServerState {
     pub own: std::collections::BTreeSet<String>,
     /// The same right after the next rename.
     pub inject_after_rename: Option<(String, Vec<u8>)>,
+    pub fail_setstat: Option<SftpStatus>,
     /// The next request fails with this status.
     pub fail_next: Option<(SftpStatus, String)>,
     /// Bytes received by writes so far.
@@ -124,6 +125,7 @@ impl FakeSftpServer {
             replace_after_close: None,
             own: Default::default(),
             inject_after_rename: None,
+            fail_setstat: None,
             fail_next: None,
             written: 0,
             open_handles: 0,
@@ -556,7 +558,7 @@ impl SftpTransport for FakeSftpTransport {
                     SNode::File {
                         data: Vec::new(),
                         mtime: 1_700_000_100,
-                        mode: 0o644,
+                        mode: OpenWrite::CREATE_MODE,
                     },
                 );
             }
@@ -566,7 +568,7 @@ impl SftpTransport for FakeSftpTransport {
                     SNode::File {
                         data: Vec::new(),
                         mtime: 1_700_000_100,
-                        mode: 0o644,
+                        mode: OpenWrite::CREATE_MODE,
                     },
                 );
             }
@@ -835,8 +837,14 @@ impl SftpTransport for FakeSftpTransport {
             self.generation,
             &mut self.dead,
             self.quit,
-            format!("SETSTAT {path}"),
+            match permissions {
+                Some(mode) => format!("SETSTAT {path} {mode:o}"),
+                None => format!("SETSTAT {path}"),
+            },
         )?;
+        if let Some(status) = state.fail_setstat {
+            return Err(Self::fail(&state, status, "setstat"));
+        }
         match state.nodes.get_mut(&path) {
             Some(SNode::File { mode, mtime: m, .. }) => {
                 if let Some(p) = permissions {

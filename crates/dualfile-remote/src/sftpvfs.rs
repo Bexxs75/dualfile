@@ -1266,6 +1266,14 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
                     }
                 };
                 let (existing, matches, how, meta_how) = plan;
+                // Opening an older partial file, even with TRUNCATE, keeps its old mode.
+                if part_attrs
+                    .as_ref()
+                    .and_then(|a| a.permissions)
+                    .is_some_and(|m| m & 0o077 != 0)
+                {
+                    t.setstat(&part_path, Some(OpenWrite::CREATE_MODE), None, None)?;
+                }
                 // record the identity first, then continue or start the partial file
                 let meta_now = PartMeta::new(identity.clone(), existing);
                 write_small(t, &meta_path, &meta_now.to_bytes(), meta_how)?;
@@ -1359,6 +1367,26 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
             }
             other => other,
         }
+    }
+
+    /// The protocol does not promise to honour permissions given to `mkdir`, so they are set on
+    /// the still empty folder. SMB has no such permissions.
+    fn mkdir_like(&self, p: &VPath, source_mode: Option<u32>) -> Result<()> {
+        self.mkdir(p)?;
+        if let Some(mode) = source_mode.filter(|_| self.shared.scheme != Scheme::Smb) {
+            match self.set_metadata(p, Some(mode & 0o777 | 0o700), None) {
+                Ok(()) | Err(Error::Unsupported(_)) => {}
+                Err(error) => {
+                    // A retry must not merge into the unrestricted folder we just made.
+                    let path = path_text(p)?;
+                    let _ = self
+                        .shared
+                        .with_control_path(p, false, |t, _| t.rmdir(&path));
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn rename(&self, from: &VPath, to: &VPath, mode: ReplaceMode) -> Result<()> {

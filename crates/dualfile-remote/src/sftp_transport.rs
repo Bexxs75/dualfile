@@ -58,6 +58,11 @@ pub enum OpenWrite {
     Existing,
 }
 
+impl OpenWrite {
+    // Uploads stay private through cancellation, publication and read-back verification.
+    pub(crate) const CREATE_MODE: u32 = 0o600;
+}
+
 /// One SFTP session. Paths are absolute server paths without control characters (`SftpVfs`
 /// checks that before it calls); implementations must still refuse CR, LF and NUL
 /// (`TransportError::Rejected`). Every call ends within the idle limit (`Timeout`).

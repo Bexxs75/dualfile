@@ -639,6 +639,28 @@ mod tests {
     }
 
     #[test]
+    fn deeply_nested_raw_value_does_not_overflow_the_stack() {
+        // RUSTSEC-2026-0650: with `raw_value` (enabled by Tauri, and here by the
+        // dev-dependency) this key re-enters the parser with a fresh recursion limit.
+        // `\u005c` instead of `\` keeps the escaping linear over many levels.
+        let (open, close) = ("[".repeat(100), "]".repeat(100));
+        let mut nested = String::from("0");
+        for _ in 0..100 {
+            let inner = format!("{open}{nested}{close}")
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{inner}"}}"#);
+        }
+        let line = format!(r#"{{"id":1,"ok":true,"result":{{"x":{nested}}}}}"#);
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || drop(parse_response(line.as_bytes(), 1)))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn hello_and_capabilities_are_strict() {
         let hello = parse_hello(&json!({"api": 1, "kinds": ["filesystem", "column"]})).unwrap();
         assert_eq!(hello.api, 1);

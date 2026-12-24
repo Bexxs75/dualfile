@@ -8,6 +8,8 @@ export interface RemoteConnection {
   profile: ConnectionProfile;
   connected: boolean;
   endpoint: string;
+  /** Server und Benutzer, als diese Verbindungs-ID zuerst gesehen wurde; spätere Profiländerungen ändern sie nicht. */
+  identity?: string;
 }
 export type RemoteConnections = Readonly<Record<string, RemoteConnection>>;
 
@@ -25,6 +27,14 @@ export function currentRemotePath(path: string, connections: RemoteConnections):
   const same = Object.entries(connections).filter(([, c]) => c.profile.id === profileId);
   const best = same.find(([, c]) => c.connected) ?? same[same.length - 1];
   return best ? `${remote.protocol}:${best[0]}!${remote.inner}` : path;
+}
+
+/** Zeigen beide Pfade nachweislich auf denselben Server mit demselben Benutzer? Unbekannte IDs nie. */
+export function sameRemoteServer(a: string, b: string, connections: RemoteConnections): boolean {
+  const from = parseRemotePath(a), to = parseRemotePath(b);
+  if (!from || !to || from.protocol !== to.protocol) return false;
+  const identity = connections[from.id]?.identity;
+  return identity !== undefined && identity === connections[to.id]?.identity;
 }
 
 function remoteLabel(remote: NonNullable<ReturnType<typeof parseRemotePath>>, connections: RemoteConnections): string {

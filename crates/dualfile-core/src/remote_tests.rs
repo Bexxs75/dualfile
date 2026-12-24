@@ -511,6 +511,57 @@ fn open_path_without_registered_connections_is_disconnected() {
     ));
 }
 
+/// In a child process: the umask belongs to the whole process.
+#[test]
+fn new_entries_without_a_source_mode_follow_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "DUALFILE_TEST_UMASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "remote_tests::new_entries_without_a_source_mode_follow_the_umask",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let server = MemServer::new(Scheme::Sftp, "umask");
+    server.dir("/d");
+    server.put("/d/f", b"x", 1);
+    for (umask, dir, file) in [
+        (0o022, 0o755, 0o644),
+        (0o002, 0o775, 0o664),
+        (0o077, 0o700, 0o600),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = VPath::local(tmp.path()).unwrap();
+        unsafe { libc::umask(umask) };
+        let local = crate::vfs::LocalVfs;
+        let report = ops::copy(
+            &*server,
+            &[server.vp("/d")],
+            &local,
+            &at,
+            None,
+            &JobHandle::silent(),
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        ops::make_file(&local, &at, "new").unwrap();
+        for (name, expected) in [("d", dir), ("d/f", file), ("new", file)] {
+            let meta = std::fs::metadata(tmp.path().join(name)).unwrap();
+            assert_eq!(
+                meta.permissions().mode() & 0o777,
+                expected,
+                "{name}, umask {umask:03o}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------- copy / resume
 
 fn copy_one(
@@ -1384,6 +1435,8 @@ struct DirServer {
     own: Mutex<Vec<std::path::PathBuf>>,
     /// Runs with the real path after a helper file was opened for reading.
     after_read: Option<Meddle>,
+    /// Paths asked for past every cache.
+    asked: Mutex<Vec<String>>,
 }
 
 impl DirServer {
@@ -1400,6 +1453,7 @@ impl DirServer {
             own_only: false,
             own: Mutex::default(),
             after_read: None,
+            asked: Mutex::default(),
         }
     }
     fn vp(&self, path: &str) -> VPath {
@@ -1505,6 +1559,11 @@ impl Vfs for DirServer {
             entry.size += u64::from(self.wrong_size == Some(look));
         }
         Ok(entry)
+    }
+    fn stat_fresh(&self, p: &VPath) -> Result<Entry> {
+        let path = p.path().to_string_lossy().into_owned();
+        self.asked.lock().unwrap().push(path);
+        self.stat(p)
     }
     fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>> {
         let helper = p.path().to_string_lossy().contains("dualfile-probe-");
@@ -2213,4 +2272,201 @@ fn an_unsure_folder_keeps_only_itself() {
         "{:?}",
         report.failed
     );
+}
+
+/// #158: `/data` is copied or moved into a folder inside itself that is reached in another way.
+/// Without a check the folder would find its own copy and nest it until the path is too long.
+#[test]
+fn a_folder_is_not_nested_into_itself_over_a_second_way() {
+    let local = crate::vfs::LocalVfs;
+    for scheme in [Scheme::Sftp, Scheme::Ftp, Scheme::Webdav] {
+        for (inside, moving) in [("data/sub", true), ("data/sub", false), ("data", true)] {
+            for way in ["server to local", "local to server", "server to server"] {
+                let what = format!("{way}, {scheme:?}, into {inside}, moving={moving}");
+                let s = Shared::new(scheme, false);
+                // Sorted behind `sub`: also what comes after the discovery has to stay.
+                std::fs::write(s.local("data/z.txt"), b"last").unwrap();
+                let on_server = format!("/{inside}");
+                let (sv, src, dv, dir): (&dyn Vfs, _, &dyn Vfs, _) = match way {
+                    "server to local" => (&s.a, s.a.vp("/data"), &local, lp(&s.local(inside))),
+                    "local to server" => (&local, lp(&s.local("data")), &s.a, s.a.vp(&on_server)),
+                    _ => (&s.a, s.a.vp("/data"), &s.b, s.b.vp(&on_server)),
+                };
+                let job = JobHandle::silent();
+                let report = match moving {
+                    true => ops::move_(sv, &[src], dv, &dir, None, &job),
+                    false => ops::copy(sv, &[src], dv, &dir, None, &job),
+                };
+                assert!(
+                    matches!(report.failed[..], [(_, Error::DestinationInsideSource)]),
+                    "{what}: {:?}",
+                    report.failed
+                );
+                assert!(report.done.iter().all(|path| path.path() != dir.path()));
+                for (name, content) in [
+                    ("f.txt", "the only version"),
+                    ("sub/g.txt", "also the only one"),
+                    ("z.txt", "last"),
+                ] {
+                    let file = s.local("data").join(name);
+                    let kept = std::fs::read_to_string(file).unwrap_or_default();
+                    assert_eq!(kept, content, "{what}: {name}");
+                }
+                // The copy holds what came before the discovery, and no copy of itself.
+                let copy = s.local(inside).join("data");
+                let mut dirs = vec![copy.clone()];
+                while let Some(dir) = dirs.pop() {
+                    for name in names_in(&dir) {
+                        let path = dir.join(&name);
+                        assert!(!name.starts_with("dualfile-probe-"), "{what}: {path:?}");
+                        if path.is_dir() {
+                            dirs.push(path);
+                        } else {
+                            let below = path.strip_prefix(&copy).unwrap();
+                            assert!(!below.starts_with("sub/data"), "{what}: {path:?}");
+                            assert!(!below.starts_with("data"), "{what}: {path:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The check asks once per folder that is named like the copy, and never otherwise.
+#[test]
+fn folders_of_the_same_name_are_copied_and_cost_one_question_each() {
+    for scheme in [Scheme::Sftp, Scheme::Ftp, Scheme::Webdav] {
+        let (from, to) = (local_dir(), local_dir());
+        std::fs::create_dir_all(from.path().join("foo/foo/foo/foo")).unwrap();
+        std::fs::create_dir_all(from.path().join("foo/bar/baz")).unwrap();
+        std::fs::write(from.path().join("foo/foo/foo/foo/deep.txt"), b"deep").unwrap();
+        std::fs::write(from.path().join("foo/foo/mid.txt"), b"mid").unwrap();
+        std::fs::write(from.path().join("foo/bar/baz/b.txt"), b"b").unwrap();
+        let server = DirServer::new(scheme, "a", from.path(), false);
+        let local = crate::vfs::LocalVfs;
+        let job = JobHandle::silent();
+        let report = ops::copy(
+            &server,
+            &[server.vp("/foo")],
+            &local,
+            &lp(to.path()),
+            None,
+            &job,
+        );
+        assert!(report.failed.is_empty(), "{scheme:?}: {:?}", report.failed);
+        for name in [
+            "foo/foo/foo/foo/deep.txt",
+            "foo/foo/mid.txt",
+            "foo/bar/baz/b.txt",
+        ] {
+            assert!(to.path().join(name).exists(), "{scheme:?}: {name}");
+        }
+        let asked = server.asked.lock().unwrap();
+        let questions = asked.iter().filter(|path| !path.contains("probe"));
+        assert_eq!(questions.count(), 3, "{scheme:?}: {asked:?}");
+
+        // Nothing is named like the copy: not one question.
+        let server = DirServer::new(scheme, "a", from.path(), false);
+        let empty = local_dir();
+        let target = lp(empty.path());
+        let report = ops::copy(
+            &server,
+            &[server.vp("/foo/bar")],
+            &local,
+            &target,
+            None,
+            &job,
+        );
+        assert!(report.skipped.is_empty() && report.failed.is_empty());
+        assert!(empty.path().join("bar/baz/b.txt").exists());
+        assert!(server.asked.lock().unwrap().is_empty(), "{scheme:?}");
+    }
+}
+
+/// Harder views: an FTP server that does not show the helper file, and a copy that was there
+/// before. With "retry" as the answer to every error the job still comes to an end.
+#[test]
+fn a_nested_copy_is_noticed_without_the_helper_file_and_in_an_older_copy() {
+    struct Again;
+    impl ops::ErrorResolver for Again {
+        fn resolve(&self, _: &VPath, _: &Error) -> ops::ErrorDecision {
+            ops::ErrorDecision::Retry
+        }
+    }
+    let replace = Choose(Resolution::OverwriteAll);
+    let local = crate::vfs::LocalVfs;
+    for (hidden, older) in [(true, false), (false, true), (true, true)] {
+        let mut s = Shared::new(Scheme::Ftp, false);
+        s.a.stale = hidden;
+        if older {
+            std::fs::create_dir_all(s.local("data/sub/data/sub")).unwrap();
+            std::fs::write(s.local("data/sub/data/f.txt"), b"older").unwrap();
+        }
+        let job = JobHandle::silent().with_error_resolver(Some(Arc::new(Again)));
+        let dir = lp(&s.local("data/sub"));
+        let report = ops::move_(&s.a, &[s.a.vp("/data")], &local, &dir, Some(&replace), &job);
+        let what = format!("hidden={hidden} older={older}");
+        assert!(
+            report
+                .failed
+                .iter()
+                .any(|(_, error)| matches!(error, Error::DestinationInsideSource)),
+            "{what}: {:?}",
+            report.failed
+        );
+        for name in ["data/f.txt", "data/sub/g.txt"] {
+            assert!(s.local(name).exists(), "{what}: {name}");
+        }
+        assert!(!s.local("data/sub/data/sub/data/f.txt").exists(), "{what}");
+    }
+}
+
+#[test]
+fn skipping_a_folder_conflict_cannot_hide_a_nested_move() {
+    let s = Shared::new(Scheme::Sftp, false);
+    std::fs::create_dir(s.local("data/sub/data")).unwrap();
+    std::fs::write(s.local("data/sub/data/sub"), b"existing").unwrap();
+    let report = ops::move_(
+        &s.a,
+        &[s.a.vp("/data")],
+        &s.b,
+        &s.b.vp("/data/sub"),
+        None,
+        &JobHandle::silent(),
+    );
+    assert!(s.local("data/f.txt").exists());
+    assert!(matches!(
+        report.failed[..],
+        [(_, Error::DestinationInsideSource)]
+    ));
+}
+
+#[test]
+fn checked_names_do_not_hide_a_nested_copy() {
+    for moving in [true, false] {
+        let s = Shared::new(Scheme::Sftp, false);
+        let sources = [s.a.vp("/data")];
+        let dir = s.b.vp("/data/sub");
+        let job = JobHandle::silent();
+        let scan = ops::scan_names(
+            &s.a,
+            &sources,
+            crate::names::NameProfile::Compatible,
+            ops::NAME_SCAN_LIMITS,
+            &job,
+        );
+        let job = job.with_checked_names(scan);
+        let report = if moving {
+            ops::move_(&s.a, &sources, &s.b, &dir, None, &job)
+        } else {
+            ops::copy(&s.a, &sources, &s.b, &dir, None, &job)
+        };
+        assert!(matches!(
+            report.failed[..],
+            [(_, Error::DestinationInsideSource)]
+        ));
+        assert!(s.local("data/f.txt").exists());
+        assert!(s.local("data/sub/g.txt").exists());
+    }
 }

@@ -222,6 +222,9 @@ fn profile_keychain_calls_do_not_hold_settings_lock() {
                     f.state.connection_delete(&id)
                 } else {
                     profile.save_secret = action != "turn_off";
+                    if action == "turn_off" {
+                        profile.name = "Renamed".into();
+                    }
                     f.state.connection_save(profile).map(|_| ())
                 }
             });
@@ -232,7 +235,14 @@ fn profile_keychain_calls_do_not_hold_settings_lock() {
             if available {
                 let mut other = dto("OpenSSH", ConnectionProtocol::Sftp);
                 other.transport = SshTransport::Openssh;
+                if action == "turn_off" {
+                    other.name = "RENAMED".into();
+                    assert_eq!(kind(f.state.connection_save(other.clone())), "invalidInput");
+                    other.name = "OpenSSH".into();
+                }
                 f.state.connection_save(other).unwrap();
+                assert_eq!(kind(f.state.secret_set(&id, PW.into())), "invalidInput");
+                assert_eq!(kind(f.state.connection_reset_trust(&id)), "invalidInput");
             }
             release_tx.send(()).unwrap();
             writer.join().unwrap().unwrap();
@@ -1103,7 +1113,7 @@ fn deleting_a_profile_without_saved_secret_ignores_a_broken_keychain() {
 fn deleting_a_connecting_profile_is_refused() {
     let f = fixture();
     let id = f.save(dto("FTPS", ConnectionProtocol::Ftps));
-    crate::state::lock(&f.state.connections.connecting).insert(id.clone());
+    lock(&f.state.connections.connecting).insert(id.clone(), super::ProfileUse::Connect);
     assert_eq!(kind(f.state.connection_delete(&id)), "invalidInput");
     assert!(f.state.profile(&id).is_ok());
 }
@@ -1426,4 +1436,156 @@ fn remote_undo_cannot_follow_a_reconnected_profile() {
     assert_eq!(f.state.undo_list()[0].blocked, Some("disconnected"));
     assert!(!f.state.undo_run(entry.id).ok);
     assert!(f.ftp.exists("/made"));
+}
+
+#[test]
+fn a_changed_login_ends_the_running_session_and_keeps_the_pins() {
+    let f = fixture();
+    let (id, _) = f.connect_ftps();
+    let old = f.state.connections_list()[0].connection_id.clone().unwrap();
+    let mut edited = ConnectionProfileDto::from(f.state.profile(&id).unwrap());
+    edited.user = "someone-else".into();
+    let entry = f.state.connection_save(edited).unwrap();
+    assert!(!entry.connected && entry.connection_id.is_none());
+    assert!(f.state.router.remote_ids().is_empty());
+    assert!(!f.state.profile(&id).unwrap().pins.is_empty());
+    // The next connect is a new session, not the old user's.
+    f.ftp.state().user = "someone-else".into();
+    let ConnectOutcomeDto::Connected { connection_id, .. } = f
+        .state
+        .connection_connect(&id, Some(PW.into()), None)
+        .unwrap()
+    else {
+        panic!("expected a connection")
+    };
+    assert_ne!(connection_id, old);
+}
+
+#[test]
+fn a_changed_login_drops_the_saved_password() {
+    let f = fixture();
+    let mut d = dto("Saved", ConnectionProtocol::Ftps);
+    d.save_secret = true;
+    d.id = f.save(d.clone());
+    f.state.secret_set(&d.id, PW.into()).unwrap();
+    // an unchanged login keeps the password
+    f.state.connection_save(d.clone()).unwrap();
+    assert!(f.state.connections_list()[0].secret_set);
+    d.user = "someone-else".into();
+    assert!(!f.state.connection_save(d).unwrap().secret_set);
+}
+
+#[test]
+fn a_changed_key_file_ends_the_running_sftp_session() {
+    let f = fixture();
+    let mut d = dto("SFTP", ConnectionProtocol::Sftp);
+    d.id = f.save(d.clone());
+    let ConnectOutcomeDto::NeedsTrust { fingerprint, .. } = f
+        .state
+        .connection_connect(&d.id, Some(PW.into()), None)
+        .unwrap()
+    else {
+        panic!("expected a trust question")
+    };
+    f.state
+        .connection_trust(&d.id, TrustDecisionDto::Always, &fingerprint)
+        .unwrap();
+    assert!(f.state.connections_list()[0].connected);
+    d.auth = AuthDto::KeyFile {
+        path: "/home/u/.ssh/id".into(),
+    };
+    assert!(!f.state.connection_save(d).unwrap().connected);
+    assert!(f.state.router.remote_ids().is_empty());
+}
+
+#[test]
+fn renaming_and_other_cosmetic_changes_keep_the_session() {
+    let f = fixture();
+    let (id, _) = f.connect_ftps();
+    let old = f.state.connections_list()[0].connection_id.clone();
+    let mut edited = ConnectionProfileDto::from(f.state.profile(&id).unwrap());
+    edited.name = "Umbenannt".into();
+    edited.host = edited.host.to_uppercase();
+    edited.start_folder = Some("/sub".into());
+    edited.save_secret = true;
+    let entry = f.state.connection_save(edited).unwrap();
+    assert!(entry.connected);
+    assert_eq!(entry.connection_id, old);
+}
+
+#[test]
+fn every_session_field_counts_and_nothing_else() {
+    use super::session_identity;
+    use dualfile_core::connections::{ConnectionAuth, ConnectionProfile};
+    type Change = fn(&mut ConnectionProfile);
+    let base = ConnectionProfile::default();
+    let differs = |change: Change| {
+        let mut other = base.clone();
+        change(&mut other);
+        session_identity(&base) != session_identity(&other)
+    };
+    let session: [(&str, Change); 14] = [
+        ("protocol", |p| p.protocol = ConnectionProtocol::Smb),
+        ("transport", |p| p.transport = SshTransport::Openssh),
+        ("host", |p| p.host = "other".into()),
+        ("port", |p| p.port = 990),
+        ("user", |p| p.user = "other".into()),
+        ("auth", |p| {
+            p.auth = ConnectionAuth::KeyFile { path: "/k".into() }
+        }),
+        ("tls", |p| p.tls = ConnectionTls::Implicit),
+        ("share", |p| p.share = "other".into()),
+        ("domain", |p| p.domain = "other".into()),
+        ("guest", |p| p.guest = true),
+        ("export", |p| p.export = "/other".into()),
+        ("uid", |p| p.uid = 1),
+        ("gid", |p| p.gid = 1),
+        ("system_url", |p| p.system_url = Some("smb://x/".into())),
+    ];
+    for (field, change) in session {
+        assert!(differs(change), "{field}");
+    }
+    let cosmetic: [(&str, Change); 4] = [
+        ("name", |p| p.name = "other".into()),
+        ("start_folder", |p| p.start_folder = Some("/x".into())),
+        ("save_secret", |p| p.save_secret = true),
+        ("allow_plaintext", |p| p.allow_plaintext = true),
+    ];
+    for (field, change) in cosmetic {
+        assert!(!differs(change), "{field}");
+    }
+}
+
+#[test]
+fn webdav_downgrade_drops_the_saved_password() {
+    let f = fixture();
+    let mut d = dto("Saved", ConnectionProtocol::Webdav);
+    d.tls = ConnectionTls::Explicit;
+    d.port = 8443;
+    d.share = "/dav".into();
+    d.save_secret = true;
+    d.id = f.save(d.clone());
+    f.state.secret_set(&d.id, PW.into()).unwrap();
+    d.tls = ConnectionTls::None;
+    d.allow_plaintext = true;
+    assert!(!f.state.connection_save(d).unwrap().secret_set);
+}
+
+#[test]
+fn duplicate_name_keeps_the_saved_password_on_login_change() {
+    let f = fixture();
+    f.save(dto("Taken", ConnectionProtocol::Ftps));
+    let mut d = dto("Saved", ConnectionProtocol::Ftps);
+    d.save_secret = true;
+    d.id = f.save(d.clone());
+    f.state.secret_set(&d.id, PW.into()).unwrap();
+    d.name = "Taken".into();
+    d.user = "other".into();
+    assert_eq!(kind(f.state.connection_save(d.clone())), "invalidInput");
+    assert!(f
+        .state
+        .connections
+        .vault
+        .get(&super::secret_key(&d.id))
+        .is_some());
 }

@@ -150,6 +150,8 @@ pub enum ToolError {
     TooMany,
     NotFound,
     NotExecutable,
+    /// A menu entry for a general opener, which may run its command without a question.
+    Launcher,
     Start(String),
 }
 impl ToolError {
@@ -164,6 +166,7 @@ impl ToolError {
             Self::TooMany => "toolTooMany",
             Self::NotFound => "toolNotFound",
             Self::NotExecutable => "toolNotExecutable",
+            Self::Launcher => "toolLauncher",
             Self::Start(_) => "toolStart",
         }
     }
@@ -370,6 +373,24 @@ fn check_paths(args: &[String], context: &ToolContext) -> Result<(), ToolError> 
     Ok(())
 }
 
+/// `xdg-open` and what it calls on XFCE. Editors and programs meant to start menu entries are not
+/// affected.
+fn is_general_opener(program: &Path) -> bool {
+    let named = |path: &Path| {
+        path.file_name()
+            .is_some_and(|name| name == "xdg-open" || name == "exo-open")
+    };
+    named(program) || std::fs::canonicalize(program).is_ok_and(|target| named(&target))
+}
+
+/// Whether the arguments pass on a menu entry.
+fn passes_launcher(args: &[String], context: &ToolContext) -> bool {
+    args.iter()
+        .flat_map(|arg| parts(arg))
+        .flat_map(|part| selected(part, context).0)
+        .any(|file| crate::run_file::is_launcher(Path::new(file)))
+}
+
 /// Environment without the AppImage's own paths and without empty or relative search paths:
 /// those would make the opened folder a place programs and libraries are loaded from.
 fn tool_env(
@@ -454,15 +475,23 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
     let search = env.replace.get(OsStr::new("PATH")).cloned();
     let program = resolve_program(&tool.program, home, &search.unwrap_or_default())?;
     let folder = Path::new(&context.pane(Side::Current).dir);
+    let cwd = if folder.is_absolute() && folder.is_dir() {
+        folder
+    } else {
+        home
+    };
+    if is_general_opener(&program)
+        && (passes_launcher(&tool.args, context)
+            || args.iter().any(|arg| {
+                let path = arg.strip_prefix("file://").unwrap_or(arg);
+                crate::run_file::is_launcher(&cwd.join(path))
+            }))
+    {
+        return Err(ToolError::Launcher);
+    }
     let mut command = Command::new(program);
     env.apply(&mut command);
-    command
-        .args(args)
-        .current_dir(if folder.is_absolute() && folder.is_dir() {
-            folder
-        } else {
-            home
-        });
+    command.args(args).current_dir(cwd);
     let failed = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
         std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
@@ -951,6 +980,43 @@ mod tests {
             assert!(Instant::now() < end, "zombie left");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_general_opener_gets_no_menu_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let d = root.to_str().unwrap();
+        for name in ["a.DESKTOP", "b.txt"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("a.DESKTOP", root.join("c.pdf")).unwrap();
+        for program in ["xdg-open", "exo-open", "editor"] {
+            script(&root.join(program), "exit 0");
+        }
+        std::os::unix::fs::symlink("xdg-open", root.join("open")).unwrap();
+        let run = |program: &str, arg: &str, files: &[&str]| {
+            let c = ToolContext {
+                left: pane(d, files, &[]),
+                ..ToolContext::default()
+            };
+            start(&tool(&format!("~/{program}"), &[arg]), &c, root).map_err(|e| e.kind())
+        };
+        for program in ["xdg-open", "exo-open", "open"] {
+            for arg in ["%dc/a.DESKTOP", "%dc/c.pdf", "c.pdf"] {
+                assert_eq!(run(program, arg, &[]), Err("toolLauncher"), "{arg}");
+            }
+            for arg in ["%fc", "%ml", "file://%fl"] {
+                for files in [&["a.DESKTOP"][..], &["b.txt", "c.pdf"]] {
+                    assert_eq!(run(program, arg, files), Err("toolLauncher"), "{program}");
+                }
+            }
+            assert_eq!(run(program, "%fc", &["b.txt"]), Ok(()));
+            // Selected, but not passed on.
+            assert_eq!(run(program, "%dc", &["a.DESKTOP"]), Ok(()));
+        }
+        // An editor, or a program meant to start menu entries, still gets it.
+        assert_eq!(run("editor", "%fc", &["a.DESKTOP"]), Ok(()));
     }
 
     #[test]

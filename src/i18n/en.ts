@@ -571,6 +571,7 @@ const en: Record<keyof typeof de, string> = {
   "tools.run.toolTooMany": "{name} not started: too many files for one call. Select fewer.",
   "tools.run.toolNotFound": "{name} not started: program “{program}” not found.",
   "tools.run.toolNotExecutable": "{name} not started: “{program}” is not an executable file.",
+  "tools.run.toolLauncher": "{name} not started: “{program}” could run the command of a program shortcut (.desktop) without asking. F3 shows its content.",
   "tools.run.toolStart": "{name} not started: {reason}",
   "tools.run.toolUnknown": "This tool no longer exists.",
   "tools.run.toolChanged": "{name} not started: the tool was just changed.",
@@ -690,6 +691,7 @@ const en: Record<keyof typeof de, string> = {
   "error.runNotExecutable": "“{name}” not started: the file lacks the execute permission.",
   "error.runPermission": "“{name}” not started: the execute permission could not be set ({reason}). The file belongs to someone else, or the drive does not support it (FAT, for example).",
   "error.runDrive": "“{name}” not started: the drive is mounted so that no programs start from it (noexec). Copy the file to your home folder.",
+  "error.launcherNotOpened": "Dualfile does not hand a program shortcut (.desktop) to the default application, because that could run its command without asking. F3 shows its content.",
   "settings.showMountBanner": "Show the conversion prompt for system network locations",
   "system.title": "Network locations from the system",
   "system.empty": "No network locations found. Searched Dolphin network folders and bookmarks, GTK 3 and GTK bookmarks, and GVfs and KIO-FUSE mounts.",
@@ -1277,6 +1279,7 @@ const en: Record<keyof typeof de, string> = {
   // Messages (toasts)
   "toast.trashed.one": "“{name}” is in the Trash. Undo with Ctrl+Z.",
   "toast.trashed.other": "{count} items are in the Trash. Undo with Ctrl+Z.",
+  "toast.trashIncomplete": "Not moved to the Trash: “{name}” ({failed} of {total}).",
   "toast.restored.one": "“{name}” was restored.",
   "toast.restored.other": "{count} items were restored.",
   "toast.renamed": "“{oldName}” is now “{newName}”.",

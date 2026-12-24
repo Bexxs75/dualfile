@@ -49,6 +49,8 @@ pub mod user_dirs;
 
 #[cfg(target_os = "linux")]
 pub mod trash_empty;
+#[cfg(target_os = "linux")]
+mod trash_move;
 pub mod trash_view;
 
 pub mod devices;

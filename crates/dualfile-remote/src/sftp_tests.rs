@@ -373,6 +373,8 @@ fn create_write_uses_a_temporary_name_and_cleans_up() {
     let before = server.names_in("/in");
     assert_eq!(before.len(), 1);
     assert!(before[0].starts_with("t.txt.dualfile-tmp-"), "{before:?}");
+    let temp = p(&format!("/in/{}", before[0]));
+    assert_eq!(vfs.stat(&temp).unwrap().mode, Some(0o600));
     w.commit().unwrap();
     assert_eq!(server.names_in("/in"), ["t.txt"]);
     assert_eq!(server.get("/in/t.txt").unwrap(), b"abc");
@@ -617,6 +619,25 @@ fn discard_removes_our_partial_file() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn private_folder_requires_setstat_unless_unsupported() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("private");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    local_file(&dir, "f", b"secret");
+    for status in [SftpStatus::PermissionDenied, SftpStatus::OpUnsupported] {
+        let (server, vfs) = setup();
+        server.state().fail_setstat = Some(status);
+        let report = copy_up(&dir, &vfs, "/");
+        let supported = status != SftpStatus::OpUnsupported;
+        assert_eq!(server.get("/private/f").is_none(), supported);
+        assert_eq!(!report.failed.is_empty(), supported);
+    }
+}
+
 #[test]
 fn cancelling_keeps_partial_file_and_meta_that_match() {
     struct Late(Arc<Mutex<Option<JobHandle>>>, AtomicU32);
@@ -636,6 +657,8 @@ fn cancelling_keeps_partial_file_and_meta_that_match() {
     let tmp = tempfile::tempdir().unwrap();
     let data = payload(4_000_000);
     let file = local_file(tmp.path(), "c.bin", &data);
+    #[cfg(unix)]
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let holder = Arc::new(Mutex::new(None));
     let job = JobHandle::new(Arc::new(Late(holder.clone(), Default::default())));
     *holder.lock().unwrap() = Some(job.clone());
@@ -648,12 +671,19 @@ fn cancelling_keeps_partial_file_and_meta_that_match() {
         &job,
     );
     assert!(report.cancelled);
+    let partial = p("/in/c.bin.dualfile-part");
+    assert_eq!(vfs.stat(&partial).unwrap().mode, Some(0o600));
+    // Older versions left the partial file readable by others.
+    vfs.set_metadata(&partial, Some(0o644), None).unwrap();
     let part = server.get("/in/c.bin.dualfile-part").unwrap().len();
     assert!(part > 0 && part < data.len());
     let meta = String::from_utf8(server.get("/in/c.bin.dualfile-part.meta").unwrap()).unwrap();
     assert!(meta.contains(&format!("\"written\":{part}")), "{meta}");
     assert!(copy_up(&file, &vfs, "/in").failed.is_empty());
     assert_eq!(server.get("/in/c.bin").unwrap(), data);
+    assert!(server
+        .log()
+        .contains(&"SETSTAT /in/c.bin.dualfile-part 600".into()));
 }
 
 // ----------------------------------------------------------------------- conflicts, rename
@@ -943,6 +973,23 @@ fn move_on_one_connection_is_a_rename_and_between_connections_a_copy() {
             .any(|l| l.starts_with("RENAME /b/f.txt /c/f.txt")),
         "copy + verify + remove"
     );
+}
+
+#[test]
+fn a_private_folder_is_closed_on_the_server_before_anything_is_in_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let (server, vfs) = setup();
+    server.mkdirs("/in");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("d");
+    std::fs::create_dir(&dir).unwrap();
+    local_file(&dir, "f", b"x");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let report = copy_up(&dir, &vfs, "/in");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let log = server.log();
+    let first = |text: &str| log.iter().position(|line| line.contains(text)).unwrap();
+    assert!(first("SETSTAT /in/d 700") < first("/in/d/f"), "{log:?}");
 }
 
 #[test]

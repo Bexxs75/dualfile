@@ -957,6 +957,62 @@ fn xdg_open_cleans_appimage_environment() {
     }
 }
 
+/// XFCE runs the `Exec=` line of a menu entry handed to `xdg-open`, without asking (#162).
+#[test]
+fn open_external_never_hands_a_menu_entry_to_xdg_open() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "DUALFILE_TEST_LAUNCHER_LOG";
+    let f = fixture();
+    let Some(log) = std::env::var_os(CHILD) else {
+        // A recording `xdg-open` in a child process, so that nothing is really opened.
+        let stub = PathBuf::from(f.p("xdg-open"));
+        fs::write(&stub, format!("#!/bin/sh\necho \"$1\" >> \"${CHILD}\"\n")).unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::tests::open_external_never_hands_a_menu_entry_to_xdg_open",
+                "--nocapture",
+            ])
+            .env(CHILD, f.p("log"))
+            .env(
+                "PATH",
+                format!("{}:{path}", stub.parent().unwrap().display()),
+            )
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let entry = "[Desktop Entry]\nType=Application\nName=x\nExec=true\n";
+    for name in ["Rechnung.pdf.desktop", "X.DeskTop", ".desktop", "plain.txt"] {
+        fs::write(f.p(name), entry).unwrap();
+    }
+    let link = |target: &str, name: &str| std::os::unix::fs::symlink(target, f.p(name)).unwrap();
+    link("X.DeskTop", "Link.pdf");
+    link("Link.pdf", "Link2.pdf");
+    link("plain.txt", "named.desktop");
+    for name in [
+        "Rechnung.pdf.desktop",
+        "X.DeskTop",
+        ".desktop",
+        "Link.pdf",
+        "Link2.pdf",
+        "named.desktop",
+    ] {
+        let result = f.state.open_external(&f.p(name));
+        assert_eq!(result.unwrap_err().kind, "launcherNotOpened", "{name}");
+    }
+    // The viewer still shows it as text.
+    let shown = dualfile_core::lister::detect_kind(entry.as_bytes(), "X.DeskTop");
+    assert_eq!(shown.kind, dualfile_core::lister::FileKind::Text);
+    // Everything else still reaches the opener, and only that.
+    f.state.open_external(&f.p("plain.txt")).unwrap();
+    let opened = fs::read_to_string(log).unwrap();
+    assert_eq!(opened, format!("{}\n", f.p("plain.txt")));
+}
+
 #[test]
 fn xdg_open_is_started_directly_with_one_argument() {
     let command = xdg_open_command(Path::new("/tmp/a b; rm -rf x"));

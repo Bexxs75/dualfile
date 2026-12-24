@@ -1,3 +1,4 @@
+import { newSshProfile } from "../components/dialogs/ConnectionProfileForm";
 import { describe, expect, it } from "vitest";
 import { click, createSelection } from "./selection";
 import type { Entry } from "../ipc/types";
@@ -146,27 +147,28 @@ describe("Verlauf im gesperrten Tab", () => {
   ])("Zurück verlässt %s nicht; nach dem Entsperren geht es wieder", (root, inside) => {
     let w = navigate(toggleLock(navigate(createWindow("/home"), root), 0), inside);
     expect(historyTarget(activeTab(w), "back")).toBe(root);
-    w = resolveHistory(w, "back", root);
+    w = resolveHistory(w, "back", root, {});
     expect(activeTab(w).path).toBe(root);
     expect(historyTarget(activeTab(w), "back")).toBeUndefined();
-    expect(resolveHistory(w, "back", "/home")).toEqual(w);
+    expect(resolveHistory(w, "back", "/home", {})).toEqual(w);
     expect(historyTarget(activeTab(w), "forward")).toBe(inside);
     w = toggleLock(w, 0);
-    expect(activeTab(resolveHistory(w, "back", "/home")).path).toBe("/home");
+    expect(activeTab(resolveHistory(w, "back", "/home", {})).path).toBe("/home");
   });
   it("Vorwärts verlässt die Sperre nicht", () => {
     const w = toggleLock(back(navigate(createWindow("/a"), "/b")), 0);
     expect(historyTarget(activeTab(w), "forward")).toBeUndefined();
-    expect(resolveHistory(w, "forward", "/b")).toEqual(w);
+    expect(resolveHistory(w, "forward", "/b", {})).toEqual(w);
   });
   it("prüft auch das aufgelöste Ziel", () => {
     const w = navigate(toggleLock(createWindow("/a"), 0), "/a/b");
-    expect(resolveHistory(w, "back", "/etc")).toEqual(w);
+    expect(resolveHistory(w, "back", "/etc", {})).toEqual(w);
   });
   it("übernimmt nach einer Neuverbindung die neue ID in Sperre und Verlauf", () => {
     let w = toggleLock(createWindow("sftp:alt!/a"), 0);
     w = navigate(navigate(w, "sftp:alt!/a/b"), "sftp:alt!/a/b/c");
-    w = resolveHistory(w, "back", "sftp:neu!/a/b");
+    const server = { profile: newSshProfile("eddie"), connected: true, endpoint: "eddie:22", identity: "eddie" };
+    w = resolveHistory(w, "back", "sftp:neu!/a/b", { alt: server, neu: server });
     expect(activeTab(w)).toMatchObject({ path: "sftp:neu!/a/b", lockRoot: "sftp:neu!/a", back: ["sftp:neu!/a"], forward: ["sftp:neu!/a/b/c"] });
   });
 });

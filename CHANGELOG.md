@@ -5,6 +5,25 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-24
+
+Please update: this release closes cases in which opening, copying or deleting files could expose or damage data, see “Fixed”.
+
+### Changed
+
+- Copies keep the permissions of their source and are never more open than it, locally and on SFTP and NFS servers, also while the copy is still running. New files follow your umask. SMB, FTP and WebDAV have no such permissions.
+- Dualfile no longer passes program shortcuts (`.desktop` files) to the default application, neither with Enter, double click or Open nor with F4, because their command could start without asking. A message explains it; F3 shows the content. Your own tools that would pass such a file straight to the default application are not started on it.
+- Changing the user, the sign-in method or another connection setting of a saved server ends the running connection. With a different account or sign-in method, the stored password is removed and Dualfile asks for it again.
+
+### Fixed
+
+- A tab locked to a server folder stopped working after the server was reconnected. The lock now follows the new connection to the same server and user.
+- Trash on a drive without its own trash: moving to the home trash now copies, verifies and only then deletes. Before, a failure could leave a folder half moved, a link to a folder copied the whole folder behind it, and restoring always failed.
+- Copying or moving a folder into itself through a second way to the same place (for example a server connection and a mounted folder) nested it over and over. Dualfile now stops and removes nothing; a partial copy may remain in the destination.
+- When moving to the Trash failed, completely or partly, Dualfile still reported success and offered Undo. It now reports success only after the job has finished without errors, and shows an error otherwise.
+- A faulty or malicious SMB server could crash Dualfile with an oversized answer.
+- Certain nested update or plugin data could crash Dualfile.
+
 ## [0.9.1] - 2026-12-23
 
 Please update if you open the same folder both as a server connection and as a mounted folder, or through two connections: ‘Overwrite’ could delete files there, see “Fixed”.

@@ -310,7 +310,7 @@ impl NfsTransport {
     fn create_file(&mut self, path: &str, how: OpenWrite) -> TResult<nfs_fh3> {
         let (dir, name) = self.parent(path)?;
         let mode = nfs3::sattr3 {
-            mode: Nfs3Option::Some(0o644),
+            mode: Nfs3Option::Some(OpenWrite::CREATE_MODE),
             ..Default::default()
         };
         let how = match how {
