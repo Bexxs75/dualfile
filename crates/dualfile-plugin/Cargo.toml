@@ -25,4 +25,6 @@ tempfile = "3"
 log = "0.4"
 
 [dev-dependencies]
+# as Tauri enables it in the app build (RUSTSEC-2026-0650 regression test)
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "bzip2"] }
