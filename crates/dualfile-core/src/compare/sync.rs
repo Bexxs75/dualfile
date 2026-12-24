@@ -68,8 +68,9 @@ pub struct TargetVersion {
 
 #[derive(Clone, Debug)]
 pub enum SyncAction {
-    /// Creates a missing folder in the target (permissions and time are not carried over).
-    MakeDir { path: VPath },
+    /// Creates a missing folder in the target (the time is not carried over). `from` is
+    /// its source; the new folder follows the umask, but is not more open than that.
+    MakeDir { from: VPath, path: VPath },
     /// Copies a file or link. `overwrite == false`: the target must still not exist.
     /// `overwrite == true`: the target must still look like `expected_target`.
     Copy {
@@ -93,7 +94,7 @@ impl SyncAction {
     /// The location this action changes.
     pub fn target_path(&self) -> &VPath {
         match self {
-            SyncAction::MakeDir { path } | SyncAction::Trash { path, .. } => path,
+            SyncAction::MakeDir { path, .. } | SyncAction::Trash { path, .. } => path,
             SyncAction::Copy { to, .. } => to,
         }
     }
@@ -491,7 +492,7 @@ pub fn plan_sync_with_job(
                 (Some(info), None) => {
                     let (from, to) = (join_rel(source, rel)?, join_rel(target, rel)?);
                     plan.actions.push(match info.kind {
-                        EntryKind::Dir => SyncAction::MakeDir { path: to },
+                        EntryKind::Dir => SyncAction::MakeDir { from, path: to },
                         kind => SyncAction::Copy {
                             from,
                             to,
@@ -1044,7 +1045,7 @@ pub fn run_sync(
             break;
         }
         match action {
-            SyncAction::MakeDir { path } => run_make_dir(&env, path, &mut report),
+            SyncAction::MakeDir { from, path } => run_make_dir(&env, from, path, &mut report),
             SyncAction::Copy {
                 from,
                 to,
@@ -1085,25 +1086,34 @@ struct SyncEnv<'a> {
     overwrite: &'a PlannedOverwrite<'a>,
 }
 
-fn run_make_dir(env: &SyncEnv<'_>, path: &VPath, report: &mut OpReport) {
-    let SyncEnv { dst_vfs, job, .. } = *env;
+fn run_make_dir(env: &SyncEnv<'_>, from: &VPath, path: &VPath, report: &mut OpReport) {
+    let SyncEnv {
+        src_vfs,
+        dst_vfs,
+        job,
+        ..
+    } = *env;
     if !dst_vfs.is_local() {
         skip(report, path, "Das Ziel ist nicht prüfbar", job);
         return;
     }
+    // A source that cannot be asked gets a private folder, one without permissions the usual one.
+    let mode = || src_vfs.stat(from).map_or(Some(0o700), |entry| entry.mode);
     match std::fs::symlink_metadata(path.path()) {
         Ok(meta) if meta.is_dir() => report.done.push(path.clone()),
         Ok(_) => skip(report, path, "Am Ziel liegt inzwischen etwas anderes", job),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match dst_vfs.mkdir(path) {
-            Ok(()) => {
-                job.emit(ProgressEvent::ItemDone(path.clone()));
-                report.done.push(path.clone());
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match dst_vfs.mkdir_like(path, mode()) {
+                Ok(()) => {
+                    job.emit(ProgressEvent::ItemDone(path.clone()));
+                    report.done.push(path.clone());
+                }
+                Err(error) => {
+                    job.emit(ProgressEvent::ItemFailed(path.clone()));
+                    report.failed.push((path.clone(), error));
+                }
             }
-            Err(error) => {
-                job.emit(ProgressEvent::ItemFailed(path.clone()));
-                report.failed.push((path.clone(), error));
-            }
-        },
+        }
         Err(e) => skip(report, path, &e.to_string(), job),
     }
 }
@@ -1351,7 +1361,13 @@ mod review_tests {
             target: path.clone(),
             notes: Vec::new(),
             incomplete: false,
-            actions: vec![SyncAction::MakeDir { path }; 10_000],
+            actions: vec![
+                SyncAction::MakeDir {
+                    from: path.clone(),
+                    path
+                };
+                10_000
+            ],
             make_dirs: 10_000,
             copies: 0,
             replaces: 0,
