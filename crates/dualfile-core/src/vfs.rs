@@ -1398,10 +1398,10 @@ impl Vfs for LocalVfs {
         self.trash_with_identity(p).map(|_| ())
     }
     fn trash_with_identity(&self, p: &VPath) -> Result<Option<(u64, u64)>> {
-        let _source = fs::symlink_metadata(p.path())
+        fs::symlink_metadata(p.path())
             .map_err(|e| from_io("Papierkorb-Eintrag prüfen", p.path(), e))?;
         #[cfg(target_os = "linux")]
-        let result = match crate::trash_move::delete(p.path(), &_source) {
+        let result = match crate::trash_move::delete(p.path()) {
             Err((_, Some(reason))) => return Err(reason),
             other => other.map_err(|(error, _)| error),
         };

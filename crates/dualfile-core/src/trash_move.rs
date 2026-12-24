@@ -18,17 +18,16 @@ use crate::vfs::{LocalVfs, VPath};
 type TrashResult<T> = std::result::Result<T, (trash::Error, Option<Error>)>;
 
 /// Moves `path` to the trash and reports the payload's device and inode if available.
-pub(crate) fn delete(path: &Path, source: &fs::Metadata) -> TrashResult<Option<(u64, u64)>> {
-    // A rename keeps the inode. A checked cross-device move creates a new one.
-    let mut identity = Some((source.dev(), source.ino()));
+pub(crate) fn delete(path: &Path) -> TrashResult<Option<(u64, u64)>> {
+    let mut payload = None;
     with_mover(|across| {
-        trash::os_limited::delete_with(path, &mut |from, to| {
-            across(from, to)?;
-            identity = fs::symlink_metadata(to).ok().map(|m| (m.dev(), m.ino()));
-            Ok(())
-        })
+        payload = trash::os_limited::delete_with(path, across)?;
+        Ok(())
     })?;
-    Ok(identity)
+    // Read at the place it was moved to: what lies at `path` may have changed just before.
+    Ok(payload
+        .and_then(|to| fs::symlink_metadata(to).ok())
+        .map(|m| (m.dev(), m.ino())))
 }
 
 /// Brings `items` back to their original places; see [`delete`] for the error.
