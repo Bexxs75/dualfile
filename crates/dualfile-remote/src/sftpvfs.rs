@@ -1361,6 +1361,17 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
         }
     }
 
+    /// The protocol does not promise to honour permissions given to `mkdir`, so they are set on
+    /// the still empty folder. A server that refuses is reported when the copy sets them at the
+    /// end. SMB has no such permissions.
+    fn mkdir_like(&self, p: &VPath, source_mode: Option<u32>) -> Result<()> {
+        self.mkdir(p)?;
+        if let Some(mode) = source_mode.filter(|_| self.shared.scheme != Scheme::Smb) {
+            let _ = self.set_metadata(p, Some(mode & 0o777 | 0o700), None);
+        }
+        Ok(())
+    }
+
     fn rename(&self, from: &VPath, to: &VPath, mode: ReplaceMode) -> Result<()> {
         self.own(from)?;
         self.own(to)?;

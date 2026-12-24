@@ -946,6 +946,23 @@ fn move_on_one_connection_is_a_rename_and_between_connections_a_copy() {
 }
 
 #[test]
+fn a_private_folder_is_closed_on_the_server_before_anything_is_in_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let (server, vfs) = setup();
+    server.mkdirs("/in");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("d");
+    std::fs::create_dir(&dir).unwrap();
+    local_file(&dir, "f", b"x");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let report = copy_up(&dir, &vfs, "/in");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let log = server.log();
+    let first = |text: &str| log.iter().position(|line| line.contains(text)).unwrap();
+    assert!(first("SETSTAT /in/d 700") < first("/in/d/f"), "{log:?}");
+}
+
+#[test]
 fn set_metadata_sets_what_the_server_takes_and_leaves_links_alone() {
     let (server, vfs) = setup();
     server.put("/f", b"x");

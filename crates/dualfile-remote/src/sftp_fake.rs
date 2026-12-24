@@ -835,7 +835,10 @@ impl SftpTransport for FakeSftpTransport {
             self.generation,
             &mut self.dead,
             self.quit,
-            format!("SETSTAT {path}"),
+            match permissions {
+                Some(mode) => format!("SETSTAT {path} {mode:o}"),
+                None => format!("SETSTAT {path}"),
+            },
         )?;
         match state.nodes.get_mut(&path) {
             Some(SNode::File { mode, mtime: m, .. }) => {
