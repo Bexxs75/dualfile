@@ -60,6 +60,30 @@ fn shown(profile: &ConnectionProfile) -> ConnectionProfileDto {
     })
 }
 
+/// What a running session was opened with. Everything counts except the listed cosmetic
+/// fields, so a new profile field ends the session until it is excluded here on purpose.
+/// (`start_folder` only picks where a connection opens; `allow_plaintext` only confirms `tls`.)
+fn session_identity(profile: &ConnectionProfile) -> ConnectionProfile {
+    ConnectionProfile {
+        name: String::new(),
+        start_folder: None,
+        save_secret: false,
+        allow_plaintext: false,
+        pins: Vec::new(),
+        host: profile.host.to_ascii_lowercase(),
+        ..profile.clone()
+    }
+}
+
+/// Another account or another kind of secret: a stored password no longer belongs to it.
+fn login_changed(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
+    old.protocol != new.protocol
+        || old.user != new.user
+        || old.domain != new.domain
+        || old.guest != new.guest
+        || old.auth != new.auth
+}
+
 fn profile_changed() -> UiError {
     invalid("Das Verbindungsprofil wurde geändert")
 }
@@ -194,7 +218,8 @@ impl AppState {
     }
 
     /// Creates (empty id) or changes a profile. Pins stay as they are as long as the server
-    /// (protocol, host, port) is the same; the UI cannot set them.
+    /// (protocol, host, port) is the same; the UI cannot set them. A change of anything the
+    /// session was opened with (`session_identity`) ends the running connection.
     pub fn connection_save(
         &self,
         dto: ConnectionProfileDto,
@@ -212,8 +237,6 @@ impl AppState {
             let found = current.connections.iter().position(|p| p.id == profile.id);
             Some(found.ok_or_else(not_found_profile)?)
         };
-        let transport_changed =
-            existing.is_some_and(|i| current.connections[i].transport != profile.transport);
         let same_server = |old: &ConnectionProfile| {
             old.host.eq_ignore_ascii_case(&profile.host)
                 && old.port == profile.port
@@ -232,13 +255,17 @@ impl AppState {
             }
         }
         profile.validate().map_err(invalid)?;
-        // "Save the password" switched off, or the profile now points at another server: the
-        // stored password goes too, before the profile is written, so it never travels to a
+        let session_changed = existing.is_some_and(|i| {
+            session_identity(&current.connections[i]) != session_identity(&profile)
+        });
+        let new_login = existing.is_some_and(|i| login_changed(&current.connections[i], &profile));
+        // "Save the password" switched off, or the profile now points at another server or
+        // login: the stored password goes too, before the profile is written, so it never travels to a
         // server the user did not save it for. If the keychain refuses, the profile stays as it
         // was (still "save"), so it never claims a removal that did not happen. Only a profile
         // that had saved a secret gets here (deleting nothing is not an error either way).
         let clear_secret = existing.is_some_and(|i| current.connections[i].save_secret)
-            && (!profile.save_secret || server_changed);
+            && (!profile.save_secret || server_changed || new_login);
         let previous = existing.map(|i| current.connections[i].clone());
         // Reserve this profile across potentially blocking keychain/backend calls.
         lock(&self.connections.connecting).insert(profile.id.clone());
@@ -265,7 +292,7 @@ impl AppState {
         // The profile changed: an open question about its old fingerprint is void.
         lock(&self.connections.pending).remove(&profile.id);
         drop(_settings_guard);
-        if transport_changed || server_changed {
+        if session_changed {
             self.drop_connection(&profile.id);
         }
         self.shared.sink.emit(CoreEventDto::ConnectionsChanged);
