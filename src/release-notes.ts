@@ -4,6 +4,41 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.9.2": {
+    date: "2026-12-24",
+    de: {
+      new: [
+        "Diese Version bringt keine neuen Funktionen, sondern Korrekturen. Bitte aktualisiere.",
+      ],
+      improved: [
+        "Kopien behalten die Rechte der Quelle und sind nie offener als diese, lokal und auf SFTP- und NFS-Servern, auch schon während des Kopierens. Neue Dateien richten sich nach deiner umask. SMB, FTP und WebDAV kennen solche Rechte nicht.",
+        "Programmverknüpfungen (.desktop) gibt Dualfile nicht mehr an das Standardprogramm weiter, weder mit Enter, Doppelklick oder Öffnen noch mit F4, weil dabei ihr Befehl ohne Rückfrage starten könnte. Eine Meldung erklärt das, F3 zeigt den Inhalt. Eigene Werkzeuge starten nicht, wenn sie den Befehl ausführen könnten.",
+        "Änderst du bei einem gespeicherten Server den Benutzer, die Anmeldeart oder eine andere Verbindungsangabe, wird die laufende Verbindung getrennt. Bei anderem Konto oder anderer Anmeldeart wird das gespeicherte Passwort entfernt und neu abgefragt.",
+      ],
+      fixed: [
+        "Ein auf einen Serverordner gesperrter Tab funktioniert auch nach dem Neuverbinden mit demselben Server und Benutzer.",
+        "Papierkorb bei Laufwerken ohne eigenen Papierkorb: Dualfile kopiert, prüft die Kopie und löscht erst dann. Vorher konnte ein Ordner halb verschoben zurückbleiben, eine Verknüpfung auf einen Ordner kopierte dessen ganzen Inhalt, und Wiederherstellen scheiterte.",
+        "Ein Ordner wird nicht mehr in sich selbst kopiert oder verschoben, wenn derselbe Ort auf zwei Wegen geöffnet ist, etwa als Serververbindung und als eingehängter Ordner.",
+        "Zwei Abstürze behoben: bei einer zu langen Antwort eines SMB-Servers und bei bestimmten Update- oder Plugin-Daten.",
+      ],
+    },
+    en: {
+      new: [
+        "This release has no new features, only fixes. Please update.",
+      ],
+      improved: [
+        "Copies keep the permissions of their source and are never more open than it, locally and on SFTP and NFS servers, also while the copy is still running. New files follow your umask. SMB, FTP and WebDAV have no such permissions.",
+        "Dualfile no longer passes program shortcuts (.desktop files) to the default application, neither with Enter, double click or Open nor with F4, because their command could start without asking. A message explains it, F3 shows the content. Your own tools do not start if they could run the command.",
+        "If you change the user, the sign-in method or another connection setting of a saved server, the running connection is closed. With a different account or sign-in method, the stored password is removed and asked for again.",
+      ],
+      fixed: [
+        "A tab locked to a server folder keeps working after you reconnect to the same server with the same user.",
+        "Trash for drives without their own trash: Dualfile copies, verifies the copy and only then deletes. Before, a folder could be left half moved, a link to a folder copied everything behind it, and restoring failed.",
+        "A folder is no longer copied or moved into itself when the same place is open in two ways, for example as a server connection and as a mounted folder.",
+        "Two crashes fixed: on an oversized answer from an SMB server and on certain update or plugin data.",
+      ],
+    },
+  },
   "0.9.1": {
     date: "2026-12-23",
     de: {
