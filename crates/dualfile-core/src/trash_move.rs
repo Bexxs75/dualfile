@@ -314,7 +314,13 @@ mod tests {
             ..Hooks::default()
         };
         hooked(hooks, &from, &to);
-        assert_eq!(fs::read_link(from.join("link")).unwrap(), Path::new("original"));
-        assert_eq!(fs::read_link(to.join("link")).unwrap(), Path::new("foreign"));
+        assert_eq!(
+            fs::read_link(from.join("link")).unwrap(),
+            Path::new("original")
+        );
+        assert_eq!(
+            fs::read_link(to.join("link")).unwrap(),
+            Path::new("foreign")
+        );
     }
 }

@@ -1582,5 +1582,10 @@ fn duplicate_name_keeps_the_saved_password_on_login_change() {
     d.name = "Taken".into();
     d.user = "other".into();
     assert_eq!(kind(f.state.connection_save(d.clone())), "invalidInput");
-    assert!(f.state.connections.vault.get(&super::secret_key(&d.id)).is_some());
+    assert!(f
+        .state
+        .connections
+        .vault
+        .get(&super::secret_key(&d.id))
+        .is_some());
 }
