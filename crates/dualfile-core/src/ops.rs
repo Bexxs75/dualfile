@@ -2210,7 +2210,7 @@ fn copy_file(
     if hashing {
         // Read only now: a change hidden behind the attributes set above, or a foreign file
         // that got them, shows in the content.
-        let before = job.moving.then(&state).flatten();
+        let before = job.moving.then(state).flatten();
         // A later change in the same tick as our own last one would leave no trace. Waiting
         // for the next tick takes up to 10 ms a file; a small local source is cheaper to
         // compare once more before it goes, if its copy can be opened for that.
