@@ -1346,7 +1346,14 @@ impl Vfs for LocalVfs {
     fn trash(&self, p: &VPath) -> Result<()> {
         fs::symlink_metadata(p.path())
             .map_err(|e| from_io("Papierkorb-Eintrag prüfen", p.path(), e))?;
-        trash::delete(p.path()).map_err(|error| match error {
+        #[cfg(target_os = "linux")]
+        let result = match crate::trash_move::delete(p.path()) {
+            Err((_, Some(reason))) => return Err(reason),
+            other => other.map_err(|(error, _)| error),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let result = trash::delete(p.path());
+        result.map_err(|error| match error {
             #[cfg(all(
                 unix,
                 not(target_os = "macos"),

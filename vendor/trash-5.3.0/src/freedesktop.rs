@@ -25,6 +25,30 @@ use crate::{Error, TrashContext, TrashItem, TrashItemMetadata, TrashItemSize};
 
 type FsError = (PathBuf, std::io::Error);
 
+/// dualfile patch (#153): why an item could not be moved to another file system.
+#[derive(Debug)]
+pub struct MoveFailure {
+    pub source: std::io::Error,
+    /// Something lies at the target that must stay (part of the source is gone already).
+    pub target_kept: bool,
+}
+
+/// dualfile patch (#153): moves an entry (first path) to a free name on another file system
+/// (second path). It must check the copy before it removes anything, never replace, and clean
+/// up its own copy on failure. This crate itself never copies.
+pub type MoveAcross<'a> = &'a mut dyn FnMut(&Path, &Path) -> Result<(), MoveFailure>;
+
+/// Without a mover an item stays where it is.
+fn never_across(_: &Path, _: &Path) -> Result<(), MoveFailure> {
+    Err(MoveFailure { source: ErrorKind::CrossesDevices.into(), target_kept: false })
+}
+
+/// dualfile patch (#153): like `delete`, with `across` for an item on another file system than
+/// the home trash.
+pub fn delete_with(path: &Path, across: MoveAcross<'_>) -> Result<(), Error> {
+    delete_canonicalized(crate::canonicalize_paths([path])?, across)
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct PlatformTrashContext;
 impl PlatformTrashContext {
@@ -34,47 +58,53 @@ impl PlatformTrashContext {
 }
 impl TrashContext {
     pub(crate) fn delete_all_canonicalized(&self, full_paths: Vec<PathBuf>) -> Result<(), Error> {
-        let home_trash = canonicalize_path_or_parents(home_trash()?.as_path())?;
-        let sorted_mount_points = get_sorted_mount_points()?;
-        let home_trash_topdir = get_first_topdir_containing_path(&home_trash, &sorted_mount_points);
-        debug!("The 'home trash' topdir is {:?}", home_trash_topdir);
-        let uid = unsafe { libc::getuid() };
-        for path in full_paths {
-            debug!("Deleting {:?}", path);
-            let topdir = get_first_topdir_containing_path(&path, &sorted_mount_points);
-            debug!("The topdir of this file is {:?}", topdir);
-            if topdir == home_trash_topdir {
-                debug!("The topdir was identical to the 'home trash' topdir, so moving to the home trash.");
-                // Note that the following function creates the trash folder
-                // and its required subfolders in case they don't exist.
-                move_to_trash(path, &home_trash, topdir).map_err(|(p, e)| fs_error(p, e))?;
-            } else {
-                // Try the per-volume trash first ($topdir/.Trash/$uid or
-                // $topdir/.Trash-$uid).  When that fails because the
-                // mount-point root is not writable, fall back to the home
-                // trash - the spec says an implementation "MUST either
-                // trash the file into the user's home trash or refuse to
-                // trash it" when per-volume trash is unavailable.
-                match execute_on_mounted_trash_folders(uid, topdir, true, true, |trash_path| {
-                    // dualfile patch (#56): never write into a per-drive trash that is not
-                    // ours (symlink, foreign owner, writable by others); such a refusal is
-                    // `PermissionDenied`, so the item goes to the home trash below instead.
-                    let euid = unsafe { libc::geteuid() };
-                    let trash = dualfile_platform::trash_dir::prepare_trash_dir(&trash_path, euid)
-                        .map_err(|e| (trash_path.clone(), e))?;
-                    move_to_trash(&path, pinned_trash_path(&trash, &trash_path), topdir)
-                }) {
-                    Ok(()) => {}
-                    Err((_, ref e)) if e.kind() == ErrorKind::PermissionDenied => {
-                        debug!("Per-volume trash on {:?} failed ({}), falling back to home trash.", topdir, e);
-                        move_to_trash(path, &home_trash, topdir).map_err(|(p, e)| fs_error(p, e))?;
-                    }
-                    Err((p, e)) => return Err(fs_error(p, e)),
+        delete_canonicalized(full_paths, &mut never_across)
+    }
+}
+
+fn delete_canonicalized(full_paths: Vec<PathBuf>, across: MoveAcross<'_>) -> Result<(), Error> {
+    let home_trash = canonicalize_path_or_parents(home_trash()?.as_path())?;
+    let sorted_mount_points = get_sorted_mount_points()?;
+    let home_trash_topdir = get_first_topdir_containing_path(&home_trash, &sorted_mount_points);
+    debug!("The 'home trash' topdir is {:?}", home_trash_topdir);
+    let uid = unsafe { libc::getuid() };
+    for path in full_paths {
+        debug!("Deleting {:?}", path);
+        let topdir = get_first_topdir_containing_path(&path, &sorted_mount_points);
+        debug!("The topdir of this file is {:?}", topdir);
+        if topdir == home_trash_topdir {
+            debug!("The topdir was identical to the 'home trash' topdir, so moving to the home trash.");
+            // Note that the following function creates the trash folder
+            // and its required subfolders in case they don't exist.
+            move_to_trash(path, &home_trash, across).map_err(|(p, e)| fs_error(p, e))?;
+        } else {
+            // Try the per-volume trash first ($topdir/.Trash/$uid or
+            // $topdir/.Trash-$uid).  When that fails because the
+            // mount-point root is not writable, fall back to the home
+            // trash - the spec says an implementation "MUST either
+            // trash the file into the user's home trash or refuse to
+            // trash it" when per-volume trash is unavailable.
+            match execute_on_mounted_trash_folders(uid, topdir, true, true, |trash_path| {
+                // dualfile patch (#56): never write into a per-drive trash that is not
+                // ours (symlink, foreign owner, writable by others); such a refusal is
+                // `PermissionDenied`, so the item goes to the home trash below instead.
+                let euid = unsafe { libc::geteuid() };
+                let trash = dualfile_platform::trash_dir::prepare_trash_dir(&trash_path, euid)
+                    .map_err(|e| (trash_path.clone(), e))?;
+                move_to_trash(&path, pinned_trash_path(&trash, &trash_path), &mut never_across)
+            }) {
+                Ok(()) => {}
+                // dualfile patch (#153): also if the trash of the drive lies on another file
+                // system than the item (btrfs subvolumes, bind mounts).
+                Err((_, ref e)) if matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::CrossesDevices) => {
+                    debug!("Per-volume trash on {:?} failed ({}), falling back to home trash.", topdir, e);
+                    move_to_trash(path, &home_trash, across).map_err(|(p, e)| fs_error(p, e))?;
                 }
+                Err((p, e)) => return Err(fs_error(p, e)),
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 pub fn list() -> Result<Vec<TrashItem>, Error> {
@@ -402,6 +432,15 @@ pub fn restore_all<I>(items: I) -> Result<(), Error>
 where
     I: IntoIterator<Item = TrashItem>,
 {
+    restore_all_with(items, &mut never_across)
+}
+
+/// dualfile patch (#153): like `restore_all`, with `across` for an item whose original place is
+/// on another file system than its trash.
+pub fn restore_all_with<I>(items: I, across: MoveAcross<'_>) -> Result<(), Error>
+where
+    I: IntoIterator<Item = TrashItem>,
+{
     // Simply read the items' original location from the infofile and attemp to move the items there
     // and delete the infofile if the move operation was sucessful.
 
@@ -479,8 +518,17 @@ where
         // example EXDEV) remove the placeholder and the parents this call created.
         if let Err(e) = dualfile_platform::trash_dir::rename_out(&trash.files, &name, &original_path) {
             let _ = if is_dir { std::fs::remove_dir(&original_path) } else { std::fs::remove_file(&original_path) };
-            undo_parents();
-            return Err(fs_error(&file, e));
+            // dualfile patch (#153): over a drive boundary only by the checked mover. If it
+            // fails, the item in the trash and its record stay.
+            let moved = if e.kind() == ErrorKind::CrossesDevices {
+                across(&file, &original_path).map_err(|failure| failure.source)
+            } else {
+                Err(e)
+            };
+            if let Err(e) = moved {
+                undo_parents();
+                return Err(fs_error(&file, e));
+            }
         }
         dualfile_platform::trash_dir::unlink_at(&trash.info, &record).map_err(|e| fs_error(info_file, e))?;
     }
@@ -624,7 +672,7 @@ fn execute_on_mounted_trash_folders<F: FnMut(PathBuf) -> Result<(), FsError>>(
 fn move_to_trash(
     src: impl AsRef<Path>,
     trash_folder: impl AsRef<Path>,
-    _topdir: impl AsRef<Path>,
+    across: MoveAcross<'_>,
 ) -> Result<(), FsError> {
     let src = src.as_ref();
     let trash_folder = trash_folder.as_ref();
@@ -701,8 +749,11 @@ fn move_to_trash(
             }
         }
         let path = files_folder.join(&in_trash_name);
-        match move_items_no_replace(src, &path) {
-            Err((path, error)) => {
+        match move_items_no_replace(src, &path, across) {
+            // dualfile patch (#153): the only copy of something may lie in the trash now; it
+            // needs its record to be found there.
+            Err((path, MoveFailure { source, target_kept: true })) => return Err((path, source)),
+            Err((path, MoveFailure { source: error, .. })) => {
                 debug!("Failed moving item to the trash (this is usually OK). {:?}", error);
                 // Try to delete the info file
                 if let Err(info_err) = std::fs::remove_file(info_file_path) {
@@ -725,37 +776,23 @@ fn move_to_trash(
 }
 
 /// An error may mean that a collision was found.
-fn move_items_no_replace(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<(), FsError> {
-    let src = src.as_ref();
-    let dst = dst.as_ref();
+fn move_items_no_replace(src: &Path, dst: &Path, across: MoveAcross<'_>) -> Result<(), (PathBuf, MoveFailure)> {
+    let failure = |(path, source): FsError| (path, MoveFailure { source, target_kept: false });
+    try_creating_placeholders(src, dst).map_err(failure)?;
 
-    try_creating_placeholders(src, dst)?;
-
-    // Try to rename first (fastest option for same filesystem)
     let Err(e) = std::fs::rename(src, dst) else { return Ok(()) };
 
-    let needs_cross_device_copy = e.kind() == ErrorKind::CrossesDevices;
-    if !needs_cross_device_copy {
-        return Err((src.to_owned(), e));
+    // dualfile patch (#153): the placeholder goes in any case (only an empty folder is removed);
+    // formerly it stayed in the trash without a record.
+    if std::fs::remove_dir(dst).is_err_and(|e| e.kind() == ErrorKind::NotADirectory) {
+        let _ = std::fs::remove_file(dst);
     }
-
-    debug!("Cross-device move detected, falling back to copy+delete for {:?}", src);
-
-    // Copy the file/directory
-    if src.is_dir() {
-        copy_dir_all(src, dst)?;
-    } else {
-        std::fs::copy(src, dst).map_err(|e| (src.to_owned(), e))?;
+    if e.kind() != ErrorKind::CrossesDevices {
+        return Err(failure((src.to_owned(), e)));
     }
-
-    // Remove the source
-    if src.is_dir() {
-        std::fs::remove_dir_all(src).map_err(|e| (src.to_owned(), e))?;
-    } else {
-        std::fs::remove_file(src).map_err(|e| (src.to_owned(), e))?;
-    }
-
-    Ok(())
+    // Formerly copied and deleted here, without any check.
+    debug!("Cross-device move detected for {:?}", src);
+    across(src, dst).map_err(|failure| (src.to_owned(), failure))
 }
 
 fn try_creating_placeholders(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<(), FsError> {
@@ -769,33 +806,6 @@ fn try_creating_placeholders(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Re
         // Symlink or file
         OpenOptions::new().create_new(true).write(true).open(dst).map_err(|e| (dst.to_owned(), e))?;
     }
-    Ok(())
-}
-
-/// Helper function to recursively copy a directory
-fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> Result<(), FsError> {
-    let src = src.as_ref();
-    let dst = dst.as_ref();
-
-    std::fs::create_dir_all(dst).map_err(|e| (dst.to_owned(), e))?;
-
-    for entry in std::fs::read_dir(src).map_err(|e| (src.to_owned(), e))? {
-        let entry = entry.map_err(|e| (src.to_owned(), e))?;
-        let file_type = entry.file_type().map_err(|e| (entry.path(), e))?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-
-        if file_type.is_dir() {
-            copy_dir_all(&src_path, &dst_path)?;
-        } else if file_type.is_symlink() {
-            // Handle symlinks by copying the symlink itself, not the target
-            let target = std::fs::read_link(&src_path).map_err(|e| (src_path.clone(), e))?;
-            std::os::unix::fs::symlink(&target, &dst_path).map_err(|e| (dst_path.clone(), e))?;
-        } else {
-            std::fs::copy(&src_path, &dst_path).map_err(|e| (src_path.clone(), e))?;
-        }
-    }
-
     Ok(())
 }
 
