@@ -130,8 +130,9 @@ pub fn restore(ids: &[String]) -> Result<Vec<String>> {
         .iter()
         .map(|item| item.original_path().to_string_lossy().into_owned())
         .collect();
-    trash::os_limited::restore_all(selected)
-        .map_err(|e| trash_error("Papierkorb-Einträge wiederherstellen", e))?;
+    crate::trash_move::restore(selected).map_err(|(error, reason)| {
+        reason.unwrap_or_else(|| trash_error("Papierkorb-Einträge wiederherstellen", error))
+    })?;
     Ok(paths)
 }
 

@@ -31,6 +31,15 @@ Changes / Änderungen:
   per-drive item only below its topdir, placeholder and created parents removed on failure.
   Pro-Mount-Papierkörbe werden nur nach der gemeinsamen Eigentümer-/Modusprüfung
   gelistet; Löschen/Wiederherstellen laufen nur über geprüfte Verzeichnis-Handles.
+- `freedesktop.rs`/`lib.rs` (#153, marked `dualfile patch (#153)`): the crate no longer copies and
+  deletes over a file system boundary (`copy_dir_all` is gone). `delete_with()` and
+  `restore_all_with()` hand such an item to a mover of the caller (dualfile-core:
+  `trash_move.rs`, the checked move of the app); plain `delete()`/`restore_all()` report
+  `CrossesDevices` and leave the item where it is. A placeholder left by a failed rename is
+  removed. If the per-drive trash lies on another file system than the item, the home trash
+  is used.
+  Die Crate kopiert und löscht nicht mehr selbst über Dateisystemgrenzen; das übernimmt der
+  geprüfte Verschiebeweg der App, auch beim Wiederherstellen.
 - `Cargo.toml`: local dependency on `dualfile-platform`.
   Lokale Abhängigkeit von `dualfile-platform`.
 - The default `freedesktop` feature remains enabled. The separate portal feature

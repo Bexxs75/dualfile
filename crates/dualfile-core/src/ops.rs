@@ -2406,6 +2406,7 @@ pub(crate) fn move_as(
     known.append(&mut copied.done);
     copied.done = known;
     report.proofs = copied.proofs.clone();
+    report.written = copied.written.clone();
     // A copy without proof (its check was cancelled, or its source changed meanwhile) stays.
     // It is this job's own file, so the next attempt compares it instead of skipping it.
     for (target, inode) in &copied.written {
@@ -2684,10 +2685,12 @@ pub fn restore_from_trash(_items: &[VPath]) -> Result<OpReport> {
             .iter()
             .map(|item| item.original_path())
             .collect::<Vec<_>>();
-        trash::os_limited::restore_all(selected).map_err(|error| Error::Io {
-            op: "Papierkorb-Einträge wiederherstellen",
-            path: std::path::PathBuf::from("/"),
-            source: std::io::Error::other(error),
+        crate::trash_move::restore(selected).map_err(|(error, reason)| {
+            reason.unwrap_or_else(|| Error::Io {
+                op: "Papierkorb-Einträge wiederherstellen",
+                path: std::path::PathBuf::from("/"),
+                source: std::io::Error::other(error),
+            })
         })?;
         report.done = restored
             .into_iter()

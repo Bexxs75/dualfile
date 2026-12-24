@@ -1672,4 +1672,4 @@ mod tests {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod drive_tests;
+pub(crate) mod drive_tests;
