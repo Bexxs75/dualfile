@@ -546,14 +546,14 @@ impl SftpTransport for RusshTransport {
             OpenWrite::CreateNew => (
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
                 FileAttributes {
-                    permissions: Some(0o644),
+                    permissions: Some(OpenWrite::CREATE_MODE),
                     ..FileAttributes::empty()
                 },
             ),
             OpenWrite::CreateTruncate => (
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
                 FileAttributes {
-                    permissions: Some(0o644),
+                    permissions: Some(OpenWrite::CREATE_MODE),
                     ..FileAttributes::empty()
                 },
             ),

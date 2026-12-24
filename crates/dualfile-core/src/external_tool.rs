@@ -474,19 +474,24 @@ pub fn start(tool: &ExternalTool, context: &ToolContext, home: &Path) -> Result<
     let env = tool_env_of_process();
     let search = env.replace.get(OsStr::new("PATH")).cloned();
     let program = resolve_program(&tool.program, home, &search.unwrap_or_default())?;
-    if is_general_opener(&program) && passes_launcher(&tool.args, context) {
+    let folder = Path::new(&context.pane(Side::Current).dir);
+    let cwd = if folder.is_absolute() && folder.is_dir() {
+        folder
+    } else {
+        home
+    };
+    if is_general_opener(&program)
+        && (passes_launcher(&tool.args, context)
+            || args.iter().any(|arg| {
+                let path = arg.strip_prefix("file://").unwrap_or(arg);
+                crate::run_file::is_launcher(&cwd.join(path))
+            }))
+    {
         return Err(ToolError::Launcher);
     }
-    let folder = Path::new(&context.pane(Side::Current).dir);
     let mut command = Command::new(program);
     env.apply(&mut command);
-    command
-        .args(args)
-        .current_dir(if folder.is_absolute() && folder.is_dir() {
-            folder
-        } else {
-            home
-        });
+    command.args(args).current_dir(cwd);
     let failed = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::ArgumentListTooLong => ToolError::TooMany,
         std::io::ErrorKind::PermissionDenied => ToolError::NotExecutable,
@@ -998,6 +1003,9 @@ mod tests {
             start(&tool(&format!("~/{program}"), &[arg]), &c, root).map_err(|e| e.kind())
         };
         for program in ["xdg-open", "exo-open", "open"] {
+            for arg in ["%dc/a.DESKTOP", "%dc/c.pdf", "c.pdf"] {
+                assert_eq!(run(program, arg, &[]), Err("toolLauncher"), "{arg}");
+            }
             for arg in ["%fc", "%ml", "file://%fl"] {
                 for files in [&["a.DESKTOP"][..], &["b.txt", "c.pdf"]] {
                     assert_eq!(run(program, arg, files), Err("toolLauncher"), "{program}");

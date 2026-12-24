@@ -1733,6 +1733,33 @@ mod preserve {
     }
 
     #[test]
+    fn copy_uses_permissions_after_conflict_resolution() {
+        struct Restrict;
+        impl ConflictResolver for Restrict {
+            fn resolve(&self, conflict: &Conflict) -> Resolution {
+                set_mode(conflict.source_path.path(), 0o600);
+                Resolution::Overwrite
+            }
+        }
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let source = a.path().join("f");
+        fs::write(&source, b"private").unwrap();
+        set_mode(&source, 0o644);
+        fs::write(b.path().join("f"), b"old").unwrap();
+        let report = copy(
+            &LocalVfs,
+            &[VPath::local(source).unwrap()],
+            &LocalVfs,
+            &VPath::local(b.path()).unwrap(),
+            Some(&Restrict),
+            &JobHandle::silent(),
+        );
+        assert!(report.failed.is_empty());
+        assert_eq!(mode(&b.path().join("f")), 0o600);
+    }
+
+    #[test]
     fn a_file_appears_with_the_mode_of_its_source_also_when_it_replaces_one() {
         for source in [0o600, 0o640, 0o755, 0o444] {
             for replace in [false, true] {

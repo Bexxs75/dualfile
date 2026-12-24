@@ -958,13 +958,17 @@ impl WriteFinish for LocalWrite {
 /// for all threads.
 #[cfg(unix)]
 fn umask() -> u32 {
-    fs::read_to_string("/proc/self/status")
-        .ok()
+    status_umask(fs::read_to_string("/proc/self/status").ok())
+}
+
+#[cfg(unix)]
+fn status_umask(status: Option<String>) -> u32 {
+    status
         .and_then(|status| {
             let value = status.lines().find_map(|l| l.strip_prefix("Umask:"))?;
             u32::from_str_radix(value.trim(), 8).ok()
         })
-        .unwrap_or(0o022)
+        .unwrap_or(0o077)
 }
 
 impl LocalWrite {
@@ -1495,6 +1499,14 @@ mod tests {
     use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(unix)]
+    #[test]
+    fn unavailable_umask_keeps_new_files_private() {
+        for status in [None, Some("Name: test".into()), Some("Umask: ?".into())] {
+            assert_eq!(0o666 & !status_umask(status), 0o600);
+        }
+    }
 
     #[test]
     fn vpath_requires_absolute_normalized_paths() {

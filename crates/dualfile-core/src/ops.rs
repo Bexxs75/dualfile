@@ -1022,7 +1022,7 @@ fn other_mount(parent: Option<rustix::fd::BorrowedFd<'_>>, child: &rustix::fd::O
     }
 }
 
-/// What of the source is read once to be carried over to the copy.
+/// Source metadata carried over to the copy.
 #[derive(Clone, Copy)]
 struct SrcMeta {
     kind: EntryKind,
@@ -1629,27 +1629,29 @@ fn copy_one_inner(
         report.cancelled = true;
         return Ok(());
     }
-    let SrcMeta {
-        kind: entry_kind,
-        size: entry_size,
-        mode: source_mode,
-        modified: source_modified,
-    } = match origin_stat(origin, sv, src) {
-        Ok(e) => e,
-        Err(e) => {
-            return Err((src.clone(), e));
-        }
-    };
+    let stat = || origin_stat(origin, sv, src).map_err(|e| (src.clone(), e));
+    let source = stat()?;
     let (target, replace) = match decide(sv, dv, src, dest, resolver, report, job)? {
         Some(v) => v,
         None => {
             // A skipped folder is never visited by copy_dir. It may contain the
             // destination itself, in which case even copied siblings must stay.
-            if job.moving && entry_kind == EntryKind::Dir && !report.cancelled {
+            if job.moving && source.kind == EntryKind::Dir && !report.cancelled {
                 check_copy_child(sv, dv, src, report, job, None)?;
             }
             return Ok(());
         }
+    };
+    // Overwrite and Keep Both may have waited while the source was replaced or restricted.
+    let SrcMeta {
+        kind: entry_kind,
+        size: entry_size,
+        mode: source_mode,
+        modified: source_modified,
+    } = if replace || target != *dest {
+        stat()?
+    } else {
+        source
     };
     let existing = dv.stat(&target).ok();
     if job.reviewed.is_some() && existing.is_some() {
