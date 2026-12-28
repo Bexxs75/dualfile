@@ -38,7 +38,7 @@ async function expectAllSlotsFree(app: App) {
   for (const id of ids) await app.base.searchClose(id);
 }
 /** Aufrufe, die von selbst laufen (Protokoll, freier Platz, Sitzung speichern, Einstellungsfenster). */
-const BACKGROUND = ["logFrontend", "spaceFree", "settingsWindowPush", "saveSettings", "dragOutSet"];
+const BACKGROUND = ["logFrontend", "spaceFree", "settingsWindowPush", "saveSettings", "dragOutSet", "dragShift"];
 /** Zeichnet jeden Aufruf der API auf. */
 function recorder() {
   const calls: string[] = [];
@@ -619,11 +619,14 @@ describe("Such-Tab ist nur lesend", () => {
     fireEvent.dragStart(row, { dataTransfer: transfer });
     expect(transfer.effectAllowed).toBe("copy");
     expect(transfer.setData.mock.calls).toEqual([["application/x-dualfile-search", "copy"]]);
-    act(() => c.dropOnPlace("home", false));
-    act(() => { c.dragStart(0, 0); c.drop(1, true); });
+    act(() => c.dropOnPlace("home"));
     expect(state(app)).toMatchObject({ drag: null, dialog: null });
     expect(calls).not.toContain("dragOutSet");
-    await act(async () => { c.dragStart(0, 0); c.drop(1, false); });
+    vi.spyOn(app.base, "dragShift").mockReturnValue(true);
+    fireEvent.dragStart(row, { dataTransfer: transfer });
+    fireEvent(app.pane(1), new MouseEvent("dragover", { bubbles: true, shiftKey: true }));
+    expect(state(app).drag?.mode).toBe("copy");
+    await act(async () => { fireEvent(app.pane(1), new MouseEvent("drop", { bubbles: true, shiftKey: true })); });
     expect(state(app).dialog).toMatchObject({ kind: "transfer", plan: { kind: "copy", sources: [DOCS + "/notizen.txt"] } });
   });
 
@@ -635,7 +638,7 @@ describe("Such-Tab ist nur lesend", () => {
     const folder = visibleEntries(state(app), 0).findIndex(e => e.kind === "dir");
     const tries: Record<string, () => unknown> = {
       F5: () => c.command("copy"), F6: () => c.command("move"), review: () => c.command("reviewCopy"), pack: () => c.command("pack"),
-      drop: () => { c.dragStart(1, 1); c.drop(0, false); }, external: () => c.dropPaths([`${DOWNLOADS}/x`], tabPath(app)),
+      drop: () => { c.dragStart(1, 1); c.drop(0); }, external: () => c.dropPaths([`${DOWNLOADS}/x`], tabPath(app)),
     };
     for (const [name, run] of Object.entries(tries)) {
       clearToasts(app); calls.length = 0;
@@ -646,7 +649,7 @@ describe("Such-Tab ist nur lesend", () => {
     }
     act(() => { c.dragStart(1, 1); });
     expect(c.dragOverFolder(0, folder, false, 0, 0)).toBe(false);
-    expect(c.dropOnFolder(0, folder, false)).toBe(false);
+    expect(c.dropOnFolder(0, folder)).toBe(false);
     act(() => c.dragEnd());
     clearToasts(app); calls.length = 0;
     act(() => c.command("compareDirs"));
