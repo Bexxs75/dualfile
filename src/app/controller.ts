@@ -1234,9 +1234,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       // Papierkorb nicht möglich: nur mit ausdrücklicher Rückfrage endgültig löschen.
       return planPermanentDelete(captured, "trashFailed");
     }
-    // Papierkorb-Aufträge stehen nicht in der Auftragsliste: Ergebnis erst nach dem Ende melden.
     const job = await waitForJob(id);
     if (!job) return;
+    if (job.state === "cancelled") return toast(tr("error.cancelled"));
     if (job.state === "done" && job.failed.length === 0) {
       const undo = job.warnings.some(warning => warning.message === "undoRecorded");
       return toast(tr(undo ? "toast.trashed" : "toast.trashedNoUndo", { count: paths.length, name: baseName(paths[0] ?? "") }));

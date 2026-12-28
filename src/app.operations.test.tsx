@@ -349,7 +349,7 @@ describe("Papierkorb, Löschen, Rückgängig", () => {
     expect(await screen.findByText("1 rückgängig gemacht")).toBeInTheDocument();
   });
 
-  async function finishTrash(state: "failed" | "done", failed: { path: string; message: string }[]) {
+  async function finishTrash(state: "failed" | "done" | "cancelled", failed: { path: string; message: string }[]) {
     const app = await setupApp({ left: DOCS, wrap: api => ({ ...api, trash: async () => 999 }) });
     await app.user.click(app.row(0, "notizen.txt"));
     await app.user.keyboard("{F8}");
@@ -366,6 +366,12 @@ describe("Papierkorb, Löschen, Rückgängig", () => {
     await finishTrash(state, [{ path: `${DOCS}/notizen.txt`, message: "Keine Berechtigung" }]);
     expect(await screen.findByText("Nicht in den Papierkorb verschoben: „notizen.txt“ (1 von 1). Keine Berechtigung")).toBeInTheDocument();
     expect(screen.queryByText(/im Papierkorb\./)).toBeNull();
+  });
+
+  test("Abbrechen meldet keinen vermeintlichen Papierkorb-Fehler", async () => {
+    await finishTrash("cancelled", []);
+    expect(await screen.findByText("Der Vorgang wurde abgebrochen.")).toBeInTheDocument();
+    expect(screen.queryByText(/Nicht in den Papierkorb verschoben/)).toBeNull();
   });
 
   test("Papierkorb ohne bestätigten Rückgängig-Eintrag verspricht kein Strg+Z", async () => {
