@@ -19,6 +19,14 @@ describe("read-only places", () => {
     expect(buildPlaces(snapshot, [], settings, snapshot.home, true)[2]!.entries.find(e => e.path === "/")?.hidden).toBe(true);
     expect(sections[1]!.entries.find(e => e.key === "fstab:/mnt/nas")).toMatchObject({ state: "unmounted", reason: "sidebar.unmountedHelp" });
   });
+  test("a mounted alias does not grant unmount permission on its target", async () => {
+    const snapshot = await createMockApi().placesSnapshot();
+    snapshot.mountAliases = { "/home": "/var/home" };
+    snapshot.drives = [{ path: "/var/home", name: "home", mounted: true,
+      fstab: { permission: "users", userMountable: true, noauto: false, automount: false } }];
+    const sections = buildPlaces(snapshot, [], defaultSettings, snapshot.home);
+    expect(sections.flatMap(s => s.entries).find(e => e.key === "fstab:/var/home")?.canUnmount).toBe(false);
+  });
   test("longest path prefix and path boundaries", () => {
     const entries = [{ key: "root", path: "/", name: "/", icon: "disk" as const }, { key: "usb", path: "/run/media/u/X", name: "X", icon: "usb" as const }];
     expect(activePlace(entries, "/run/media/u/X/sub")).toBe("usb");

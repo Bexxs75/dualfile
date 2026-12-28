@@ -73,6 +73,7 @@ pub struct Snapshot {
     user_dirs: Vec<user_dirs::UserDir>,
     trash: Trash,
     drives: Vec<drives::Drive>,
+    mount_aliases: fstab::Aliases,
     network_mounts: Vec<NetworkMount>,
     /// Desktop network bookmarks that are not mounted; the URL never carries a password.
     system_places: Vec<SystemBookmark>,
@@ -278,7 +279,12 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
     };
     let entries =
         fstab::parse_fstab(&bounded_read("/etc/fstab".into(), 256 * 1024).unwrap_or_default());
-    let mut drives = fstab::merge(mounts, entries.clone());
+    // Flatpak lists host mounts, but fdinfo identifies mounts in our own namespace.
+    let local_table = (dualfile_core::packaging::packaging()
+        == dualfile_core::packaging::Packaging::Flatpak)
+        .then(|| read("/proc/self/mountinfo", 4 * 1024 * 1024));
+    let mount_aliases = fstab::aliases(&entries, local_table.as_deref().unwrap_or(&table));
+    let mut drives = fstab::merge(mounts, entries.clone(), &mount_aliases);
     if let Ok(devices) = crate::devices::list() {
         dualfile_core::devices::merge(&mut drives, &devices, &table, &entries, crate::devices::key);
     } else if let Some(previous) = previous {
@@ -347,6 +353,7 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
             empty,
         },
         drives,
+        mount_aliases,
         network_mounts,
         system_places,
         discovered_services: vec![],
@@ -1648,6 +1655,7 @@ mod watcher_tests {
                 empty: true,
             },
             drives: drives::parse_mountinfo(table, None),
+            mount_aliases: Default::default(),
             network_mounts: vec![],
             system_places: vec![],
             discovered_services: vec![],
