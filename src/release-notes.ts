@@ -9,9 +9,9 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     de: {
       new: [
         "Sechs neue Designs: Graphit, Silber, Komet, Creme, Mokka und Nebula.",
-        "Ordnergröße: Markierst du einen Ordner mit der Leertaste, berechnet Dualfile seine Größe im Hintergrund und zeigt sie in der Größenspalte (nur auf lokalen Laufwerken). Dabei zählt alles im Ordner, auch was Suche und Platzbelegung ausschließen.",
+        "Ordnergröße: Markierst du einen Ordner mit der Leertaste, berechnet Dualfile seine Größe im Hintergrund und zeigt sie in der Größenspalte (nur auf lokalen Laufwerken). Dabei zählt alles im Ordner, auch was die Speicherbelegung ausschließt.",
         "Rechte Maustaste: In den Einstellungen kannst du wählen, dass sie markiert, auch durch Ziehen. Langes Halten öffnet dann das Kontextmenü.",
-        "Suchergebnisse lassen sich kopieren, mit F5 oder durch Ziehen in die andere Seite.",
+        "Suchergebnisse lassen sich kopieren, mit F5 oder durch Ziehen ins andere Fenster.",
       ],
       improved: [
         "Der Übertragungsdialog zeigt vollständige Pfade statt Namen, bis zu 100 Einträge.",
@@ -23,7 +23,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     en: {
       new: [
         "Six new themes: Graphite, Silver, Comet, Cream, Mocha and Nebula.",
-        "Folder size: mark a folder with Space and Dualfile calculates its size in the background and shows it in the size column (local drives only). Everything in the folder counts, including what search and disk usage exclude.",
+        "Folder size: mark a folder with Space and Dualfile calculates its size in the background and shows it in the size column (local drives only). Everything in the folder counts, including what disk usage excludes.",
         "Right mouse button: in the settings you can let it select entries, also by dragging. A long press then opens the context menu.",
         "Search results can be copied, with F5 or by dragging them to the other pane.",
       ],
