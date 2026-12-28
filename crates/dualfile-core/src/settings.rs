@@ -1040,8 +1040,12 @@ pub fn valid_seen_version(s: &str) -> bool {
     ).expect("valid semver regex")).is_match(s)
 }
 
-fn valid_theme(s: &str) -> bool {
-    ["schiefer", "papier", "werkstatt", "weiss", "spaceship"].contains(&s)
+pub fn valid_theme(s: &str) -> bool {
+    [
+        "schiefer", "papier", "werkstatt", "weiss", "spaceship", "graphit", "silber", "komet",
+        "creme", "mokka", "nebula",
+    ]
+    .contains(&s)
 }
 
 /// Genau `#rrggbb` (sechs Hexziffern, keine Kurzform, kein Alpha).
@@ -2032,6 +2036,13 @@ mod tests {
         write(dir.path(), r##"{"version":10,"accent":"#AbCdEf"}"##);
         let (s, o) = load(dir.path());
         assert_eq!((s.accent.as_str(), o), ("#AbCdEf", LoadOutcome::Loaded));
+    }
+
+    #[test]
+    fn accepts_new_themes() {
+        for theme in ["graphit", "silber", "komet", "creme", "mokka", "nebula"] {
+            assert!(valid_theme(theme));
+        }
     }
 
     #[test]

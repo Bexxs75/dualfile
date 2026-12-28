@@ -1,4 +1,4 @@
-// Zentrale Farbwerte der fünf Themes; Kopfbereich nach dem Redesign-Mockup.
+// Zentrale Farbwerte der Themes; Kopfbereich nach dem Redesign-Mockup.
 // Gedämpfte Textfarben erfüllen auch auf abgesetzten Kopfflächen WCAG AA.
 import type { Settings } from "../ipc/types";
 import type { TranslationKey } from "../i18n";
@@ -31,7 +31,10 @@ export interface ThemeTokens {
   colorScheme: "dark" | "light";
 }
 
-export const themeNames: readonly ThemeName[] = ["schiefer", "papier", "werkstatt", "weiss", "spaceship"];
+export const themeNames: readonly ThemeName[] = [
+  "schiefer", "papier", "werkstatt", "weiss", "spaceship",
+  "graphit", "silber", "komet", "creme", "mokka", "nebula",
+];
 
 export const themes: Record<ThemeName, ThemeTokens> = {
   schiefer: {
@@ -122,6 +125,48 @@ export const themes: Record<ThemeName, ThemeTokens> = {
     warning: "#cc6666",
     success: "#99ccff",
     colorScheme: "dark",
+  },
+  graphit: {
+    bg: "#1b1b1b", panel: "#232323", panel2: "#2c2c2c", raised: "#2c2c2c",
+    lineSoft: "#2d2d2d", line: "#3d3d3d", fg: "#ffffff", muted: "#c6c6c6",
+    accent: "#63d0df", accentInk: "#161616", selection: "#2f4245", current: "#36575b",
+    directory: "#92dee9", warning: "#fda1a0", success: "#92cf9c",
+    connectionWarning: "#f7e062", accentSoft: "#2d3d3f", colorScheme: "dark",
+  },
+  silber: {
+    bg: "#d7d7d7", panel: "#efefef", panel2: "#e7e7e7", raised: "#e7e7e7",
+    lineSoft: "#c7c7c7", line: "#bababa", fg: "#141414", muted: "#373737",
+    accent: "#00525a", accentInk: "#ffffff", selection: "#d0dbdc", current: "#b6c9cb",
+    directory: "#00525a", warning: "#78292e", success: "#185529",
+    connectionWarning: "#534800", accentSoft: "#cbd7d9", colorScheme: "light",
+  },
+  komet: {
+    bg: "#ced8ea", panel: "#ebeff7", panel2: "#e2e8f2", raised: "#e2e8f2",
+    lineSoft: "#c0cadb", line: "#b4bdcf", fg: "#212733", muted: "#404754",
+    accent: "#3d0c11", accentInk: "#ffffff", selection: "#d4d1d9", current: "#c1b9c0",
+    directory: "#3d0c11", warning: "#78292e", success: "#185529",
+    connectionWarning: "#534800", accentSoft: "#d1cdd5", colorScheme: "light",
+  },
+  creme: {
+    bg: "#e3d5c5", panel: "#f4eee8", panel2: "#eee6dc", raised: "#eee6dc",
+    lineSoft: "#d3c7b9", line: "#c5bcae", fg: "#192b2b", muted: "#3d4a47",
+    accent: "#b6174b", accentInk: "#ffffff", selection: "#ecd2d4", current: "#e5bac2",
+    directory: "#b6174b", warning: "#78292e", success: "#185529",
+    connectionWarning: "#534800", accentSoft: "#ebced0", colorScheme: "light",
+  },
+  mokka: {
+    bg: "#372a2b", panel: "#3e3132", panel2: "#463a3b", raised: "#463a3b",
+    lineSoft: "#473b3c", line: "#554a4b", fg: "#ffffff", muted: "#cdcaca",
+    accent: "#deba6f", accentInk: "#161616", selection: "#5b4a3d", current: "#6e5a44",
+    directory: "#e8cf9a", warning: "#fda1a0", success: "#92cf9c",
+    connectionWarning: "#f7e062", accentSoft: "#56463b", colorScheme: "dark",
+  },
+  nebula: {
+    bg: "#2b2e34", panel: "#32353b", panel2: "#3b3e43", raised: "#3b3e43",
+    lineSoft: "#3a3d43", line: "#464a50", fg: "#e1e7f1", muted: "#b9bec7",
+    accent: "#e79cfe", accentInk: "#161616", selection: "#53485e", current: "#685476",
+    directory: "#eebafe", warning: "#fda1a0", success: "#92cf9c",
+    connectionWarning: "#f7e062", accentSoft: "#4d4458", colorScheme: "dark",
   },
 };
 
@@ -248,8 +293,8 @@ export const accentWarningKeys: Record<AccentWarning, TranslationKey> = {
 
 // ---------------------------------------------------------------- Anwenden
 
-/** Paper, White and Spaceship use their own accent; the other dark designs keep the application blue. */
-export const defaultAccent = (theme: ThemeName): string => (theme === "papier" || theme === "weiss" || theme === "spaceship") ? themes[theme].accent : "#4f8cff";
+/** Schiefer und Werkstatt behalten das bisherige Anwendungsblau. */
+export const defaultAccent = (theme: ThemeName): string => theme === "schiefer" || theme === "werkstatt" ? "#4f8cff" : themes[theme].accent;
 
 export type ThemeSettings = Pick<Settings, "theme" | "accent" | "accentAutomatic" | "density" | "fontSize"> & Partial<Pick<Settings, "fontWeight">>;
 
@@ -266,8 +311,9 @@ export function themeVariables(settings: ThemeSettings): Record<string, string> 
   const theme: ThemeName = settings.theme in themes ? settings.theme : "schiefer";
   const accent = effectiveAccent(settings);
   const light = tokens.colorScheme === "light";
-  const selection = light ? mixColor(tokens.panel, accent, 0.14) : tokens.selection;
-  const current = light ? mixColor(tokens.panel, accent, 0.26) : tokens.current;
+  const customDark = (theme === "graphit" || theme === "mokka" || theme === "nebula") && accent !== tokens.accent;
+  const selection = light || customDark ? mixColor(tokens.panel, accent, light ? 0.14 : 0.18) : tokens.selection;
+  const current = light || customDark ? mixColor(tokens.panel, accent, light ? 0.26 : 0.30) : tokens.current;
   const directory = light ? darkenForContrast(accent, [tokens.panel, selection, current], 4.5) : tokens.directory;
   const fontSize = Number.isFinite(settings.fontSize)
     ? Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(settings.fontSize)))

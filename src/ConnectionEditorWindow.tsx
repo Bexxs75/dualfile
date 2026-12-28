@@ -5,7 +5,7 @@ import type { DualfileApi } from "./ipc/api";
 import type { ConnectionProfile, EditorAppearance, Settings } from "./ipc/types";
 import { ConnectionProfileForm, newSshProfile } from "./components/dialogs/ConnectionProfileForm";
 import "./components/dialogs/ssh.css";
-import { applyTheme } from "./themes/tokens";
+import { applyTheme, themeNames } from "./themes/tokens";
 
 export interface EditorParams {
   profileId: string | null;
@@ -48,7 +48,7 @@ export function parseAppearance(search: string): EditorAppearance {
   const pick = <T extends string>(value: string | null, allowed: readonly T[], fallback: T): T => allowed.includes(value as T) ? value as T : fallback;
   const size = Number(q.get("fontSize"));
   return {
-    theme: pick(q.get("theme"), ["schiefer", "papier", "werkstatt", "weiss", "spaceship"], "schiefer"),
+    theme: pick(q.get("theme"), themeNames, "schiefer"),
     accent: q.get("accent") ?? "",
     accentAutomatic: q.get("accentAutomatic") === "1",
     density: pick(q.get("density"), ["compact", "normal", "comfortable"], "normal"),

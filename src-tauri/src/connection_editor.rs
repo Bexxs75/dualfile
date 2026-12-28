@@ -11,7 +11,6 @@ use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 pub(crate) const EDITOR_LABEL: &str = "connection-editor";
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_ID_BYTES: usize = 128;
-const THEMES: [&str; 5] = ["schiefer", "papier", "werkstatt", "weiss", "spaceship"];
 const DENSITIES: [&str; 3] = ["compact", "normal", "comfortable"];
 
 /// Held across "does it exist?" and "build it", so two quick clicks cannot both create it.
@@ -99,7 +98,7 @@ pub(crate) fn editor_query(
 }
 
 pub(crate) fn append_appearance(url: &mut Url, appearance: &Appearance) -> Result<(), UiError> {
-    if !THEMES.contains(&appearance.theme.as_str())
+    if !dualfile_core::settings::valid_theme(&appearance.theme)
         || !DENSITIES.contains(&appearance.density.as_str())
         || !["normal", "bold"].contains(&appearance.font_weight.as_str())
         || !["de", "en"].contains(&appearance.lang.as_str())
