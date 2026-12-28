@@ -65,6 +65,16 @@ function rangeNames(entries: readonly Entry[], a: number, b: number): string[] {
   return names;
 }
 
+/** Beim Ziehen gilt auch bei Richtungswechseln der Zielzustand des ersten Eintrags. */
+export function markRange(state: SelectionState, entries: readonly Entry[], from: number, to: number, mark: boolean): SelectionState {
+  const selected = new Set(state.selected);
+  for (const name of rangeNames(entries, from, to)) {
+    if (mark) selected.add(name);
+    else selected.delete(name);
+  }
+  return withFocus(state, entries, to, true, selected);
+}
+
 /** Einfacher Klick: nur dieser Eintrag ist markiert (bei ".." keiner). */
 export function click(state: SelectionState, entries: readonly Entry[], index: number): SelectionState {
   const entry = entries[index];

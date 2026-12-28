@@ -255,6 +255,8 @@ struct SettingsProjection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirm_run: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    right_button: Option<dualfile_core::settings::RightButton>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load_delay_ms: Option<u32>,
@@ -346,6 +348,8 @@ pub struct SettingsPatch {
     show_mount_banner: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirm_run: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right_button: Option<dualfile_core::settings::RightButton>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spring_load: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +447,9 @@ impl SettingsPatch {
         }
         if let Some(value) = self.confirm_run {
             settings.confirm_run = value;
+        }
+        if let Some(value) = self.right_button {
+            settings.right_button = value;
         }
         if let Some(value) = self.spring_load {
             settings.spring_load = value;
@@ -1352,6 +1359,7 @@ mod tests {
             "showParentEntry",
             "showMountBanner",
             "confirmRun",
+            "rightButton",
             "springLoad",
             "springLoadDelayMs",
             "thumbSize",

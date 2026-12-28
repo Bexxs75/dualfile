@@ -10,6 +10,7 @@ import { fileType, visibleSort, type SortKey } from "../state/sort";
 import { formatPermissions } from "../state/permissions";
 import { rowHeights } from "../themes/tokens";
 import { ListBody } from "./ListBody";
+import { useRightButton } from "./useRightButton";
 import { useEntryInteraction } from "./entryInteraction";
 import { EntryIcon, Icon } from "./Icon";
 
@@ -140,6 +141,7 @@ export function FileList({ w }: { w: WinIdx }) {
   const filter = useAppState((state) => activeTabOf(state, w).filter);
   const active = useAppState((state) => state.active === w);
   const settings = useAppState(state => state.settings);
+  const rightButton = useRightButton(w, settings.rightButton === "mark", entries, selection.selected);
   const owners = useMemo(() => [settings.showPermissionsColumn === true, settings.showUidColumn === true, settings.showGidColumn === true],
     [settings.showPermissionsColumn, settings.showUidColumn, settings.showGidColumn]);
   const hasOwners = owners.some(Boolean);
@@ -418,6 +420,7 @@ export function FileList({ w }: { w: WinIdx }) {
       aria-activedescendant={entries.length > 0 ? rowId(w, focusIndex) : undefined}
       onFocus={() => controller.setActive(w)}
       onScroll={syncScroll}
+      {...rightButton}
       onContextMenu={(event) => {
         event.preventDefault();
         controller.openContextMenu(w, null, event.clientX, event.clientY);

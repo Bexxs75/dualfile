@@ -153,6 +153,14 @@ impl WindowSize {
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum RightButton {
+    #[default]
+    Menu,
+    Mark,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub enum TransferReview {
     #[default]
     Conflicts,
@@ -174,6 +182,7 @@ pub struct Settings {
     pub show_mount_banner: bool,
     /// Ask before an executable file is started.
     pub confirm_run: bool,
+    pub right_button: RightButton,
     pub spring_load: bool,
     pub spring_load_delay_ms: u32,
     /// Tile size of the thumbnail view: "s", "m" or "l".
@@ -278,6 +287,7 @@ impl Default for Settings {
             show_parent_entry: true,
             show_mount_banner: true,
             confirm_run: true,
+            right_button: RightButton::default(),
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),
@@ -708,6 +718,7 @@ pub fn load_with_diagnostics(
         spring_load_delay_ms: spring_delay.clamp(500, 3000) as u32,
         show_parent_entry: field(&mut obj, "show_parent_entry", true, &mut fixes),
         show_mount_banner: field(&mut obj, "show_mount_banner", true, &mut fixes),
+        right_button: field(&mut obj, "right_button", d.right_button, &mut fixes),
         confirm_run: field(&mut obj, "confirm_run", true, &mut fixes),
         thumb_size: field(&mut obj, "thumb_size", d.thumb_size.clone(), &mut fixes),
         thumb_remember_view: field(&mut obj, "thumb_remember_view", true, &mut fixes),
@@ -1853,6 +1864,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn right_button_defaults_repairs_and_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"version":10}"#);
+        assert_eq!(load(dir.path()).0.right_button, RightButton::Menu);
+        write(dir.path(), r#"{"version":10,"right_button":"unknown"}"#);
+        let (mut settings, outcome) = load(dir.path());
+        assert!(matches!(outcome, LoadOutcome::Repaired(_)));
+        assert_eq!(settings.right_button, RightButton::Menu);
+        settings.right_button = RightButton::Mark;
+        save(dir.path(), &settings, false).unwrap();
+        assert_eq!(load(dir.path()).0.right_button, RightButton::Mark);
     }
 
     #[test]
