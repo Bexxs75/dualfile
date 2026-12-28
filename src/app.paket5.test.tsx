@@ -76,7 +76,7 @@ test.each(["sftp", "ftp", "ftps"])("%s paths never expose session IDs and crumbs
   expect(parentPath(`${protocol}:session-123!/`)).toBe(`${protocol}:session-123!/`);
 });
 
-test.each(themeNames)("SSH hint and resolved text use theme tokens with 4.5:1 contrast in %s", name => {
-  expect(css).toMatch(/\.ssh-info\s*\{[^}]*background: var\(--panel2\);[^}]*color: var\(--fg\)/);
+test.each(themeNames)("Connection warnings and hints use theme tokens with 4.5:1 contrast in %s", name => {
+  expect(css).toMatch(/\.ssh-warning, \.ssh-info\s*\{[^}]*background: var\(--panel2\);[^}]*color: var\(--fg\)/);
   expect(contrastRatio(themes[name].fg, themes[name].panel2)).toBeGreaterThanOrEqual(4.5);
 });

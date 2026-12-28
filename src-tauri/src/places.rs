@@ -260,7 +260,7 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
     .collect();
     let trash_path = paths.data.join("Trash/files");
     let probe = trash_path.clone();
-    let empty = places_pool::paths()
+    let home_empty = places_pool::paths()
         .run_keyed(
             probe.to_string_lossy().into_owned(),
             Duration::from_millis(100),
@@ -283,6 +283,18 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
     let local_table = (dualfile_core::packaging::packaging()
         == dualfile_core::packaging::Packaging::Flatpak)
         .then(|| read("/proc/self/mountinfo", 4 * 1024 * 1024));
+    let probe_table = local_table.as_deref().unwrap_or(&table);
+    let empty = home_empty
+        && (!complete_mount_table(probe_table) || {
+            let mounts = probe_table.to_owned();
+            places_pool::paths()
+                .run_keyed(
+                    "drive-trash".into(),
+                    Duration::from_millis(100),
+                    move || !dualfile_core::trash_empty::drive_trash_has_items(&mounts),
+                )
+                .unwrap_or_else(|| previous.is_none_or(|p| p.trash.empty))
+        });
     let mount_aliases = fstab::aliases(&entries, local_table.as_deref().unwrap_or(&table));
     let mut drives = fstab::merge(mounts, entries.clone(), &mount_aliases);
     if let Ok(devices) = crate::devices::list() {
