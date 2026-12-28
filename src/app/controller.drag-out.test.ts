@@ -66,10 +66,12 @@ test.each([
   { order: "HTML first", shiftKey: true },
   { order: "dragend first", shiftKey: true },
 ])("handles one internal drop ($order, shiftKey=$shiftKey)", async ({ order, shiftKey }) => {
-  const { controller, store } = createRuntime(createMockApi());
+  const api = createMockApi();
+  vi.spyOn(api, "dragShift").mockReturnValue(shiftKey);
+  const { controller, store } = createRuntime(api);
   const target = document.createElement("div");
   target.dataset.pane = "1";
-  const onDrop = vi.fn((event: MouseEvent) => controller.drop(1, event.shiftKey));
+  const onDrop = vi.fn(() => controller.drop(1));
   const elementFromPoint = vi.fn(() => target);
   const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: elementFromPoint });
@@ -83,8 +85,8 @@ test.each([
     expect(controller.dragStart(0, index)).toEqual([`${dir}/Datei1.txt`]);
 
     target.dispatchEvent(new MouseEvent("dragover", { bubbles: true, shiftKey: !shiftKey }));
-    target.dispatchEvent(new MouseEvent("dragover", { bubbles: true, shiftKey }));
-    const htmlDrop = () => target.dispatchEvent(new MouseEvent("drop", { bubbles: true, shiftKey }));
+    // WebKit can report the opposite of the pointer mask through the entire drag.
+    const htmlDrop = () => target.dispatchEvent(new MouseEvent("drop", { bubbles: true, shiftKey: !shiftKey }));
     if (order === "HTML first") htmlDrop();
     if (order === "dragend first") controller.dragEnd();
     controller.nativeDropEvent({ type: "drop", x: 23, y: 41, paths: order === "HTML first" ? [`${dir}/Datei1.txt`] : [] });
@@ -94,7 +96,7 @@ test.each([
     else expect(elementFromPoint).toHaveBeenCalledExactlyOnceWith(23, 41);
     expect(store.getState().dialog?.kind).toBe("transfer");
     expect(onDrop).toHaveBeenCalledTimes(1);
-    expect(onDrop.mock.calls[0]?.[0].shiftKey).toBe(shiftKey);
+    expect(store.getState().dialog).toMatchObject({ plan: { kind: shiftKey ? "move" : "copy" } });
 
     const previous = store.getState().dialog;
     controller.nativeDropEvent({ type: "drop", x: 23, y: 41, paths: ["/tmp/external.txt"] });

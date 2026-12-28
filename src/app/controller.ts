@@ -279,7 +279,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (remote && !remoteConnected(remote.id)) return { block: "sidebar.dropConnect" };
     return { path: place.path };
   }
-  function dropOnPlace(key: string, shift: boolean) {
+  function dropOnPlace(key: string) {
     const drag = get().drag; finishDrop();
     if (!drag || internal?.search || refuseInSearch(drag.from)) return;
     const place = findPlace(key);
@@ -291,7 +291,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (paths.length) openTargetConfirmation({ kind: "trashConfirm", paths }, captureTargets(drag.from, paths));
       return;
     }
-    openTransfer(shift ? "move" : "copy", drag.from, target.path);
+    transferDrop(drag, target.path);
   }
   /** Merkt einen Ordner als Lesezeichen (Ort); false, wenn das Limit erreicht ist oder er nicht gemerkt werden kann. */
   function pinBookmarkPath(path: string): boolean {
@@ -1028,12 +1028,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   /**
    * Der interne Drag trägt text/uri-list, damit andere Programme die Dateien annehmen. Tauri/wry hält Drops mit
    * uri-list im eigenen Fenster dann als „native Drops“ fest, und das HTML5-drop-Ereignis bleibt aus. Es wird
-   * deshalb aus dem nativen Drop nachgereicht: auf das Element unter dem Zeiger, mit der zuletzt gesehenen
-   * Umschalttaste (Capture am Fenster, vor den React-Handlern). Die drop-Handler prüfen selbst, ob das Ziel gilt.
+   * deshalb aus dem nativen Drop nachgereicht: auf das Element unter dem Zeiger. Wie beim HTML-Drop wird Umschalt dort neu abgefragt.
    */
-  let overShift = false;
-  let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState } | null = null;
-  const resetDrop = () => { internal = null; overShift = false; };
+  let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState; shift: boolean; pending?: boolean } | null = null;
+  const resetDrop = () => { internal = null; };
   // Capture sees both real and replayed drops before React can end the drag.
   const captureDrop = (event: globalThis.DragEvent) => {
     if (!internal) return;
@@ -1042,10 +1040,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       event.stopImmediatePropagation();
     } else internal.handled = true;
   };
-  const trackOver = (event: globalThis.DragEvent): void => { overShift = event.shiftKey; };
   function replayInternalDrop(x: number, y: number): void {
     const target = document.elementFromPoint(x, y);
-    if (target) target.dispatchEvent(new (typeof DragEvent === "function" ? DragEvent : MouseEvent)("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey: overShift }));
+    if (target) target.dispatchEvent(new (typeof DragEvent === "function" ? DragEvent : MouseEvent)("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
   }
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
@@ -1922,6 +1919,65 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   const round6 = (value: number): number => Math.round(value / 6) * 6;
   const dragMode = (shift: boolean): "copy" | "move" => (shift ? "move" : "copy");
+  // Eine verspätete Antwort könnte bereits eine Taste nach dem Ablegen sehen.
+  function readDragShift(): boolean | Promise<boolean> {
+    const shift = api.dragShift();
+    if (typeof shift === "boolean") return shift;
+    return new Promise(resolve => {
+      const timeout = timers.set(() => resolve(false), 250);
+      void shift.catch(() => false).then(value => {
+        timers.clear(timeout);
+        resolve(value === true);
+      });
+    });
+  }
+
+  // dropEffect muss synchron gesetzt werden. Pro Zug höchstens eine laufende
+  // Vorschau-Abfrage, deren Ergebnis beim nächsten dragover zur Verfügung steht.
+  function dragShift(): boolean {
+    const session = internal;
+    if (!session || session.search || session.handled || session.ended) return false;
+    if (!session.pending) {
+      const shift = readDragShift();
+      if (typeof shift === "boolean") session.shift = shift;
+      else {
+        session.pending = true;
+        void shift.then(value => {
+          session.pending = false;
+          const drag = get().drag;
+          if (disposed || internal !== session || session.handled || session.ended || !drag || drag.external) return;
+          session.shift = value;
+          const mode = dragMode(value);
+          if (drag.mode !== mode) dispatch({ type: "drag", drag: { ...drag, mode } });
+        });
+      }
+    }
+    return session.shift;
+  }
+
+  // Die Vorschau darf nie einen Move autorisieren. Beim Ablegen neu prüfen
+  // und nach dem IPC nur für dieselben Quellen und dasselbe Ziel fortfahren.
+  function transferDrop(drag: DragState, target?: string, crumb = false): void {
+    const session = internal;
+    const from = drag.from;
+    const destination = activeTabOf(get(), otherWindow(from));
+    const apply = (shift: boolean) => {
+      const kind = dragMode(shift);
+      const block = crumb && target !== undefined && crumbBlock(kind, from, target);
+      if (block) toast(tr(block), "error");
+      else openTransfer(kind, from, target);
+    };
+    const shift = !drag.external && session && !session.search ? readDragShift() : false;
+    if (typeof shift === "boolean") return apply(shift);
+    const sources = captureTargets(from, targetPaths(from));
+    void shift.then(value => {
+      if (disposed || internal !== session || get().dialog || !stillTargets(sources, true)) return;
+      const current = activeTabOf(get(), otherWindow(from));
+      if (target === undefined && (current.identity !== destination.identity || current.path !== destination.path)) return;
+      apply(value);
+    });
+  }
+
   /** Kurzer Overlay-Text zu einer Ablehnungsmeldung (die Meldung selbst erscheint beim Ablegen). */
   const overlayNote = (block: TranslationKey): TranslationKey => (block === "error.readOnly" ? "ui.drag.readOnly" : block);
 
@@ -2031,8 +2087,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
     const dir = activeTabOf(get(), w).path;
     const paths = lockedFolder(w) || parseRemotePath(dir) ? [] : targetPaths(w);
-    overShift = false;
-    internal = { handled: false, paths, search: inSearch(w) ? captureTargets(w, targetPaths(w)) : undefined };
+    internal = { handled: false, shift: false, paths, search: inSearch(w) ? captureTargets(w, targetPaths(w)) : undefined };
+    dragShift();
     // Rust liefert die vollständige uri-list und den Portal-Schlüssel.
     if (paths.length > 0) void api.dragOutSet(paths).catch(() => {});
     return paths;
@@ -2066,10 +2122,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dragEnd();
     return !internal?.search || stillTargets(internal.search, true);
   }
-  function drop(w: WinIdx, shift: boolean): void {
+  function drop(w: WinIdx): void {
     const drag = get().drag;
     if (!finishDrop() || !drag || w === drag.from) return;
-    openTransfer(shift ? "move" : "copy", drag.from);
+    transferDrop(drag);
   }
   /** Zielordner für das Ablegen auf einer Ordnerzeile; null, wenn die Zeile kein gültiges Ziel ist. */
   function folderTarget(w: WinIdx, index: number): { w: WinIdx; name: string; path: string } | null {
@@ -2112,7 +2168,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (entry) dragLeave(`folder:${w}:${sel.entryPath(activeTabOf(get(), w).path, entry)}`, deferred);
   }
   /** Ablegen auf einer Ordnerzeile (auch im selben Fenster); true, wenn die Zeile das Ablegen übernommen hat. */
-  function dropOnFolder(w: WinIdx, index: number, shift: boolean): boolean {
+  function dropOnFolder(w: WinIdx, index: number): boolean {
     const folder = folderTarget(w, index);
     const drag = get().drag;
     // Kein Ziel: der Drag bleibt unberührt, das Fenster übernimmt wie bisher.
@@ -2120,7 +2176,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!finishDrop()) return true;
     // In einen der gezogenen Ordner selbst: kein Transfer (das Overlay sagte „nicht ablegbar“), auch nicht ins Fenster.
     if (!drag.external && insideDragged(drag, folder.path)) return true;
-    openTransfer(shift ? "move" : "copy", drag.from, folder.path);
+    transferDrop(drag, folder.path);
     return true;
   }
   /** Ablehnungsmeldung für das Ablegen auf einem Pfadabschnitt; null, wenn der Transfer geöffnet werden kann. */
@@ -2153,15 +2209,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return blocked ? "hover" : true;
   }
   /** Ablegen auf einem Pfadabschnitt; true, wenn der Abschnitt das Ablegen übernommen hat. */
-  function dropOnPath(w: WinIdx, path: string, shift: boolean): boolean {
+  function dropOnPath(w: WinIdx, path: string): boolean {
     const drag = crumbTarget(w, path);
     if (!drag) return false;
     if (!finishDrop()) return true;
     if (insideDragged(drag, path)) return true;
-    const kind = dragMode(shift);
-    const block = crumbBlock(kind, drag.from, path);
-    if (block) toast(tr(block), "error");
-    else openTransfer(kind, drag.from, path);
+    transferDrop(drag, path, true);
     return true;
   }
   /** Darf das Gegenüber-Fenster per Spring-Loading zu diesem Ort wechseln? Nur erreichbare Orte, nie Papierkorb/Filter. */
@@ -2452,7 +2505,6 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       window.addEventListener("focus", focusPlaces);
       document.addEventListener("visibilitychange", visibilityPlaces);
       document.addEventListener("keydown", dragKey, true);
-      window.addEventListener("dragover", trackOver, true);
       window.addEventListener("dragstart", resetDrop, true);
       window.addEventListener("drop", captureDrop, true);
       later(pollPlaces, 60000);
@@ -2487,7 +2539,6 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     disposed = true;
     cancelSpring();
     document.removeEventListener("keydown", dragKey, true);
-    window.removeEventListener("dragover", trackOver, true);
     window.removeEventListener("dragstart", resetDrop, true);
     window.removeEventListener("drop", captureDrop, true);
     window.removeEventListener("focus", focusPlaces);
@@ -2649,6 +2700,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     confirmTrashPurge,
     openTrashOriginal,
     dragStart,
+    dragShift,
     dragOver,
     dragEnd,
     dragLeave,

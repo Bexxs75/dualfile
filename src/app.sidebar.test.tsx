@@ -294,6 +294,7 @@ test("sidebar and rail drops prefill copy/move and use the destination instead o
   dragFocused(app);
   fireEvent.dragOver(item(/^Work/));
   expect(item(/^Work/)).toHaveClass("drop-over");
+  vi.spyOn(app.api, "dragShift").mockReturnValueOnce(true);
   fireEvent(item(/^Work/), new MouseEvent("drop", { bubbles: true, shiftKey: true }));
   const dialog = app.runtime.store.getState().dialog;
   expect(dialog?.kind).toBe("transfer");

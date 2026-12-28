@@ -237,17 +237,65 @@ describe("F5 / F6 Kopieren und Verschieben", () => {
     fireEvent.dragOver(app.pane(1), { dataTransfer, clientX: 300, clientY: 200 });
     expect(await screen.findByText(`Kopieren nach ${DOWNLOADS}`)).toBeInTheDocument();
     expect(app.pane(1)).toHaveClass("drop");
-    // jsdom kennt kein DragEvent und übernimmt shiftKey nicht aus den Optionen; deshalb von Hand setzen.
-    const shiftOver = createEvent.dragOver(app.pane(1), { dataTransfer, clientX: 300, clientY: 200 });
-    Object.defineProperty(shiftOver, "shiftKey", { value: true });
-    fireEvent(app.pane(1), shiftOver);
+    // Umschalt erst während des Zugs, ohne Tastaturereignis und ohne shiftKey in WebKit.
+    vi.spyOn(app.api, "dragShift").mockResolvedValue(true);
+    await act(async () => { fireEvent.dragOver(app.pane(1), { dataTransfer }); });
+    fireEvent.dragOver(app.pane(1), { dataTransfer });
+    expect(dataTransfer.dropEffect).toBe("move");
     expect(await screen.findByText(`Verschieben nach ${DOWNLOADS}`)).toBeInTheDocument();
-    const shiftDrop = createEvent.drop(app.pane(1), { dataTransfer });
-    Object.defineProperty(shiftDrop, "shiftKey", { value: true });
-    fireEvent(app.pane(1), shiftDrop);
+    await act(async () => { fireEvent.drop(app.pane(1), { dataTransfer }); });
     expect(app.dialog()).toHaveAccessibleName("Verschieben");
     expect(screen.queryByText(/Verschieben nach \//)).toBeNull();
     expect(await sizeOf(app.api, DOCS, "notizen.txt")).toBe(1200); // noch nichts passiert
+  });
+
+  test("Nach Umschalt-Auswahl zählt veraltetes shiftKey weder für Cursor noch Transfer", async () => {
+    const app = await setupApp({ left: DOCS, right: DOWNLOADS, settings: { transferReview: "never" } });
+    const row = app.row(0, "notizen.txt");
+    await app.user.click(row);
+    await app.user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+    fireEvent.dragStart(row, { dataTransfer });
+    const target = app.pane(1);
+    for (const create of [createEvent.dragOver, createEvent.drop]) {
+      const event = create(target, { dataTransfer });
+      Object.defineProperty(event, "shiftKey", { value: true });
+      fireEvent(target, event);
+      expect(dataTransfer.dropEffect).toBe("copy");
+    }
+    expect(app.runtime.store.getState().dialog).toMatchObject({ plan: { kind: "copy" } });
+  });
+
+  test.each(["released", "failed", "new drag"])("Folder drop checks Shift again after move preview (%s)", async scenario => {
+    const app = await setupApp({ left: HOME, right: DOWNLOADS });
+    const shift = vi.spyOn(app.api, "dragShift").mockReturnValue(true);
+    const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+    const source = app.row(0, "Bilder");
+    const folder = app.row(0, "Dokumente");
+    fireEvent.dragStart(source, { dataTransfer });
+    fireEvent.dragOver(folder, { dataTransfer });
+    expect(dataTransfer.dropEffect).toBe("move");
+    if (scenario === "failed") shift.mockRejectedValueOnce(new Error("GTK unavailable"));
+    else shift.mockResolvedValueOnce(scenario === "new drag");
+    await act(async () => {
+      fireEvent.drop(folder, { dataTransfer });
+      if (scenario === "new drag") fireEvent.dragStart(source, { dataTransfer });
+    });
+    const state = app.runtime.store.getState();
+    if (scenario === "new drag") expect(state.dialog).toBeNull();
+    else expect(state.dialog).toMatchObject({ plan: { kind: "copy", destination: DOCS } });
+  });
+
+  test("Eine verspätete Umschalt-Antwort macht aus dem Ablegen kein Verschieben", async () => {
+    const app = await setupApp({ left: DOCS, right: DOWNLOADS });
+    fireEvent.dragStart(app.row(0, "notizen.txt"), { dataTransfer: { setData: vi.fn() } });
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(app.api, "dragShift").mockImplementation(() => new Promise<boolean>(resolve => setTimeout(() => resolve(true), 500)));
+      fireEvent.drop(app.pane(1));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(app.runtime.store.getState().dialog).toMatchObject({ plan: { kind: "copy" } });
+    } finally { vi.useRealTimers(); }
   });
 
   test("Ziehen auf eine Ordnerzeile im selben Fenster: Hinweis und Hervorhebung, Ablegen nimmt diesen Ordner als Ziel; nicht auf sich selbst", async () => {

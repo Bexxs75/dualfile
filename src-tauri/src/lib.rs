@@ -487,6 +487,7 @@ pub fn run() {
             diagnostics::report_issue_url,
             diagnostics::log_frontend,
             drag_out::drag_out_set,
+            drag_out::drag_shift,
         ])
         .build(tauri::generate_context!())
         .expect("Dualfile konnte nicht gestartet werden");

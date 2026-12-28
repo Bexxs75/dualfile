@@ -1,7 +1,7 @@
-import { dragLeaveKind } from "./dragInteraction";
+import { dragLeaveKind, handleDragHover } from "./dragInteraction";
 import { FilterNameDialog } from "./FilterChips";
 import type { SavedFilter } from "../ipc/types";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { useAppState, useController, useT } from "../app/context";
 import { activeTabOf } from "../app/state";
 import { activePlace, buildPlaces, type Place } from "../state/places";
@@ -165,6 +165,13 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
   }
   function entryNode(entry: Place, inPopover = false) {
     const used = entry.space?.total ? 1 - entry.space.available / entry.space.total : null;
+    const overPlace = (event: DragEvent) => {
+      if (!state.drag || state.drag.external) return;
+      handleDragHover(event, controller.dragShift(), shift => {
+        controller.dragOverPlace(entry.key, shift, event.clientX, event.clientY);
+        return true;
+      });
+    };
     const bookmarkIndex = orderedBookmarks.findIndex(b => `bookmark:${b.path}` === entry.key);
     return <div role="none" className="sidebar-entry-wrap" key={entry.key}>
       {bookmarkIndex >= 0 && gap(bookmarkIndex)}
@@ -178,12 +185,12 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
         draggable={bookmarkIndex >= 0}
         onDragStart={event => { if (bookmarkIndex >= 0) { controller.dragEnd(); setBookmarkDrag(bookmarkIndex); event.dataTransfer?.setData("application/x-dualfile-bookmark", String(bookmarkIndex)); } }}
         onDragEnd={() => { setBookmarkDrag(null); setDropKey(null); controller.dragEnd(); }}
-        onDragEnter={event => { if (state.drag && !state.drag.external) { event.preventDefault(); controller.dragOverPlace(entry.key, event.shiftKey, event.clientX, event.clientY); } }}
+        onDragEnter={overPlace}
         onDragOver={event => {
           // Wie bisher nimmt jeder Ort jeden internen Drag an (auch Papierkorb, getrennte/nicht eingehängte/deaktivierte Orte):
           // nur so kommt das drop an und dropOnPlace zeigt seine Meldung bzw. Rückfrage.
           if (state.drag || (bookmarkDrag !== null && bookmarkIndex >= 0)) { event.preventDefault(); setDropKey(entry.key); }
-          if (state.drag && !state.drag.external) controller.dragOverPlace(entry.key, event.shiftKey, event.clientX, event.clientY);
+          overPlace(event);
         }}
         onDragLeave={event => {
           const left = dragLeaveKind(event);
@@ -191,7 +198,7 @@ export function Sidebar({ mode, width }: { mode: "hidden" | "icons" | "full"; wi
           setDropKey(null);
           controller.dragLeave(`place:${entry.key}`, left === "deferred");
         }}
-        onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropKey(null); if (bookmarkDrag !== null && bookmarkIndex >= 0) { controller.moveBookmark(bookmarkDrag, bookmarkIndex); setBookmarkDrag(null); } else controller.dropOnPlace(entry.key, event.shiftKey); }}
+        onDrop={event => { event.preventDefault(); event.stopPropagation(); setDropKey(null); if (bookmarkDrag !== null && bookmarkIndex >= 0) { controller.moveBookmark(bookmarkDrag, bookmarkIndex); setBookmarkDrag(null); } else controller.dropOnPlace(entry.key); }}
         onContextMenu={event => { event.preventDefault(); context(entry.key, event.clientX, event.clientY); }}>
         <span className="place-icon" style={entry.color ? { color: entry.color } : undefined}><Icon name={entry.icon} />
           {mode === "icons" && !inPopover && !entry.color && <small className="place-badge">{entry.badge}</small>}
