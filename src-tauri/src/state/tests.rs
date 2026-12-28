@@ -2752,6 +2752,22 @@ fn folder_size_uses_usage_rules_and_skips_network_roots() {
 }
 
 #[test]
+fn folder_size_counts_what_scans_exclude() {
+    let mut f = fixture();
+    let dir = f.dir("folder");
+    f.file("folder/plain", "1");
+    f.file("folder/node_modules/x", "22");
+    f.file("folder/repo/.git/HEAD", "333");
+    f.file("folder/.gitignore", "ignored\n");
+    f.file("folder/ignored", "4444");
+    f.state.mount_override = Some(Arc::from("1 0 0:1 / / rw - ext4 fake rw\n"));
+    let job = JobHandle::silent();
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((18, false)));
+    let modules = f.p("folder/node_modules");
+    assert_eq!(f.state.folder_size(&modules, &job).unwrap(), Some((2, false)));
+}
+
+#[test]
 fn folder_size_cancel_may_overtake_the_start() {
     let f = fixture();
     f.state.folder_size_cancel(1);

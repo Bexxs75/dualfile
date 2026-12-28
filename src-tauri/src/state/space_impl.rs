@@ -81,12 +81,10 @@ impl AppState {
             return Ok(None);
         }
         let (_, path) = self.scan_root(raw, false)?;
-        let (exclusions, _) = self.local_exclusions(std::slice::from_ref(&logical), &[])?;
+        // Everything counts, as in other file managers: the scan exclusions do not apply here.
         let result = usage::measure_usage(
             &path,
             &usage::UsageOptions {
-                logical_root: Some(logical),
-                exclusions: Some(exclusions),
                 max_entries: 1,
                 ..Default::default()
             },

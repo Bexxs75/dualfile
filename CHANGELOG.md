@@ -9,14 +9,14 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ### Added
 
-- Six new themes: Graphit, Silber, Komet, Creme, Mokka and Nebula.
-- Folder size: mark a folder with Space and Dualfile calculates its size in the background and shows it in the size column (local drives only).
+- Six new themes: Graphite, Silver, Comet, Cream, Mocha and Nebula.
+- Folder size: mark a folder with Space and Dualfile calculates its size in the background and shows it in the size column (local drives only). Everything in the folder counts, including what search and disk usage exclude.
 - Right mouse button: in the settings you can let it select entries, also by dragging. A long press then opens the context menu.
 - Search results can be copied, with F5 or by dragging them to the other pane.
 
 ### Changed
 
-- The transfer dialog shows the folder of every file.
+- The transfer dialog shows full paths instead of names, up to 100 entries.
 
 ### Fixed
 
