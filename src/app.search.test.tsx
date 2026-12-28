@@ -138,7 +138,7 @@ describe("Such-Tab", () => {
 
   test.each([["de", ["1 Treffer", "3 Treffer"]], ["en", ["1 result", "3 results"]]] as const)("Zahl: Ordner sind Treffer, keine Dateien; die Auftragsleiste nennt dieselbe Zahl (%s)", async (language, labels) => {
     for (const [i, options] of [{ name: "notizen*" }, { name: "x" }].entries()) {
-      const hit = (name: string, kind: "file" | "dir") => ({ path: `${HOME}/${name}`, kind, size: 0, modified: null, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+      const hit = (name: string, kind: "file" | "dir") => ({ identity: name, path: `${HOME}/${name}`, kind, size: 0, modified: null, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
       const hits = [hit("a", "file"), hit("b", "dir"), hit("c", "dir")].slice(0, i ? 3 : 1);
       const app = await setupApp({ left: HOME, language, wrap: api => ({ ...api, searchPage: async (id, offset, limit) => {
         const page = await api.searchPage(id, offset, limit);
@@ -537,7 +537,7 @@ describe("Such-Tab ist nur lesend", () => {
     newTab: "allowed", closeTab: "allowed", nextTab: "allowed", prevTab: "allowed", switchPane: "allowed", swapPanes: "allowed",
     refresh: "allowed", search: "allowed", toggleHidden: "allowed", terminal: "allowed",
     toggleSidebar: "allowed", toggleSidebarIcons: "allowed", focusSidebar: "allowed",
-    goBack: "blocked", goForward: "blocked", reviewCopy: "blocked", reviewMove: "blocked", copy: "blocked", move: "blocked",
+    goBack: "blocked", goForward: "blocked", reviewCopy: "allowed", reviewMove: "blocked", copy: "allowed", move: "blocked",
     rename: "blocked", multiRename: "blocked", sortRules: "blocked", pack: "blocked", compareDirs: "blocked",
     makeDir: "blocked", makeFile: "blocked", trash: "blocked", deletePermanent: "blocked", pathInput: "blocked", undo: "blocked",
   };
@@ -569,11 +569,11 @@ describe("Such-Tab ist nur lesend", () => {
     }
   });
 
-  test("Tasten: F2, F5 bis F8, Entf, Strg+M, Strg+Z, Strg+D und Miniaturen", async () => {
+  test("Tasten: F2, F6 bis F8, Entf, Strg+M, Strg+Z, Strg+D und Miniaturen", async () => {
     const { calls, wrap } = recorder();
     const app = await results("notizen*", "", { wrap });
     await app.user.click(app.row(0, "notizen.txt"));
-    for (const keys of ["{F2}", "{F5}", "{F6}", "{F7}", "{F8}", "{Delete}", "{Shift>}{Delete}{/Shift}", "{Shift>}{F5}{/Shift}", "{Shift>}{F7}{/Shift}", "{Control>}m{/Control}", "{Control>}z{/Control}", "{Control>}d{/Control}", "{Control>}l{/Control}", "{Control>}{Shift>}p{/Shift}{/Control}", "{Control>}{Shift>}[Digit2]{/Shift}{/Control}"]) {
+    for (const keys of ["{F2}", "{F6}", "{F7}", "{F8}", "{Delete}", "{Shift>}{Delete}{/Shift}", "{Shift>}{F7}{/Shift}", "{Control>}m{/Control}", "{Control>}z{/Control}", "{Control>}d{/Control}", "{Control>}l{/Control}", "{Control>}{Shift>}p{/Shift}{/Control}", "{Control>}{Shift>}[Digit2]{/Shift}{/Control}"]) {
       clearToasts(app); calls.length = 0;
       await app.user.keyboard(keys);
       expectRefused(app, calls, keys);
@@ -589,7 +589,7 @@ describe("Such-Tab ist nur lesend", () => {
     const archive = visibleEntries(state(app), 0).findIndex(e => e.name.endsWith(".tar.gz"));
     act(() => c.clickRow(0, archive, { ctrl: false, shift: false }));
     const direct: Record<string, () => unknown> = {
-      copy: () => c.openTransfer("copy", 0), move: () => c.openTransfer("move", 0), copyInto: () => c.openTransfer("copy", 0, DOCS), review: () => c.openTransfer("copy", 0, DOCS, true),
+      move: () => c.openTransfer("move", 0),
       multiRename: () => c.openMultiRename(0), pack: () => c.openPack(0), duplicate: () => c.duplicate(0),
       extract: () => c.extractArchiveFile(0), extractHere: () => c.extractArchiveFile(0, true), trash: () => c.trashSelection(), rename: () => c.openRename(),
       pin: () => c.togglePin(0), usage: () => c.openTool("usage"), thumbs: () => c.setViewMode(0, "thumbs"), size: () => c.setThumbSize(0, "l"), step: () => c.stepThumbSize(0, 1),
@@ -608,17 +608,23 @@ describe("Such-Tab ist nur lesend", () => {
     expect(c.bookmarkTarget(0)).toBeNull();
   });
 
-  test("Ziehen beginnt nicht, auch nicht auf einen Ort oder nach außen", async () => {
+  test("Ziehen kopiert nur ins andere Fenster und gibt keine Dateien nach außen", async () => {
     const { calls, wrap } = recorder();
     const app = await results("notizen*", "", { wrap });
     const row = app.row(0, "notizen.txt");
-    expect(row).toHaveAttribute("draggable", "false");
+    expect(row).toHaveAttribute("draggable", "true");
     calls.length = 0;
-    act(() => { expect(app.runtime.controller.dragStart(0, 0)).toEqual([]); });
-    act(() => app.runtime.controller.drop(1, false));
-    act(() => app.runtime.controller.dropOnPlace("home", false));
-    expect(calls).toEqual([]);
+    const c = app.runtime.controller;
+    const transfer = { setData: vi.fn(), effectAllowed: "" };
+    fireEvent.dragStart(row, { dataTransfer: transfer });
+    expect(transfer.effectAllowed).toBe("copy");
+    expect(transfer.setData.mock.calls).toEqual([["application/x-dualfile-search", "copy"]]);
+    act(() => c.dropOnPlace("home", false));
+    act(() => { c.dragStart(0, 0); c.drop(1, true); });
     expect(state(app)).toMatchObject({ drag: null, dialog: null });
+    expect(calls).not.toContain("dragOutSet");
+    await act(async () => { c.dragStart(0, 0); c.drop(1, false); });
+    expect(state(app).dialog).toMatchObject({ kind: "transfer", plan: { kind: "copy", sources: [DOCS + "/notizen.txt"] } });
   });
 
   test("das Suchergebnis ist nie Ziel: F5/F6, Ablegen von innen und außen, Packen", async () => {
@@ -648,12 +654,12 @@ describe("Such-Tab ist nur lesend", () => {
     for (const name of [/F5/, /F6/]) expect(screen.getByRole("button", { name })).toBeDisabled();
   });
 
-  test("F-Leiste: nur Ansehen und Bearbeiten sind frei", async () => {
+  test("F-Leiste: Ansehen, Bearbeiten und Kopieren sind frei", async () => {
     const app = await results("notizen*");
     const bar = screen.getByRole("toolbar", { name: "Funktionstasten" });
     const free = within(bar).getAllByRole("button").filter(b => !(b as HTMLButtonElement).disabled).map(b => b.querySelector("kbd")!.textContent);
-    expect(free).toEqual(["F3", "F4"]);
-    expect(within(bar).getByRole("button", { name: /F5/ })).toHaveAttribute("title", REASON);
+    expect(free).toEqual(["F3", "F4", "F5"]);
+    expect(within(bar).getByRole("button", { name: /F6/ })).toHaveAttribute("title", REASON);
     expect(app.names(0)).toEqual(["notizen.txt"]);
   });
 
@@ -664,7 +670,7 @@ describe("Such-Tab ist nur lesend", () => {
       const items = within(screen.getByRole("menu")).getAllByRole("menuitem");
       const free = items.filter(i => !(i as HTMLButtonElement).disabled).map(i => i.getAttribute("aria-label"));
       // „Dateien vergleichen“ erscheint nur, wenn drüben auch eine Datei gewählt ist.
-      expect(free.filter(l => l !== "Dateien vergleichen …")).toEqual(["Öffnen", "Im Ordner zeigen", "Ansehen", "Bearbeiten", "Pfad kopieren", "Eigenschaften"]);
+      expect(free.filter(l => l !== "Dateien vergleichen …")).toEqual(["Öffnen", "Im Ordner zeigen", "Ansehen", "Bearbeiten", "Kopieren", "Pfad kopieren", "Eigenschaften"]);
       for (const item of items.filter(i => (i as HTMLButtonElement).disabled)) expect(item).toHaveTextContent(REASON);
       await app.user.keyboard("{Escape}");
     }
@@ -677,7 +683,7 @@ describe("Such-Tab ist nur lesend", () => {
     await app.user.click(app.row(0, "notizen.txt"));
     const commands = createCommands(state(app), app.runtime.controller, app.runtime.controller.tr, () => {});
     const free = commands.filter(c => c.enabled(state(app)) && c.group === "actions").map(c => c.id).filter(id => !id.startsWith("theme:"));
-    expect(free.sort()).toEqual(["closeTab", "connections", "customizeToolbar", "edit", "focusSidebar", "goUp", "history", "import", "new", "newTab", "open", "quickView", "search", "selectAll", "settings", "swapPanes", "system", "terminal", "toggleHidden", "toggleSidebar", "toggleSidebarIcons", "view", "view:clear", "whatsNew", "widePane"].sort());
+    expect(free.sort()).toEqual(["copy", "closeTab", "connections", "customizeToolbar", "edit", "focusSidebar", "goUp", "history", "import", "new", "newTab", "open", "quickView", "search", "selectAll", "settings", "swapPanes", "system", "terminal", "toggleHidden", "toggleSidebar", "toggleSidebarIcons", "view", "view:clear", "whatsNew", "widePane"].sort());
     expect(commands.find(c => c.group === "tabs" && c.title.includes("Suche: notizen*"))).toBeDefined();
     await app.user.click(screen.getByRole("button", { name: "Werkzeuge" }));
     expect(screen.getByRole("menuitem", { name: /Speicherbelegung/ }).outerHTML).toContain(REASON);
@@ -691,4 +697,121 @@ describe("Such-Tab ist nur lesend", () => {
     await app.user.keyboard("{F5}");
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
+});
+
+describe("Kopieren aus Suchergebnissen", () => {
+  test.each(["never", "conflicts", "always"] as const)("gleiche Zielnamen erfordern Prüfung bei %s", async transferReview => {
+    const { wrap, calls } = recorder();
+    const app = await setupApp({ left: HOME, right: DOWNLOADS, settings: { transferReview }, wrap });
+    await app.base.makeFile(HOME, "notizen.txt");
+    await startSearch(app, "notizen.txt");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toHaveLength(2));
+    await app.user.keyboard("{Control>}a{/Control}{F5}");
+    if (transferReview !== "always") {
+      const dialog = await screen.findByRole("dialog");
+      for (const dir of [HOME, DOCS]) expect(dialog).toHaveTextContent(dir + "/notizen.txt");
+      await app.user.keyboard("{Enter}");
+    }
+    await waitFor(() => expect(state(app).dialog).toMatchObject({ review: { rows: [
+      { conflict: "duplicateTarget" }, { conflict: "duplicateTarget" },
+    ] } }));
+    expect(calls).toContain("planTransfer");
+    expect(calls.filter(c => ["duplicate", "copy", "move", "runTransfer"].includes(c))).toEqual([]);
+  });
+
+  test("nur der markierte gleichnamige Treffer wird bei Nie über den Plan kopiert", async () => {
+    const { wrap, calls, args } = recorder();
+    const app = await setupApp({ left: HOME, right: DOWNLOADS, settings: { transferReview: "never" }, wrap });
+    await app.base.makeFile(HOME, "notizen.txt");
+    await startSearch(app, "notizen.txt");
+    await app.runJobs();
+    await waitFor(() => expect(app.names(0)).toHaveLength(2));
+    const index = visibleEntries(state(app), 0).findIndex(e => e.name === DOCS + "/notizen.txt");
+    act(() => app.runtime.controller.clickRow(0, index, { ctrl: false, shift: false }));
+    await app.user.keyboard("{F5}{Enter}");
+    await app.runJobs();
+    expect(args[calls.indexOf("planTransfer")]?.[0]).toEqual([DOCS + "/notizen.txt"]);
+    expect(calls).toContain("runTransfer");
+    expect(calls).not.toContain("copy");
+    expect(app.names(1)).toContain("notizen.txt");
+  });
+
+  test.each([true, false])("Ersetzung vor dem Dialog oder bei offenem Dialog (vorher %s)", async before => {
+    const { wrap, calls } = recorder();
+    const app = await results("notizen.txt", "", { wrap });
+    await app.user.click(app.row(0, "notizen.txt"));
+    if (!before) await app.user.keyboard("{F5}");
+    await app.base.rename(DOCS + "/notizen.txt", "alt.txt");
+    await app.base.makeFile(DOCS, "notizen.txt");
+    await app.user.keyboard(before ? "{F5}" : "{Enter}");
+    expect(state(app).dialog).toBeNull();
+    expect(calls).not.toContain("runTransfer");
+    expect(calls).not.toContain("copy");
+    expect(app.names(1)).not.toContain("notizen.txt");
+  });
+});
+
+test("Umschalt+F5 und F5 zeigen samePath statt einer automatischen Kopie", async () => {
+  const { calls, wrap } = recorder();
+  const app = await results("notizen.txt", "", { right: DOCS, settings: { transferReview: "never" }, wrap });
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{Shift>}{F5}{/Shift}");
+  const same = () => expect(state(app).dialog).toMatchObject({ review: { rows: [{ conflict: "samePath" }] } });
+  await waitFor(same);
+  act(() => app.runtime.controller.closeDialog());
+  await app.user.keyboard("{F5}{Enter}");
+  await waitFor(same);
+  expect(calls).not.toContain("duplicate");
+});
+
+test("Nie: ausgeschlossene Treffer werden nicht kopiert", async () => {
+  const { calls, wrap } = recorder();
+  const app = await results("notizen.txt", "", { wrap, settings: { transferReview: "never", exclusions: {
+    useGitignore: false, builtin: [], rules: [{ id: "test", enabled: true, note: "", scope: "everywhere",
+      kind: { glob: { target: "folders", pattern: "Dokumente", ignoreCase: false } } }],
+  } } });
+  await app.user.click(app.row(0, "notizen.txt"));
+  await app.user.keyboard("{F5}{Enter}");
+  await waitFor(() => expect(state(app).dialog).toMatchObject({ review: { rows: [{ conflict: "excluded" }] } }));
+  expect(calls.filter(c => ["duplicate", "copy", "move", "runTransfer"].includes(c))).toEqual([]);
+});
+
+test("F5 entpackt Archivtreffer mit Kennung, gemischte Orte bleiben gesperrt", async () => {
+  const { calls, wrap, args } = recorder();
+  const app = await setupApp({ left: HOME, right: DOCS, wrap });
+  await openKey(app);
+  fireEvent.change(screen.getByLabelText("Dateiname"), { target: { value: "*" } });
+  await app.user.click(screen.getByLabelText("In Archiven suchen"));
+  await app.user.click(screen.getByRole("button", { name: "Suche starten" }));
+  await app.runJobs();
+  await waitFor(() => expect(app.names(0).length).toBeGreaterThan(5));
+  const entries = visibleEntries(state(app), 0);
+  const index = entries.findIndex(e => e.name.endsWith("!/README.md"));
+  expect(index).toBeGreaterThan(-1);
+  const local = entries.findIndex(e => e.name.endsWith("/notizen.txt"));
+  const c = app.runtime.controller;
+  act(() => { c.clickRow(0, index, { ctrl: false, shift: false }); c.clickRow(0, local, { ctrl: true, shift: false }); });
+  expect(screen.getByRole("button", { name: /F5/ })).toBeDisabled();
+  await app.user.keyboard("{F5}");
+  expect(state(app).dialog).toBeNull();
+  act(() => c.clickRow(0, index, { ctrl: false, shift: false }));
+  await app.user.keyboard("{F5}");
+  expect(await screen.findByRole("dialog")).toHaveAccessibleName("Entpacken");
+  await app.user.keyboard("{Enter}");
+  await app.runJobs();
+  expect(args[calls.indexOf("copy")]).toEqual([[entries[index]!.name], DOCS, undefined, { root: HOME, identities: [entries[index]!.hit!.identity] }]);
+  expect(calls).not.toContain("planTransfer");
+  expect(app.names(1)).toContain("README.md");
+});
+
+test("Kopierdialog zeigt den ganzen Ordner und die einzelne Datei mit Pfad", async () => {
+  const app = await results("Dokumente;*.txt", "", { right: HOME + "/Bilder" });
+  await app.user.keyboard("{Control>}a{/Control}{F5}");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(DOCS);
+  expect(dialog).toHaveTextContent(DOWNLOADS + "/Datei1.txt");
+  expect(dialog).not.toHaveTextContent(DOCS + "/notizen.txt");
+  const plan = state(app).dialog;
+  expect(plan?.kind === "transfer" && plan.plan.sources).toContain(DOCS);
 });

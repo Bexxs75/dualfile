@@ -1,9 +1,12 @@
 import type { CoreEvent, DeletePlan, Entry, JobState, JobStatus } from "../ipc/types";
 import type { TranslationKey, TranslationParams } from "../i18n";
-import { isArchivePath, joinPath, normalizePath } from "./paths";
+import { entryLabel } from "./fileGroup";
+import { entryPath, selectedSources } from "./selection";
+import { baseName, isArchivePath, isSearchPath, normalizePath, parentPath, parseArchivePath } from "./paths";
 
 /** Das, was ein Fenster für eine Operation preisgibt (kein Zugriff auf den Fensterzustand nötig). */
 export interface PaneSnapshot {
+  searchRoot?: string;
   path: string;
   entries: readonly Entry[];
   selected: ReadonlySet<string>;
@@ -14,6 +17,9 @@ export type OperationKind = "copy" | "move";
 
 /** Beschreibung für den Bestätigungsdialog von F5/F6. */
 export interface OperationPlan {
+  search?: import("../ipc/types").SearchSources;
+  /** Dropped by another program: the sources may come from several folders, so the job asks about each conflict itself. */
+  external?: true;
   kind: OperationKind;
   /** Absolute Quellpfade, in Listenreihenfolge. */
   sources: string[];
@@ -34,30 +40,35 @@ export interface OperationPlan {
   archiveName?: string;
 }
 
-/**
- * Wählt die Quellen: Markierung, sonst der Fokuseintrag. ".." wird nie genommen; steht der Fokus
- * auf ".." und nichts ist markiert, gibt es nichts zu tun (null). Das Ziel ist per Konstruktion der
- * Pfad des *anderen* Fensters – der Aufrufer übergibt hier `sourcePane` und `targetPane`.
- */
+export function searchCopyBlock(entries: readonly Entry[]): TranslationKey | null {
+  const archives = new Set(entries.map(e => parseArchivePath(e.name)?.outer));
+  if (archives.size > 1) return "search.mixed";
+  if (!archives.has(undefined) && new Set(entries.map(entryLabel)).size !== entries.length) return "search.archiveNames";
+  return null;
+}
+
 export function planOperation(kind: OperationKind, sourcePane: PaneSnapshot, targetPane: PaneSnapshot): OperationPlan | null {
-  const marked = sourcePane.entries.filter((entry) => entry.name !== ".." && sourcePane.selected.has(entry.name));
-  const focused = sourcePane.entries[sourcePane.focus];
-  const chosen = sourcePane.selected.size > 0 ? marked : focused && focused.name !== ".." ? [focused] : [];
+  const chosen = selectedSources(sourcePane);
   if (chosen.length === 0) return null;
+  const search = isSearchPath(sourcePane.path);
+  if (search && (kind !== "copy" || !sourcePane.searchRoot || searchCopyBlock(chosen))) return null;
+  const sources = chosen.map(entry => entryPath(sourcePane.path, entry));
+  const destination = normalizePath(targetPane.path);
   const files = chosen.filter((entry) => entry.kind !== "dir");
   const folders = chosen.length - files.length;
   return {
     kind,
-    sources: chosen.map((entry) => joinPath(sourcePane.path, entry.name)),
-    sourceNames: chosen.map((entry) => entry.name),
-    destination: normalizePath(targetPane.path),
+    sources,
+    ...(search && { search: { root: sourcePane.searchRoot!, identities: chosen.map(e => e.hit?.identity ?? "") } }),
+    sourceNames: chosen.map(entryLabel),
+    destination,
     count: chosen.length,
     fileCount: files.length,
     folderCount: folders,
     bytes: files.reduce((sum, entry) => sum + entry.size, 0),
     bytesIncomplete: folders > 0,
-    sameFolder: normalizePath(sourcePane.path) === normalizePath(targetPane.path),
-    extract: kind === "copy" && isArchivePath(sourcePane.path),
+    sameFolder: sources.every(path => parentPath(path) === destination),
+    extract: kind === "copy" && sources.every(isArchivePath),
   };
 }
 
@@ -68,15 +79,15 @@ export function planPaths(kind: OperationKind, sources: readonly string[], desti
   return {
     kind,
     sources: [...sources],
-    sourceNames: sources.map((path) => path.slice(path.lastIndexOf("/") + 1)),
+    sourceNames: sources.map(baseName),
     destination: dest,
     count: sources.length,
     fileCount: sources.length,
     folderCount: 0,
     bytes: 0,
     bytesIncomplete: true,
-    sameFolder: sources.every((path) => normalizePath(path.slice(0, path.lastIndexOf("/")) || "/") === dest),
-    extract: false,
+    sameFolder: sources.every((path) => parentPath(path) === dest),
+    extract: kind === "copy" && sources.every(isArchivePath),
   };
 }
 
@@ -86,11 +97,11 @@ export const planMove = (source: PaneSnapshot, target: PaneSnapshot): OperationP
   planOperation("move", source, target);
 
 /** Ziel im Dialog ändern. Leer wird abgelehnt (null); `sameFolder` zieht mit. */
-export function withDestination(plan: OperationPlan, destination: string, sourceFolder: string): OperationPlan | null {
+export function withDestination(plan: OperationPlan, destination: string): OperationPlan | null {
   if (destination.trim() === "") return null;
   // A folder name may end with a space ("/tmp/Ziel " is not "/tmp/Ziel"), so the path is used as shown.
   const norm = normalizePath(destination);
-  return { ...plan, destination: norm, sameFolder: norm === normalizePath(sourceFolder) };
+  return { ...plan, destination: norm, sameFolder: plan.sources.every(path => parentPath(path) === norm) };
 }
 
 // --- Auftragsliste ---------------------------------------------------------------------------

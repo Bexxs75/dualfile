@@ -7,7 +7,9 @@ import type { TranslationKey, TranslationParams } from "../i18n";
 import type { Command } from "../state/keymap";
 import { baseName, isSearchPath, isTrashPath, parentPath, parseRemotePath } from "../state/paths";
 import * as tabs from "../state/tabs";
-import { activeTabOf, type Action, type AppState, type SearchSession, type WinIdx } from "./state";
+import { selectedSources } from "../state/selection";
+import { searchCopyBlock } from "../state/operations";
+import { activeTabOf, visibleEntries, type Action, type AppState, type SearchSession, type WinIdx } from "./state";
 
 /**
  * Befehle, die in einem Such-Tab laufen: ansehen, markieren und alles, was die Treffer nicht
@@ -17,11 +19,16 @@ export const SEARCH_COMMANDS: ReadonlySet<string> = new Set<Command>([
   "moveUp", "moveDown", "moveLeft", "moveRight", "extendLeft", "extendRight", "home", "end", "pageUp", "pageDown",
   "extendUp", "extendDown", "extendHome", "extendEnd", "extendPageUp", "extendPageDown",
   "toggleSelection", "selectByPattern", "deselectByPattern", "invertSelection", "selectAll", "escape",
-  "open", "goUp", "view", "edit", "quickView", "widePane", "compareFiles", "refresh", "search",
+  "copy", "reviewCopy", "open", "goUp", "view", "edit", "quickView", "widePane", "compareFiles", "refresh", "search",
   "newTab", "closeTab", "nextTab", "prevTab", "switchPane", "swapPanes", "toggleHidden", "terminal",
   "toggleSidebar", "toggleSidebarIcons", "focusSidebar",
   "bookmark1", "bookmark2", "bookmark3", "bookmark4", "bookmark5", "bookmark6", "bookmark7", "bookmark8", "bookmark9",
 ]);
+
+export function copyBlock(state: AppState, w: WinIdx): TranslationKey | null {
+  const { path, selection } = activeTabOf(state, w);
+  return isSearchPath(path) ? searchCopyBlock(selectedSources({ path, ...selection, entries: visibleEntries(state, w) })) : null;
+}
 
 /** Warum an diesem Ort nicht gesucht werden kann; `null`, wenn es geht. */
 export function searchBlock(path: string): TranslationKey | null {
@@ -43,9 +50,9 @@ export function searchLabel(session: SearchSession | undefined, tr: SearchDeps["
   return `${tr("search.tab")}: ${name || (text ? tr("search.quoted", { text }) : "")}`;
 }
 
-const toEntry = ({ path, kind, size, modified, line, excerpt, matchStart, matchLen }: SearchHit): Entry => ({
+const toEntry = ({ identity, path, kind, size, modified, line, excerpt, matchStart, matchLen }: SearchHit): Entry => ({
   name: path, kind, size, modified, mode: null, hidden: false, linkTarget: null, brokenLink: false, error: null,
-  hit: { label: baseName(path), dir: parentPath(path), line, excerpt, matchStart, matchLen },
+  hit: { identity, label: baseName(path), dir: parentPath(path), line, excerpt, matchStart, matchLen },
 });
 
 interface SearchRun {

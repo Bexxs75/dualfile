@@ -136,6 +136,18 @@ describe("F5 / F6 Kopieren und Verschieben", () => {
     await waitFor(() => expect(app.names(1)).toContain("notizen.txt"));
   });
 
+  test("F6 verschiebt auch ohne Prüfung (transferReview „never“) und kopiert nicht nur", async () => {
+    const app = await setupApp({ left: DOCS, right: DOWNLOADS, settings: { transferReview: "never" } });
+    const move = vi.spyOn(app.api, "move"), copy = vi.spyOn(app.api, "copy");
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{F6}{Enter}");
+    await app.runJobs();
+    expect(move).toHaveBeenCalledWith([`${DOCS}/notizen.txt`], DOWNLOADS);
+    expect(copy).not.toHaveBeenCalled();
+    await waitFor(() => expect(app.names(0)).not.toContain("notizen.txt"));
+    await waitFor(() => expect(app.names(1)).toContain("notizen.txt"));
+  });
+
   test("Konflikt: Standardknopf ist Überspringen, ohne Antwort wird nichts überschrieben", async () => {
     const app = await conflictSetup();
     const dlg = app.alertDialog();
@@ -296,6 +308,16 @@ describe("Dateien von außen ablegen", () => {
     act(() => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
     expect(app.runtime.store.getState().dialog).toBeNull();
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+  });
+
+  test("Ablegen von außen nimmt Dateien aus mehreren Ordnern und fragt bei Konflikten einzeln", async () => {
+    const app = await setupApp({ left: HOME, right: DOWNLOADS });
+    await app.base.makeFile(HOME, "Datei1.txt");
+    act(() => app.runtime.controller.dropPaths([`${DOCS}/notizen.txt`, `${HOME}/Datei1.txt`], DOWNLOADS));
+    await app.user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Kopieren" }));
+    await app.runJobs();
+    expect(app.names(1)).toContain("notizen.txt");
+    expect(app.alertDialog()).toHaveTextContent("Datei1.txt");
   });
 
   test("Ablegen in einem Archiv wird abgelehnt", async () => {

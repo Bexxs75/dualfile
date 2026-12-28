@@ -86,12 +86,12 @@ describe("planCopy / planMove", () => {
   });
   it("erlaubt, das Ziel im Dialog zu ändern, und lehnt leeres Ziel ab", () => {
     const plan = planCopy(pane(), other)!;
-    const changed = withDestination(plan, "/neu/ziel/", "/home/a")!;
+    const changed = withDestination(plan, "/neu/ziel/")!;
     expect(changed.destination).toBe("/neu/ziel");
     expect(changed.sources).toEqual(plan.sources);
-    expect(withDestination(plan, "/home/a", "/home/a")!.sameFolder).toBe(true);
-    expect(withDestination(plan, "  ", "/home/a")).toBeNull();
-    expect(withDestination(plan, "/tmp/Ziel ", "/tmp/Ziel")).toMatchObject({ destination: "/tmp/Ziel ", sameFolder: false });
+    expect(withDestination(plan, "/home/a")!.sameFolder).toBe(true);
+    expect(withDestination(plan, "  ")).toBeNull();
+    expect(withDestination(plan, "/tmp/Ziel ")).toMatchObject({ destination: "/tmp/Ziel ", sameFolder: false });
   });
 });
 
@@ -247,5 +247,37 @@ describe("Auftragsnamen und Fehlergründe aus i18n", () => {
     expect(failureReason({ path: "/p", message: "… ausgetauscht", kind: "changedSincePlan" }, en)).toBe("The entry changed since it was planned and was not deleted: /p");
     // Ein roher I/O-Fehler behält weiterhin den Kerntext (dynamische OS-Meldung).
     expect(failureReason({ path: "/p", message: "Lesen fehlgeschlagen für /p", kind: "io" }, en)).toBe("Lesen fehlgeschlagen für /p");
+  });
+});
+
+describe("Suchauswahl", () => {
+  const hit = (path: string, kind: Entry["kind"] = "file") => e(path, { kind, hit: {
+    identity: "id:" + path, dir: path.slice(0, path.lastIndexOf("/")), label: path.split("/").at(-1)!,
+    line: null, excerpt: null, matchStart: 0, matchLen: 0,
+  } });
+  const results = (...entries: Entry[]) => pane({ path: "search:1", searchRoot: "/d", entries, selected: new Set(entries.map(e => e.name)) });
+  it("ein gewählter Ordner ersetzt nur seine eigenen Nachfahren", () => {
+    const source = results(hit("/d/sub/a/b"), hit("/d/sub", "dir"), hit("/d/sub2/b"));
+    expect(planCopy(source, other)).toMatchObject({
+      sources: ["/d/sub", "/d/sub2/b"], sourceNames: ["sub", "b"], count: 2, folderCount: 1,
+      search: { root: "/d", identities: ["id:/d/sub", "id:/d/sub2/b"] },
+    });
+    expect(planMove(source, other)).toBeNull();
+  });
+  it("entpackt nur aus demselben Archiv mit eindeutigen Zielnamen", () => {
+    const a = hit("archive:/d/a.zip!/sub/x");
+    expect(planCopy(results(a, hit("archive:/d/a.zip!/y")), other)?.extract).toBe(true);
+    for (const otherHit of [hit("/d/y"), hit("archive:/d/b.zip!/y"), hit("archive:/d/a.zip!/x")]) {
+      expect(planCopy(results(a, otherHit), other)).toBeNull();
+      expect(planCopy(results(otherHit, a), other)).toBeNull();
+    }
+  });
+  it("prüft den Zielordner für jede Quelle in beiden Reihenfolgen", () => {
+    const entries = [hit("/d/a"), hit("/d/sub/b")];
+    for (const selection of [results(...entries), results(...entries.reverse())]) {
+      const plan = planCopy(selection, pane({ path: "/d" }))!;
+      expect(plan.sameFolder).toBe(false);
+      expect(withDestination(plan, "/d/sub")?.sameFolder).toBe(false);
+    }
   });
 });

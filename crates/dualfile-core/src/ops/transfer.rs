@@ -15,45 +15,64 @@ struct Stamp {
     local: Option<(u64, u64, i64, i64)>,
 }
 
+fn local_id(path: &VPath) -> Option<(u64, u64, i64, i64)> {
+    let m = std::fs::symlink_metadata(path.path()).ok()?;
+    Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
+impl Stamp {
+    fn from_entry(path: &VPath, entry: &Entry) -> Option<Self> {
+        let mut host = path;
+        while let Some(outer) = host.outer() {
+            host = outer;
+        }
+        let local = if host.scheme() == Scheme::Local {
+            Some(local_id(host)?)
+        } else {
+            None
+        };
+        Some(Self {
+            kind: entry.kind,
+            size: entry.size,
+            modified: entry.modified,
+            link: entry.link_target.clone(),
+            local,
+        })
+    }
+
+    fn identity(&self, path: &VPath) -> String {
+        let data = format!(
+            "{path:?}/{:?}/{}/{:?}/{:?}/{:?}",
+            self.kind, self.size, self.modified, self.local, self.link
+        );
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+}
+
+/// Opaque to the UI. An unreadable identity can never pass the transfer check.
+pub fn search_identity(path: &VPath, entry: &Entry) -> String {
+    Stamp::from_entry(path, entry).map_or_else(String::new, |s| s.identity(path))
+}
+
+pub fn matches_search(vfs: &dyn Vfs, path: &VPath, expected: &str) -> bool {
+    stamp(vfs, path).is_some_and(|s| s.identity(path) == expected)
+}
+
 fn stamp(vfs: &dyn Vfs, path: &VPath) -> Option<Stamp> {
     let entry = vfs.stat(path).ok()?;
     if entry.error.is_some() {
         return None;
     }
-    let local = if path.scheme() == Scheme::Local {
-        let m = std::fs::symlink_metadata(path.path()).ok()?;
-        Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
-    } else {
-        None
-    };
-    Some(Stamp {
-        kind: entry.kind,
-        size: entry.size,
-        modified: entry.modified,
-        link: entry.link_target,
-        local,
-    })
+    Stamp::from_entry(path, &entry)
 }
 
 fn marked(vfs: &dyn Vfs, dir: &VPath, set: &ExclusionSet, root: &ScanRoot) -> bool {
     set.literal_marker(root, |name| {
         dir.join(name).is_ok_and(|path| vfs.stat(&path).is_ok())
     })
-}
-
-// A rule file that exists but cannot be read safely is not an empty rule file.
-fn load_ignore(dir: &Path, tally: &mut ExclusionTally, files: &mut Vec<IgnoreFile>) -> bool {
-    match std::fs::symlink_metadata(dir.join(".gitignore")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-        Ok(meta) if meta.is_file() => {
-            let Some(file) = IgnoreFile::read(dir, tally) else {
-                return false;
-            };
-            files.push(file);
-            !tally.gitignore_truncated
-        }
-        _ => false,
-    }
 }
 
 #[derive(serde::Serialize)]
@@ -85,6 +104,59 @@ fn free_space(vfs: &dyn Vfs, path: &VPath) -> Option<u64> {
     vfs.space_free(path).map(|s| s.available)
 }
 
+/// Search never follows directory links. Reject substituted ancestors even if
+/// the leaf is a hard link to the original file.
+pub fn below(root: &VPath, source: &VPath) -> bool {
+    let Ok(rel) = source.path().strip_prefix(root.path()) else {
+        return false;
+    };
+    if rel.as_os_str().is_empty() {
+        return false;
+    }
+    root.scheme() != Scheme::Local
+        || rel
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+            .all(|p| std::fs::symlink_metadata(root.path().join(p)).is_ok_and(|m| m.is_dir()))
+}
+
+struct Ancestors {
+    blocked: HashMap<VPath, bool>,
+    files: HashMap<std::path::PathBuf, Option<Arc<IgnoreFile>>>,
+    tally: ExclusionTally,
+}
+impl Ancestors {
+    // Cache missing files too. An unreadable rule file must never count as empty.
+    fn append_ignore(&mut self, dir: &Path, files: &mut Vec<Arc<IgnoreFile>>) -> bool {
+        if !self.files.contains_key(dir) {
+            let file = match std::fs::symlink_metadata(dir.join(".gitignore")) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Ok(meta) if meta.is_file() => {
+                    let Some(file) = IgnoreFile::read(dir, &mut self.tally) else {
+                        return false;
+                    };
+                    Some(Arc::new(file))
+                }
+                _ => return false,
+            };
+            self.files.insert(dir.into(), file);
+        }
+        if let Some(Some(file)) = self.files.get(dir) {
+            files.push(file.clone());
+        }
+        !self.tally.gitignore_truncated
+    }
+
+    fn new(set: &ExclusionSet) -> Self {
+        Self {
+            blocked: HashMap::new(),
+            files: HashMap::new(),
+            tally: set.tally(),
+        }
+    }
+}
+
 pub struct Plan {
     pub rows: Vec<Row>,
     pub destination: VPath,
@@ -93,12 +165,13 @@ pub struct Plan {
     pub verify: VerifyMode,
     pub available: Option<u64>,
     parent: Option<Stamp>,
+    search_root: Option<VPath>,
     profile: NameProfile,
     roots: [ScanRoot; 2],
 }
 
 impl Plan {
-    // All sources belong to one pane. The caller validates this before constructing the roots.
+    // Search plans are bound to their root and identities before being issued.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         sv: &dyn Vfs,
@@ -113,6 +186,7 @@ impl Plan {
         let (settings, roots) = rules;
         let mut plan = Self {
             rows: Vec::new(),
+            search_root: None,
             parent: stamp(dv, &destination),
             available: free_space(dv, &destination),
             destination,
@@ -186,6 +260,112 @@ impl Plan {
         }
         plan.summarize();
         plan
+    }
+
+    pub fn bind_search(
+        &mut self,
+        root: VPath,
+        expected: &[String],
+        sv: &dyn Vfs,
+        dv: &dyn Vfs,
+        settings: &ExclusionSettings,
+    ) -> bool {
+        if self.moving
+            || root.scheme() != Scheme::Local
+            || self.rows.len() != expected.len()
+            || self.rows.iter().zip(expected).any(|(row, id)| {
+                row.source.scheme() != Scheme::Local
+                    || !below(&root, &row.source)
+                    || row
+                        .original
+                        .as_ref()
+                        .is_none_or(|s| s.identity(&row.source) != *id)
+            })
+        {
+            return false;
+        }
+        self.search_root = Some(root);
+        let set = ExclusionSet::compile(settings, &self.roots).0;
+        let mut cache = Ancestors::new(&set);
+        let job = JobHandle::silent();
+        let target_blocked = marked(dv, &self.destination, &set, &self.roots[1]);
+        for i in 0..self.rows.len() {
+            let row = &self.rows[i];
+            let protected =
+                target_blocked || self.search_excluded(row, sv, &set, settings, &job, &mut cache);
+            self.rows[i].protected = protected;
+            self.rows[i].observed = self.check(&self.rows[i], dv, &set);
+        }
+        self.summarize();
+        true
+    }
+
+    fn search_excluded(
+        &self,
+        row: &Row,
+        sv: &dyn Vfs,
+        set: &ExclusionSet,
+        settings: &ExclusionSettings,
+        job: &JobHandle,
+        cache: &mut Ancestors,
+    ) -> bool {
+        let Some(root) = &self.search_root else {
+            return false;
+        };
+        if !below(root, &row.source) {
+            return true;
+        }
+        let base = root.path();
+        let mut dir = root.clone();
+        let mut files = Vec::new();
+        let mut parts = row
+            .source
+            .path()
+            .strip_prefix(base)
+            .unwrap()
+            .iter()
+            .peekable();
+        loop {
+            let rel = dir.path().strip_prefix(base).unwrap();
+            let blocked = cache.blocked.entry(dir.clone()).or_insert_with(|| {
+                let name = if rel.as_os_str().is_empty() {
+                    base.file_name().map(Path::new).unwrap_or(rel)
+                } else {
+                    rel
+                };
+                set.entry(&self.roots[0], name, true).is_some()
+                    || sv
+                        .list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
+                        .map_or(true, |entries| {
+                            set.marker(
+                                &self.roots[0].join(rel),
+                                entries.iter().map(|e| e.name.as_str()),
+                            )
+                            .is_some()
+                        })
+            });
+            if *blocked || (settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files))
+            {
+                return true;
+            }
+            let Some(name) = parts.next() else {
+                return false;
+            };
+            let Some(child) = name.to_str().and_then(|n| dir.join(n).ok()) else {
+                return true;
+            };
+            let folder = parts.peek().is_some() || row.kind == "dir";
+            if set.entry(&self.roots[0], &rel.join(name), folder).is_some()
+                || IgnoreFile::matching(files.iter().map(AsRef::as_ref), child.path(), folder)
+                    .is_some()
+            {
+                return true;
+            }
+            if !folder {
+                return false;
+            }
+            dir = child;
+        }
     }
 
     pub fn edit(
@@ -270,9 +450,10 @@ impl Plan {
         if dir && !same_parent && source_destination_error(src, &self.destination).is_some() {
             return Some("insideSource");
         }
-        if set
-            .entry(&self.roots[0], Path::new(src.path().file_name()?), dir)
-            .is_some()
+        if self.search_root.is_none()
+            && set
+                .entry(&self.roots[0], Path::new(src.path().file_name()?), dir)
+                .is_some()
             || set
                 .entry(&self.roots[1], Path::new(&row.name), dir)
                 .is_some()
@@ -340,9 +521,11 @@ impl Plan {
         let Some(parent) = self.rows.first().and_then(|row| row.source.parent()) else {
             return report;
         };
+        let mut cache = Ancestors::new(&set);
         let blocked = [(sv, &parent), (dv, &self.destination)]
             .into_iter()
             .zip(&self.roots)
+            .skip(usize::from(self.search_root.is_some()))
             .find_map(|((vfs, path), root)| {
                 if path
                     .path()
@@ -363,6 +546,10 @@ impl Plan {
                 report.cancelled = true;
                 break;
             }
+            if self.search_root.is_none() {
+                // Read the rules afresh, and let no row use up the rule budget of the next.
+                cache = Ancestors::new(&set);
+            }
             let src = &row.source;
             let skip = |r: &mut OpReport, code: &str| {
                 r.skipped.push(src.clone());
@@ -375,6 +562,10 @@ impl Plan {
             }
             if dv.is_read_only() || (self.moving && sv.is_read_only()) || !self.parent_matches(dv) {
                 skip(&mut report, "targetChanged");
+                continue;
+            }
+            if self.search_excluded(row, sv, &set, settings, &job, &mut cache) {
+                skip(&mut report, "excluded");
                 continue;
             }
             if stamp(sv, src) != row.original {
@@ -412,7 +603,7 @@ impl Plan {
                 skip(&mut report, "targetUnverified");
                 continue;
             }
-            if self.excluded(row, &scan, &set, settings, &job) {
+            if self.excluded(row, &scan, &set, settings, &job, &mut cache) {
                 skip(&mut report, "excluded");
                 continue;
             }
@@ -559,28 +750,43 @@ impl Plan {
         set: &ExclusionSet,
         settings: &ExclusionSettings,
         job: &JobHandle,
+        cache: &mut Ancestors,
     ) -> bool {
         let Some(parent) = row.source.parent() else {
             return true;
         };
-        let mut tally = set.tally();
         let mut ignores = Vec::new();
+        let ignored = |files: &[Arc<IgnoreFile>], path: &Path, dir| {
+            IgnoreFile::matching(files.iter().map(AsRef::as_ref), path, dir).is_some()
+        };
+        let mut source_len = 0;
         if settings.use_gitignore {
-            for path in [&parent, &self.destination] {
-                if path.scheme() == Scheme::Local
-                    && !load_ignore(path.path(), &mut tally, &mut ignores)
-                {
-                    return true;
+            if parent.scheme() == Scheme::Local {
+                let root = self.search_root.as_ref().unwrap_or(&parent);
+                let ancestors = parent
+                    .path()
+                    .ancestors()
+                    .take_while(|p| p.starts_with(root.path()))
+                    .collect::<Vec<_>>();
+                for ancestor in ancestors.into_iter().rev() {
+                    if !cache.append_ignore(ancestor, &mut ignores) {
+                        return true;
+                    }
                 }
             }
-            if tally.gitignore_truncated
-                || IgnoreFile::hit(&ignores, row.source.path(), row.kind == "dir").is_some()
-                || IgnoreFile::hit(
+            source_len = ignores.len();
+            if self.destination.scheme() == Scheme::Local
+                && !cache.append_ignore(self.destination.path(), &mut ignores)
+            {
+                return true;
+            }
+            // One side can lie inside the other, so both rule sets apply to both paths.
+            if ignored(&ignores, row.source.path(), row.kind == "dir")
+                || ignored(
                     &ignores,
                     &self.destination.path().join(&row.name),
                     row.kind == "dir",
                 )
-                .is_some()
             {
                 return true;
             }
@@ -590,7 +796,10 @@ impl Plan {
             let Ok(rel) = dir.path().strip_prefix(row.source.path()) else {
                 return true;
             };
-            let Ok(from) = dir.path().strip_prefix(parent.path()) else {
+            let Ok(from) = dir
+                .path()
+                .strip_prefix(self.search_root.as_ref().unwrap_or(&parent).path())
+            else {
                 return true;
             };
             let to = Path::new(&row.name).join(rel);
@@ -618,23 +827,32 @@ impl Plan {
                         .take_while(|a| *a != parent.path())
                         .collect::<Vec<_>>();
                     for ancestor in ancestors.into_iter().rev() {
-                        if !load_ignore(ancestor, &mut tally, &mut ignores) {
+                        if !cache.append_ignore(ancestor, &mut ignores) {
                             return true;
                         }
                     }
                 }
-                if tally.gitignore_truncated
-                    || children.iter().any(|c| {
-                        let folder = c.kind == Some(EntryKind::Dir);
-                        IgnoreFile::hit(&ignores, &dir.path().join(&c.name), folder).is_some()
-                            || IgnoreFile::hit(
-                                &ignores[..base_len],
-                                &self.destination.path().join(&to).join(&c.name),
+                if children.iter().any(|c| {
+                    let folder = c.kind == Some(EntryKind::Dir);
+                    let source = dir.path().join(&c.name);
+                    ignored(&ignores, &source, folder)
+                        // A negation at the destination must not lift a rule below the search root.
+                        || (self.search_root.is_some()
+                            && IgnoreFile::matching(
+                                ignores[..source_len]
+                                    .iter()
+                                    .chain(&ignores[base_len..])
+                                    .map(AsRef::as_ref),
+                                &source,
                                 folder,
                             )
-                            .is_some()
-                    })
-                {
+                            .is_some())
+                        || ignored(
+                            &ignores[..base_len],
+                            &self.destination.path().join(&to).join(&c.name),
+                            folder,
+                        )
+                }) {
                     return true;
                 }
             }
@@ -675,6 +893,109 @@ mod tests {
             &JobHandle::silent(),
         )
     }
+    #[test]
+    fn search_checks_ancestors_again_at_execution() {
+        use crate::exclude::{ExclusionRule, ExclusionScope, RuleKind, Target};
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        fs::create_dir_all(base.join("a/b/c")).unwrap();
+        fs::create_dir(base.join("out")).unwrap();
+        fs::write(base.join("a/b/c/hit"), "data").unwrap();
+        let make = |settings: &ExclusionSettings| {
+            let mut p = plan(base, &["a/b/c/hit"], "out", false);
+            let path = &p.rows[0].source;
+            let ids = [search_identity(path, &LocalVfs.stat(path).unwrap())];
+            assert!(p.bind_search(
+                VPath::local(base).unwrap(),
+                &ids,
+                &LocalVfs,
+                &LocalVfs,
+                settings
+            ));
+            p
+        };
+        let mut settings = ExclusionSettings {
+            use_gitignore: true,
+            ..Default::default()
+        };
+        let clean = make(&settings);
+        assert_eq!(clean.rows[0].conflict, None);
+        let blocked = |settings: &ExclusionSettings| {
+            assert_eq!(make(settings).rows[0].conflict, Some("excluded"));
+            let report = clean.run(&LocalVfs, &LocalVfs, settings, &JobHandle::silent());
+            assert_eq!(report.warnings[0].1, "excluded");
+            assert!(!base.join("out/hit").exists());
+        };
+        for (marker, content) in [("a/.git", ""), ("a/.gitignore", "b/c/hit")] {
+            fs::write(base.join(marker), content).unwrap();
+            blocked(&settings);
+            fs::remove_file(base.join(marker)).unwrap();
+        }
+        for pattern in ["a", "a/b", "a/b/c/hit"] {
+            settings.rules = vec![ExclusionRule {
+                id: "test".into(),
+                enabled: true,
+                scope: ExclusionScope::Everywhere,
+                kind: RuleKind::Glob {
+                    pattern: pattern.into(),
+                    target: Target::Both,
+                    ignore_case: false,
+                },
+                note: String::new(),
+            }];
+            blocked(&settings);
+        }
+        settings.rules.clear();
+        let report = clean.run(&LocalVfs, &LocalVfs, &settings, &JobHandle::silent());
+        assert_eq!(report.done.len(), 1);
+        assert_eq!(fs::read_to_string(base.join("out/hit")).unwrap(), "data");
+    }
+
+    #[test]
+    fn ignore_rules_of_both_folders_cover_both_paths() {
+        let settings = ExclusionSettings {
+            use_gitignore: true,
+            ..Default::default()
+        };
+        for (source, target, rule) in [("hit", "out", "out/hit"), ("sub/hit", "", "sub/hit")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path();
+            fs::create_dir(base.join("out")).unwrap();
+            fs::create_dir(base.join("sub")).unwrap();
+            fs::write(base.join(source), "data").unwrap();
+            fs::write(base.join(".gitignore"), rule).unwrap();
+            let report = plan(base, &[source], target, false).run(
+                &LocalVfs,
+                &LocalVfs,
+                &settings,
+                &JobHandle::silent(),
+            );
+            assert_eq!(report.warnings[0].1, "excluded", "{rule}");
+        }
+    }
+
+    #[test]
+    fn one_oversized_ignore_file_blocks_only_its_own_row() {
+        let settings = ExclusionSettings {
+            use_gitignore: true,
+            ..Default::default()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        for dir in ["a", "b", "out"] {
+            fs::create_dir(base.join(dir)).unwrap();
+        }
+        fs::write(base.join("a/.gitignore"), "x\n".repeat(3000)).unwrap();
+        let report = plan(base, &["a", "b"], "out", false).run(
+            &LocalVfs,
+            &LocalVfs,
+            &settings,
+            &JobHandle::silent(),
+        );
+        assert_eq!(report.skipped.len(), 1);
+        assert!(base.join("out/b").is_dir());
+    }
+
     #[test]
     fn exclusions_are_rechecked_before_writes() {
         let temp = tempfile::tempdir().unwrap();

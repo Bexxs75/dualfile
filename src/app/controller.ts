@@ -40,7 +40,7 @@ import { forgetView, rememberView, rememberedView, stepSize, viewKey, type ViewM
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
 import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
-import { createSearchFeature, realFolder, SEARCH_COMMANDS } from "./search";
+import { copyBlock, createSearchFeature, realFolder, SEARCH_COMMANDS } from "./search";
 import { createTrashFeature } from "./trash";
 import type { Store } from "./store";
 import {
@@ -269,7 +269,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const remoteConnected = (id: string): boolean => get().connections.some(e => e.connected && (e.profile.id === id || e.connectionId === id));
   /** Was das Ablegen auf einem Ort bewirkt: Meldung (abgelehnt), Papierkorb-Rückfrage oder Transfer in den Pfad. */
   function placeDropTarget(key: string, place: import("../state/places").Place, from: WinIdx): { block: TranslationKey } | { trash: true } | { path: string } {
-    if (key.startsWith("trash:")) return inArchive(from) || parseRemotePath(activeTabOf(get(), from).path) ? { block: "error.readOnly" } : { trash: true };
+    if (key.startsWith("trash:")) return lockedFolder(from) || parseRemotePath(activeTabOf(get(), from).path) ? { block: "error.readOnly" } : { trash: true };
     if (place.state === "disconnected") return { block: "sidebar.dropConnect" };
     if (place.state === "unmounted" || place.disabled || !place.path) return { block: "sidebar.dropMount" };
     if (isArchivePath(place.path) || place.readOnly || readOnlyPlace(place.path)) return { block: "error.readOnly" };
@@ -279,7 +279,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   function dropOnPlace(key: string, shift: boolean) {
     const drag = get().drag; finishDrop();
-    if (!drag) return;
+    if (!drag || internal?.search || refuseInSearch(drag.from)) return;
     const place = findPlace(key);
     if (!place) return;
     const target = placeDropTarget(key, place, drag.from);
@@ -310,7 +310,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   function pinDraggedBookmark(index: number) {
     const drag = get().drag; finishDrop();
-    if (!drag) return;
+    if (!drag || internal?.search || refuseInSearch(drag.from)) return;
     const plan = planOperation("copy", snapshot(drag.from), snapshot(otherWindow(drag.from)));
     if (!plan || plan.count !== 1 || plan.folderCount !== 1) { toast(tr("sidebar.pinFolder"), "error"); return; }
     const path = plan.sources[0]!;
@@ -564,20 +564,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function snapshot(w: WinIdx): PaneSnapshot {
     const tab = activeTabOf(get(), w);
-    return { path: tab.path, entries: entriesOf(w), selected: tab.selection.selected, focus: tab.selection.focus };
+    return { path: tab.path, searchRoot: get().searches[tab.path]?.root, entries: entriesOf(w), selected: tab.selection.selected, focus: tab.selection.focus };
   }
 
   /** Namen der Einträge, auf die eine Operation wirkt: Markierung, sonst Fokus; nie „..“. */
   function targetNames(w: WinIdx): string[] {
-    const s = snapshot(w);
-    const marked = s.entries.filter((e) => e.name !== ".." && s.selected.has(e.name));
-    if (s.selected.size > 0) return marked.map((e) => e.name);
-    const focused = s.entries[s.focus];
-    return focused && focused.name !== ".." ? [focused.name] : [];
+    return sel.selectedSources(snapshot(w)).map(e => e.name);
   }
   const targetPaths = (w: WinIdx): string[] => {
-    const dir = activeTabOf(get(), w).path;
-    return targetNames(w).map((name) => joinPath(dir, name));
+    const pane = snapshot(w);
+    return sel.selectedSources(pane).map(e => sel.entryPath(pane.path, e));
   };
 
   /** Einziger Einstieg für eigene Werkzeuge (Menü, Palette, Taste). Rust kennt das Programm, hier entstehen nur die Pfade. */
@@ -612,8 +608,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   const inSearch = (w: WinIdx): boolean => isSearchPath(activeTabOf(get(), w).path);
-  /** Ist das Fenster schreibgeschützt (Ordner in einem Archiv, Papierkorb, Suchergebnis)? */
-  const inArchive = (w: WinIdx): boolean => availability.lockedFolder(activeTabOf(get(), w).path);
+  const lockedFolder = (w: WinIdx) => availability.lockedFolder(activeTabOf(get(), w).path);
+  const inArchive = (w: WinIdx) => inSearch(w) ? targetPaths(w).some(isArchivePath) : isArchivePath(activeTabOf(get(), w).path);
 
   /** Meldet, dass das im Suchergebnis nicht geht, und liefert dann true. */
   function refuseInSearch(w: WinIdx): boolean {
@@ -730,7 +726,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const tab = activeTabOf(get(), w); // vor jedem `await`: Hier wurde geöffnet, auch wenn der Tab wechselt.
     const dir = tab.path;
     if (entry.name === "..") return goUp(w);
-    const path = joinPath(dir, entry.name);
+    const path = sel.entryPath(dir, entry);
     const name = entryLabel(entry);
     if (entry.kind === "dir") {
       await navigateTo(w, path);
@@ -924,7 +920,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Meldung, mit der ein Transfer in dieses Ziel abgelehnt wird; null, wenn er geöffnet werden kann. */
   function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
-    return availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination);
+    return availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination) ?? copyBlock(get(), from);
   }
   function openTransfer(kind: OperationKind, from: WinIdx = get().active, target?: string, force = false): void {
     if (target === undefined) showBoth();
@@ -933,15 +929,33 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (block) { toast(tr(block), "error"); return; }
     const plan = planOperation(kind, snapshot(from), { ...snapshot(otherWindow(from)), path: destination });
     if (!plan) return;
+    const captured = captureTargets(from, plan.sources);
+    if (plan.search) {
+      void api.checkSearchSources(plan.sources, plan.search).then(() => {
+        if (get().dialog || !stillTargets(captured, true)) return;
+        showTransfer(plan, from, captured, force);
+      }).catch(error => transferError(error, plan));
+      return;
+    }
+    showTransfer(plan, from, captured, force);
+  }
+
+  function transferError(error: unknown, plan: OperationPlan) {
+    if (plan.search && error instanceof CoreError && error.kind === "changedSincePlan") {
+      toast(tr("plan.conflict.sourceChanged"), "error");
+    } else fail(error, { path: plan.destination });
+  }
+
+  function showTransfer(plan: OperationPlan, from: WinIdx, captured: PaneTargets, force: boolean) {
     if (!plan.extract && (force || get().settings.transferReview === "always")) {
       const dialog = { kind: "transfer", plan, from } as const;
-      openTargetConfirmation(dialog, captureTargets(from, plan.sources));
-      void confirmTransfer(plan, destination, "", true);
+      openTargetConfirmation(dialog, captured);
+      void confirmTransfer(plan, plan.destination, "", true);
       return;
     }
     // Beide Fenster zeigen denselben Ordner: Kopieren legt ohne Rückfrage eine Kopie mit freiem Namen an (#46).
-    if (kind === "copy" && plan.sameFolder && !plan.extract) { void duplicatePaths(plan.sources); return; }
-    openTargetConfirmation({ kind: "transfer", plan, from }, captureTargets(from, plan.sources));
+    if (!plan.search && plan.kind === "copy" && plan.sameFolder && !plan.extract) { void duplicatePaths(plan.sources); return; }
+    openTargetConfirmation({ kind: "transfer", plan, from }, captured);
   }
 
   /** Rechtsklick „Entpacken …“ auf eine Archivdatei: Inhalt (oberste Ebene) ins andere Fenster, mit `here` („Hier entpacken“) in den Ordner der Archivdatei; Ziel im Dialog änderbar. */
@@ -954,7 +968,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const destination = here ? snap.path : activeTabOf(get(), otherWindow(w)).path;
     const block = readOnlyTarget(destination);
     if (block) { toast(tr(block), "error"); return; }
-    const source = joinPath(snap.path, entry.name);
+    const source = sel.entryPath(snap.path, entry);
     const captured = captureTargets(w, [source], true);
     try {
       const root = archiveRootOf(source);
@@ -963,7 +977,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (!plan) { toast(tr("extract.empty"), "info"); return; }
       openTargetConfirmation({ kind: "transfer", plan: { ...plan, extract: true, archiveName: archiveBaseName(entry.name) }, from: w }, captured);
     } catch (error) {
-      fail(error, { path: joinPath(snap.path, entry.name) });
+      fail(error, { path: sel.entryPath(snap.path, entry) });
     }
   }
 
@@ -988,7 +1002,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (block) { toast(tr(block), "error"); return; }
     if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
     const plan = planPaths("copy", sources, destination);
-    if (plan) openTargetConfirmation({ kind: "transfer", plan, from: get().active }, null);
+    if (plan) openTargetConfirmation({ kind: "transfer", plan: { ...plan, external: true }, from: get().active }, null);
   }
 
   /** Pane and (directory) row under a window position, or null outside both panes. */
@@ -1000,7 +1014,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const holder = el.closest<HTMLElement>("[data-entry-index]");
     const index = holder && holder.dataset.entryPane === pane.dataset.pane ? Number(holder.dataset.entryIndex) : NaN;
     const entry = Number.isInteger(index) ? entriesOf(w)[index] : undefined;
-    const folder = entry && entry.kind === "dir" && entry.name !== ".." && !entry.hit ? { name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) } : null;
+    const folder = entry && entry.kind === "dir" && entry.name !== ".." && !entry.hit ? { name: entry.name, path: sel.entryPath(activeTabOf(get(), w).path, entry) } : null;
     return { w, folder };
   }
   /**
@@ -1010,7 +1024,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
    * Umschalttaste (Capture am Fenster, vor den React-Handlern). Die drop-Handler prüfen selbst, ob das Ziel gilt.
    */
   let overShift = false;
-  let internal: { handled: boolean; paths: string[]; ended?: DragState } | null = null;
+  let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState } | null = null;
   const resetDrop = () => { internal = null; overShift = false; };
   // Capture sees both real and replayed drops before React can end the drag.
   const captureDrop = (event: globalThis.DragEvent) => {
@@ -1076,24 +1090,27 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   async function confirmTransfer(plan: OperationPlan, destination: string, newFolder = "", force = false): Promise<void> {
     const dialog = get().dialog;
     if (dialog?.kind !== "transfer" || dialog.review || dialog.checking || dialog.plan !== plan || !confirmTargets(dialog)) return;
-    const final = withDestination(plan, destination, parentPath(plan.sources[0] ?? "/"));
+    const final = withDestination(plan, destination);
     if (!final) return;
     // Ziel = Quellordner: Kopieren wird zur Kopie mit freiem Namen (#46), Verschieben bleibt ein No-op.
-    if (!force && final.sameFolder) {
+    if (!force && !final.search && final.sameFolder) {
       if (final.kind === "copy" && !final.extract) { dispatch({ type: "dialog", dialog: null }); await duplicatePaths(final.sources); }
       return;
     }
     if (unmountedPlace(final.destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
     const block = readOnlyTarget(final.destination);
     if (block) { toast(tr(block), "error"); return; } // nie in den eigenen Ordner
-    if (!final.extract && (force || get().settings.transferReview !== "never") && capturedTargets.get(dialog)) {
+    // Suchtreffer laufen auch bei "never" über den Plan (GH #28, S2); sonst bleibt der Konfliktdialog.
+    if (!final.extract && !final.external && (final.search || force || get().settings.transferReview !== "never")) {
       const checking = { ...dialog, checking: force ? "review" as const : "confirm" as const };
-      const captured = capturedTargets.get(dialog)!;
+      const captured = capturedTargets.get(dialog) ?? null;
       openTargetConfirmation(checking, captured);
       try {
         await flushExclusions();
         if (get().dialog !== checking || !confirmTargets(checking)) return;
-        const review = await api.planTransfer(final.sources, final.destination, final.kind === "move");
+        const review = final.search
+          ? await api.planTransfer(final.sources, final.destination, false, final.search)
+          : await api.planTransfer(final.sources, final.destination, final.kind === "move");
         await flushExclusions();
         if (get().dialog !== checking || !confirmTargets(checking)) return;
         if (force || review.rows.length !== final.sources.length || review.rows.some(row => row.conflict) || !transferSpace(review).fits) {
@@ -1105,18 +1122,19 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         dispatch({ type: "jobKind", id, kind: final.kind, destination: final.destination });
       } catch (error) {
         if (get().dialog === checking) dispatch({ type: "dialog", dialog: null });
-        fail(error, { path: final.destination });
+        transferError(error, final);
       }
       return;
     }
     dispatch({ type: "dialog", dialog: null });
     try {
-      const id = await (final.kind === "copy"
-        ? (final.extract && newFolder !== "" ? api.copy(final.sources, final.destination, newFolder) : api.copy(final.sources, final.destination))
-        : api.move(final.sources, final.destination));
+      const id = await (final.search
+        ? api.copy(final.sources, final.destination, newFolder || undefined, final.search)
+        : final.kind === "move" ? api.move(final.sources, final.destination)
+        : newFolder ? api.copy(final.sources, final.destination, newFolder) : api.copy(final.sources, final.destination));
       dispatch({ type: "jobKind", id, kind: final.extract ? "extract" : final.kind, destination: final.destination });
     } catch (error) {
-      fail(error, { path: final.destination });
+      transferError(error, final);
     }
   }
 
@@ -1145,7 +1163,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function captureTargets(w: WinIdx, paths: string[], focused = false): PaneTargets {
     const tab = activeTabOf(get(), w);
     const marked = focused
-      ? paths.some(path => tab.selection.selected.has(baseName(path)))
+      ? paths.some(path => tab.selection.selected.has(isSearchPath(tab.path) ? path : baseName(path)))
       : tab.selection.selected.size > 0;
     return { w, path: tab.path, tabIdentity: tab.identity, marked, focused, paths };
   }
@@ -1165,10 +1183,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     if (!marked && focused) {
       const entry = entriesOf(w)[tab.selection.focus];
-      return !!entry && entry.name !== ".." && paths.every(target => target === joinPath(path, entry.name));
+      return !!entry && entry.name !== ".." && paths.every(target => target === sel.entryPath(path, entry));
     }
     const visibleTargets = new Set(marked
-      ? entriesOf(w).filter(e => e.name !== ".." && tab.selection.selected.has(e.name)).map(e => joinPath(path, e.name))
+      ? entriesOf(w).filter(e => e.name !== ".." && tab.selection.selected.has(e.name)).map(e => sel.entryPath(path, e))
       : targetPaths(w));
     return paths.every(target => visibleTargets.has(target));
   }
@@ -1297,7 +1315,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const raw = get().listings[w].entries;
     const dir = activeTabOf(get(), w).path;
     openTargetConfirmation({ kind: "rename", w, dir, name: entry.name, existing: raw.map(e => e.name) },
-      captureTargets(w, [joinPath(dir, entry.name)], true));
+      captureTargets(w, [sel.entryPath(dir, entry)], true));
   }
 
   /** Liefert den Fehlertext zum Anzeigen im Dialog oder null bei Erfolg. */
@@ -1354,7 +1372,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Strg+M: Ziel sind Markierung oder Fokuseintrag des aktiven Fensters (nie „..“); sonst passiert nichts. */
   function canMultiRename(w: WinIdx = get().active): boolean {
-    return targetNames(w).length > 0 && get().listings[w].error === null && !inArchive(w);
+    return targetNames(w).length > 0 && get().listings[w].error === null && !lockedFolder(w);
   }
 
   function openMultiRename(w: WinIdx = get().active): void {
@@ -1496,7 +1514,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Packen ist möglich, wenn etwas gewählt ist, das Fenster lesbar ist und das Ziel (Gegenfenster) kein Archiv ist. */
   function canPack(w: WinIdx = get().active): boolean {
-    return targetNames(w).length > 0 && get().listings[w].error === null && !inSearch(w) && !inArchive(otherWindow(w));
+    return targetNames(w).length > 0 && get().listings[w].error === null && !inSearch(w) && !lockedFolder(otherWindow(w));
   }
 
   /** Strg+Umschalt+P / „Packen …“: Ziel ist immer der Ordner des Gegenfensters; ist das ein Archiv, gibt es den Dialog nicht. */
@@ -1505,7 +1523,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (targetNames(w).length === 0) return void toast(tr("error.noSelection"));
     showBoth();
     const other = otherWindow(w);
-    if (inArchive(other)) return void toast(tr(inSearch(other) ? "search.noTarget" : "pack.targetIsArchive"), "error");
+    if (lockedFolder(other)) return void toast(tr(inSearch(other) ? "search.noTarget" : "pack.targetIsArchive"), "error");
     const names = targetNames(w);
     const dir = activeTabOf(get(), w).path;
     const first = entriesOf(w).find((entry) => entry.name === names[0]);
@@ -1544,14 +1562,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function openProperties(w: WinIdx = get().active): void {
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
-    dispatch({ type: "dialog", dialog: { kind: "properties", entry, multiple: selectionOf(w).selected.size > 1, path: joinPath(activeTabOf(get(), w).path, entry.name) } });
+    dispatch({ type: "dialog", dialog: { kind: "properties", entry, multiple: selectionOf(w).selected.size > 1, path: sel.entryPath(activeTabOf(get(), w).path, entry) } });
   }
 
   async function editFocused(): Promise<void> {
     const w = get().active;
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
-    const path = joinPath(activeTabOf(get(), w).path, entry.name);
+    const path = sel.entryPath(activeTabOf(get(), w).path, entry);
     if (isArchivePath(path)) { // im Such-Tab entscheidet der Treffer, nicht der Tab
       if (entry.hit) toast(tr("error.readOnly"), "error");
       return;
@@ -1994,14 +2012,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function dragStart(w: WinIdx, index: number): string[] {
     cancelSpring();
     const entry = entriesOf(w)[index];
-    if (!entry || entry.name === ".." || inSearch(w)) return [];
+    if (!entry || entry.name === "..") return [];
     dispatch({ type: "active", w });
     if (!selectionOf(w).selected.has(entry.name)) select(w, (s, entries) => sel.click(s, entries, index));
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
     const dir = activeTabOf(get(), w).path;
-    const paths = inArchive(w) || parseRemotePath(dir) ? [] : targetPaths(w);
+    const paths = lockedFolder(w) || parseRemotePath(dir) ? [] : targetPaths(w);
     overShift = false;
-    internal = { handled: false, paths };
+    internal = { handled: false, paths, search: inSearch(w) ? captureTargets(w, targetPaths(w)) : undefined };
     // Rust liefert die vollständige uri-list und den Portal-Schlüssel.
     if (paths.length > 0) void api.dragOutSet(paths).catch(() => {});
     return paths;
@@ -2021,7 +2039,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     cancelSpring();
     const drag = get().drag;
     if (drag && !drag.external) {
-      if (!internal?.ended) void api.dragOutSet([]).catch(() => {});
+      if (!internal?.ended && !internal?.search) void api.dragOutSet([]).catch(() => {});
       if (internal && !internal.handled) {
         const session = internal;
         session.ended = drag;
@@ -2030,14 +2048,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     if (get().drag) dispatch({ type: "drag", drag: null });
   };
-  function finishDrop(): void {
+  function finishDrop(): boolean {
     if (internal) internal.handled = true;
     dragEnd();
+    return !internal?.search || stillTargets(internal.search, true);
   }
   function drop(w: WinIdx, shift: boolean): void {
     const drag = get().drag;
-    finishDrop();
-    if (!drag || w === drag.from) return;
+    if (!finishDrop() || !drag || w === drag.from) return;
     openTransfer(shift ? "move" : "copy", drag.from);
   }
   /** Zielordner für das Ablegen auf einer Ordnerzeile; null, wenn die Zeile kein gültiges Ziel ist. */
@@ -2047,7 +2065,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!drag || !entry || entry.kind !== "dir" || entry.name === ".." || entry.hit) return null;
     // Ein gezogener Ordner kann nicht in sich selbst abgelegt werden.
     if (w === drag.from && selectionOf(w).selected.has(entry.name)) return null;
-    return { w, name: entry.name, path: joinPath(activeTabOf(get(), w).path, entry.name) };
+    return { w, name: entry.name, path: sel.entryPath(activeTabOf(get(), w).path, entry) };
   }
   /**
    * Ziehen über einer Ordnerzeile/-kachel: true = dort darf abgelegt werden (bzw. das Ablegen zeigt die bisherige
@@ -2078,7 +2096,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   function dragLeaveFolder(w: WinIdx, index: number, deferred: boolean): void {
     const entry = entriesOf(w)[index];
-    if (entry) dragLeave(`folder:${w}:${joinPath(activeTabOf(get(), w).path, entry.name)}`, deferred);
+    if (entry) dragLeave(`folder:${w}:${sel.entryPath(activeTabOf(get(), w).path, entry)}`, deferred);
   }
   /** Ablegen auf einer Ordnerzeile (auch im selben Fenster); true, wenn die Zeile das Ablegen übernommen hat. */
   function dropOnFolder(w: WinIdx, index: number, shift: boolean): boolean {
@@ -2086,7 +2104,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const drag = get().drag;
     // Kein Ziel: der Drag bleibt unberührt, das Fenster übernimmt wie bisher.
     if (!drag || !folder) return false;
-    finishDrop();
+    if (!finishDrop()) return true;
     // In einen der gezogenen Ordner selbst: kein Transfer (das Overlay sagte „nicht ablegbar“), auch nicht ins Fenster.
     if (!drag.external && insideDragged(drag, folder.path)) return true;
     openTransfer(shift ? "move" : "copy", drag.from, folder.path);
@@ -2102,7 +2120,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   /** Ist der Pfadabschnitt überhaupt ein eigenes Ziel? Der eigene Quellordner im Quellfenster ist es nicht (No-op, wie bisher). */
   function crumbTarget(w: WinIdx, path: string): DragState | null {
     const drag = get().drag;
-    if (!drag || drag.external) return null;
+    if (!drag || drag.external || (w === drag.from && inSearch(w))) return null;
     if (w === drag.from && samePath(path, activeTabOf(get(), w).path)) return null;
     return drag;
   }
@@ -2125,7 +2143,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function dropOnPath(w: WinIdx, path: string, shift: boolean): boolean {
     const drag = crumbTarget(w, path);
     if (!drag) return false;
-    finishDrop();
+    if (!finishDrop()) return true;
     if (insideDragged(drag, path)) return true;
     const kind = dragMode(shift);
     const block = crumbBlock(kind, drag.from, path);
@@ -2146,6 +2164,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!drag || drag.external) return;
     const place = findPlace(key);
     const hoverKey = `place:${key}`;
+    if (internal?.search) return hoverTarget({ key: hoverKey, label: "", drop: "no", note: "search.reasonReadonly", folder: null, spring: null }, shift, x, y);
     if (!place) { hoverTarget({ key: hoverKey, label: "", drop: "explain", folder: null, spring: null }, shift, x, y); return; }
     const kind = dragMode(shift);
     const target = placeDropTarget(key, place, drag.from);

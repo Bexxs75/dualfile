@@ -211,6 +211,103 @@ mod tests {
     }
 
     #[test]
+    fn search_transfer_checks_each_source_and_preserves_same_path_rows() {
+        let f = fixture();
+        f.put("d/out/a.txt", "a");
+        f.put("d/sub/b.txt", "b");
+        let page = f
+            .state
+            .search_page(f.search("d", &name("*.txt")), 0, 10)
+            .unwrap();
+        let mut paths: Vec<_> = page.hits.iter().map(|h| h.path.clone()).collect();
+        let mut search = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: page.hits.iter().map(|h| h.identity.clone()).collect(),
+        };
+        let dest = f.p("d/out");
+        assert!(f.state.plan_transfer(&paths, &dest, false, None).is_err());
+        assert!(f
+            .state
+            .plan_transfer(&paths, &dest, true, Some(&search))
+            .is_err());
+        for _ in 0..2 {
+            f.state.check_search_sources(&paths, &search).unwrap();
+            let dto = f
+                .state
+                .plan_transfer(&paths, &dest, false, Some(&search))
+                .unwrap();
+            for (i, path) in paths.iter().enumerate() {
+                if path.ends_with("a.txt") {
+                    assert_eq!(dto["rows"][i]["conflict"], "samePath");
+                } else {
+                    assert!(dto["rows"][i]["conflict"].is_null());
+                }
+            }
+            paths.reverse();
+            search.identities.reverse();
+        }
+        search.root = f.p("d/out");
+        assert!(f
+            .state
+            .plan_transfer(&paths, &dest, false, Some(&search))
+            .is_err());
+        search.root = f.p("d");
+        let dto = f
+            .state
+            .plan_transfer(&paths, &dest, false, Some(&search))
+            .unwrap();
+        f.put("replacement", "x");
+        fs::rename(f.p("replacement"), f.p("d/sub/b.txt")).unwrap();
+        assert!(f.state.check_search_sources(&paths, &search).is_err());
+        assert!(f
+            .state
+            .plan_transfer(&paths, &dest, false, Some(&search))
+            .is_err());
+        let index = paths.iter().position(|p| p.ends_with("b.txt")).unwrap();
+        let job = f
+            .state
+            .run_transfer(dto["token"].as_str().unwrap(), &[index])
+            .unwrap();
+        let status = f.finish(job);
+        let report = status.report.unwrap();
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.warnings[0].1, "sourceChanged");
+        assert!(!std::path::Path::new(&f.p("d/out/b.txt")).exists());
+        assert_eq!(fs::read_to_string(f.p("d/sub/b.txt")).unwrap(), "x");
+    }
+
+    #[test]
+    fn folder_and_link_hits_keep_their_identity_and_are_copied() {
+        let f = fixture();
+        f.put("d/sub/hit-dir/x.txt", "x");
+        std::os::unix::fs::symlink("hit-dir/x.txt", f.p("d/sub/hit-link")).unwrap();
+        fs::create_dir(f.p("out")).unwrap();
+        let page = f
+            .state
+            .search_page(f.search("d", &name("hit-*")), 0, 10)
+            .unwrap();
+        assert_eq!(page.hits.len(), 2);
+        let paths: Vec<_> = page.hits.iter().map(|h| h.path.clone()).collect();
+        let search = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: page.hits.iter().map(|h| h.identity.clone()).collect(),
+        };
+        let dto = f
+            .state
+            .plan_transfer(&paths, &f.p("out"), false, Some(&search))
+            .unwrap();
+        let job = f
+            .state
+            .run_transfer(dto["token"].as_str().unwrap(), &[0, 1])
+            .unwrap();
+        assert_eq!(f.finish(job).report.unwrap().done.len(), 2);
+        assert_eq!(fs::read_to_string(f.p("out/hit-dir/x.txt")).unwrap(), "x");
+        assert!(fs::symlink_metadata(f.p("out/hit-link"))
+            .unwrap()
+            .is_symlink());
+    }
+
+    #[test]
     fn hits_in_archives_come_back_as_archive_paths_that_list_opens() {
         let f = fixture();
         f.put("src/a.txt", "one\nneedle in a zip\n");
@@ -242,6 +339,21 @@ mod tests {
         // `parent` is the archive root without its closing slash
         let listing = f.state.list(&format!("{parent}/")).unwrap();
         assert!(listing.entries.iter().any(|e| e.name == "a.txt"));
+        let paths = [hit.path.clone()];
+        let search = crate::state::SearchSources {
+            root: f.p(""),
+            identities: vec![hit.identity.clone()],
+        };
+        f.state.check_search_sources(&paths, &search).unwrap();
+        let job = f
+            .state
+            .extract_hits(&paths, &f.p(""), None, search)
+            .unwrap();
+        assert_eq!(f.finish(job).state, JobState::Done);
+        assert_eq!(
+            fs::read_to_string(f.p("a.txt")).unwrap(),
+            "one\nneedle in a zip\n"
+        );
     }
 
     #[test]

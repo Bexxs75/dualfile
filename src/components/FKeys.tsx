@@ -1,5 +1,5 @@
 import { useAppState, useController, useT } from "../app/context";
-import { SEARCH_COMMANDS } from "../app/search";
+import { copyBlock, SEARCH_COMMANDS } from "../app/search";
 import { activeTabOf, focusedEntry, otherWindow } from "../app/state";
 import { isArchivePath, isSearchPath } from "../state/paths";
 import type { TranslationKey } from "../i18n";
@@ -24,6 +24,7 @@ export function FKeys() {
   const controller = useController();
   const tr = useT();
   const search = useAppState((state) => isSearchPath(activeTabOf(state, state.active).path));
+  const copyReason = useAppState(state => copyBlock(state, state.active));
   const searchTarget = useAppState((state) => isSearchPath(activeTabOf(state, otherWindow(state.active)).path));
   // Im Such-Tab entscheidet der Treffer, ob er in einem Archiv liegt.
   const readOnly = useAppState((state) => isArchivePath(activeTabOf(state, state.active).path) || isArchivePath(focusedEntry(state, state.active)?.hit ? focusedEntry(state, state.active)!.name : ""));
@@ -32,6 +33,7 @@ export function FKeys() {
     <div className="fkeys" role="toolbar" aria-label={tr("ui.fkeys")}>
       {KEYS.map((key) => {
         const reason: TranslationKey | null = search && !SEARCH_COMMANDS.has(key.command) ? "search.reasonReadonly"
+          : key.command === "copy" && copyReason ? copyReason
           : searchTarget && (key.command === "copy" || key.command === "move") ? "search.noTarget"
           : (readOnly && WRITES.has(key.command)) || (targetReadOnly && key.command === "copy") ? "error.readOnly" : null;
         return (

@@ -18,7 +18,7 @@ export type LogLevel = "error" | "warn" | "info";
 
 export interface Entry {
   /** Nur im Suchergebnis: `name` ist dort der volle Pfad (eindeutig über Ordner hinweg), `label` der Dateiname. */
-  hit?: { label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
+  hit?: { identity: string; label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
   name: string;
   kind: EntryKind;
   /** Optional target metadata; absent when the backend only knows the link itself. */
@@ -296,7 +296,13 @@ export interface SearchOptions {
   includeRemote?: boolean;
 }
 
+export interface SearchSources {
+  root: string;
+  identities: string[];
+}
+
 export interface SearchHit {
+  identity: string;
   /** Ort des Treffers (Archivpfad im IPC-Format), mit `list` im übergeordneten Ordner zu öffnen. */
   path: string;
   kind: EntryKind;

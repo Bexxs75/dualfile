@@ -76,7 +76,7 @@ import type {
   SecretStoreKind,
   TrustDecision,
   DiffResult,
-  SearchHit,
+  SearchHit, SearchSources,
   SearchOptions,
   SearchPage,
   SearchResult,
@@ -1767,7 +1767,26 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   };
 
   type Preview = import("./types").TransferPreview;
-  type Observation = { path: string; node: Node | null; stamp: string; row: Preview["rows"][number] };
+  const nodeIds = new WeakMap<Node, number>();
+  let nextId = 0;
+  function hitIdentity(path: string): string {
+    const node = find(path);
+    if (!node) return "";
+    if (!nodeIds.has(node)) nodeIds.set(node, ++nextId);
+    return JSON.stringify([path, nodeIds.get(node), stamp(node), node.entry.modified, isArchivePath(path) && hitIdentity(splitArchive(path).outer)]);
+  }
+  function validateHits(sources: string[], search: SearchSources) {
+    const root = resolvePath(search.root);
+    if (!sources.length || sources.length > PLAN_ROW_LIMIT || sources.length !== search.identities.length) throw new CoreError("Ungültige Auswahl", "invalidInput");
+    sources.forEach((path, i) => {
+      let host = path;
+      while (isArchivePath(host) && placeOf(host) !== placeOf(root)) host = splitArchive(host).outer;
+      if (placeOf(path) !== placeOf(sources[0]!) || placeOf(host) !== placeOf(root) || !host.startsWith(root.endsWith("/") ? root : root + "/") || host === root)
+        throw new CoreError("Ungültige Auswahl", "invalidInput");
+      if (!search.identities[i] || hitIdentity(path) !== search.identities[i]) throw new CoreError(path, "changedSincePlan");
+    });
+  }
+  type Observation = { root?: string; path: string; node: Node | null; stamp: string; row: Preview["rows"][number] };
   type Review = { destination: string; parent: Node; moving: boolean; items: Observation[] };
   const transferPlans = new Map<string, Review>();
   let nextTransfer = 0;
@@ -1785,19 +1804,28 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, needsSpace: true, conflict };
   }
   function excludedTree(item: Observation, destination: string) {
-    const source = parentOf(item.path);
+    const source = item.root ?? parentOf(item.path);
     const rules = compileExclusions(settings?.exclusions ?? defaultExclusions, [source, destination]);
     const budget = { used: 0 };
     const ignores = (dir: string) => settings?.exclusions?.useGitignore && !isRemotePath(dir)
       ? readIgnore(dir, ignoreText(dir), rules.tally, budget) : null;
     const valid = (file: IgnoreFile | null): file is IgnoreFile => !!file;
+    const ancestors: string[] = [];
+    for (let path = parentOf(item.path); path !== source; path = parentOf(path)) ancestors.unshift(path);
+    const inherited: IgnoreFile[] = [];
+    const relative = (path: string) => path.slice(source.endsWith("/") ? source.length : source.length + 1);
+    for (const dir of [source, ...ancestors]) {
+      if (rules.entry(dir, relative(dir) || basename(dir), true) || rules.marker(dir, [...needDir(dir).children!.keys()]) || ignoreHit(inherited, dir, true)) return true;
+      const file = ignores(dir);
+      if (file) inherited.push(file);
+    }
     const stack = [{ node: item.node!, from: item.path, to: join(destination, item.row.name),
-      files: [ignores(source), ignores(destination)].filter(valid) }];
+      files: [...inherited, ignores(destination)].filter(valid) }];
     while (stack.length) {
       const { node, from, to, files } = stack.pop()!;
       const dir = !!node.children;
       if (rules.tally.gitignoreTruncated || ignoreHit(files, from, dir) || ignoreHit(files, to, dir)
-        || rules.entry(from, from.slice(source.length + 1), dir) || rules.entry(to, to.slice(destination.length + 1), dir)) return true;
+        || rules.entry(from, relative(from), dir) || rules.entry(to, to.slice(destination.length + 1), dir)) return true;
       if (!node.children) continue;
       const names = [...node.children.keys()];
       if (rules.marker(from, names) || rules.marker(to, names)) return true;
@@ -1820,7 +1848,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     transferPlans.delete(token);
     return plan;
   }
-  const startTransfer = (sources: string[], destination: string, moving: boolean, newFolder?: string, review?: Review): number => {
+  const startTransfer = (sources: string[], destination: string, moving: boolean, newFolder?: string, review?: Review, search?: SearchSources): number => {
     const parentPath = resolvePath(destination);
     if (newFolder) validateName(newFolder, parentPath);
     const targetPath = newFolder ? join(parentPath, newFolder) : parentPath;
@@ -1879,10 +1907,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             touched.add(parentPath);
           }
         }
-        for (const path of paths) {
+        for (const [index, path] of paths.entries()) {
           await pause(job); // auch der erste Schritt läuft über den Zeitgeber
           const node = find(path);
           const parent = find(parentOf(path));
+          if (search && hitIdentity(path) !== search.identities[index]) { skipTransfer(job, path, "sourceChanged"); continue; }
           const expected = observations.get(path);
           if (expected) {
             if (!node || node !== expected.node || stamp(node) !== expected.stamp) { skipTransfer(job, path, "sourceChanged"); continue; }
@@ -2038,12 +2067,12 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (reason === "cancelled") search.cancelled = true;
       issue(STOP_TEXT[reason]);
     };
-    const push = (hit: SearchHit): boolean => {
+    const push = (hit: Omit<SearchHit, "identity">): boolean => {
       if (search.hits.length >= MAX_SEARCH_HITS) {
         stop("hits");
         return false;
       }
-      search.hits.push(hit);
+      search.hits.push({ ...hit, identity: hitIdentity(hit.path) });
       return true;
     };
     const passes = (entry: Entry): boolean => {
@@ -2954,11 +2983,19 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!parent || new TextEncoder().encode(parent).length > 4096 || parent.includes("\0") || parent.split("/").includes("..")) throw new CoreError("Ungültiger Pfad", "invalidPath");
       return mockCheckBatch(names, nameProfile(resolvePath(parent)));
     },
-    async planTransfer(sources, destination, moving) {
+    async checkSearchSources(sources, search) { validateHits(sources.map(resolvePath), search); },
+    async planTransfer(sources, destination, moving, search) {
       destination = resolvePath(destination);
-      const items = sources.slice(0, PLAN_ROW_LIMIT).map(resolvePath).map(path => {
+      sources = sources.slice(0, search ? sources.length : PLAN_ROW_LIMIT).map(resolvePath);
+      refuseArchiveWrite(destination, ...sources);
+      if (!sources.length || sources.some(isRootPath) || (search ? moving || isRemotePath(search.root) : sources.some(p => parentOf(p) !== parentOf(sources[0]!))))
+        throw new CoreError("Ungültige Auswahl", "invalidInput");
+      if (search) validateHits(sources, search);
+      const items = sources.map(path => {
         const node = find(path);
-        return { path, node, stamp: node ? stamp(node) : "", row: observe(path, destination, basename(path), node) };
+        const item = { root: search && resolvePath(search.root), path, node, stamp: node ? stamp(node) : "", row: observe(path, destination, basename(path), node) };
+        if (search && excludedTree(item, destination)) item.row.conflict = "excluded";
+        return item;
       });
       return previewTransfer({ destination, parent: needDir(destination), moving, items });
     },
@@ -2967,6 +3004,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const item = plan.items[index];
       if (!item) throw new CoreError("Ungültige Zeile", "invalidInput");
       if (name !== item.row.name) item.row = observe(item.path, plan.destination, name, item.node);
+      if (item.root && excludedTree(item, plan.destination)) item.row.conflict = "excluded";
       return previewTransfer(plan);
     },
     async runTransfer(token, indices) {
@@ -2979,8 +3017,13 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       plan.items = plan.items.filter((_, i) => selected.has(i));
       return startTransfer(plan.items.map(item => item.path), plan.destination, plan.moving, undefined, plan);
     },
-    async copy(sources, destination, newFolder): Promise<number> {
-      return startTransfer(sources, destination, false, newFolder);
+    async copy(sources, destination, newFolder, search): Promise<number> {
+      if (search) {
+        validateHits(sources, search);
+        if (!sources.every(isArchivePath) || mockCheckBatch(sources.map(basename), nameProfile(destination)).issues.some(Boolean))
+          throw new CoreError("Ungültige Archivauswahl", "invalidInput");
+      }
+      return startTransfer(sources, destination, false, newFolder, undefined, search);
     },
 
     async duplicate(sources): Promise<number> {

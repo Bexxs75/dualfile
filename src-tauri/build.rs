@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "undo_run",
     "list",
     "home_dir",
+    "check_search_sources",
     "plan_transfer",
     "edit_transfer",
     "run_transfer",
