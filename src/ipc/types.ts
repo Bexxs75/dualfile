@@ -844,6 +844,7 @@ export interface PlacesSnapshot {
   userDirs: UserDir[];
   trash: { path: string; empty: boolean };
   drives: Drive[];
+  mountAliases?: Record<string, string>;
   networkMounts: SystemPlace[];
   /** Desktop network bookmarks (Dolphin, GNOME Files) that are not mounted. */
   systemPlaces?: SystemPlace[];

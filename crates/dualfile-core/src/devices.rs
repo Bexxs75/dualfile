@@ -383,7 +383,7 @@ mod tests {
         let entries = crate::fstab::parse_fstab(
             "UUID=private-uuid /data ext4 noauto\n/dev/sdb2 /hidden ext4 x-gvfs-hide",
         );
-        let mut rows = crate::fstab::merge(Vec::new(), entries.clone());
+        let mut rows = crate::fstab::merge(Vec::new(), entries.clone(), &Default::default());
         merge(&mut rows, &devices, "", &entries, |_| "opaque".into());
         assert_eq!(rows.len(), 2); // fstab + optical; no duplicate or hidden LUKS row.
         assert!(rows[0].device_actions.is_some());
