@@ -1053,8 +1053,17 @@ pub fn valid_seen_version(s: &str) -> bool {
 
 pub fn valid_theme(s: &str) -> bool {
     [
-        "schiefer", "papier", "werkstatt", "weiss", "spaceship", "graphit", "silber", "komet",
-        "creme", "mokka", "nebula",
+        "schiefer",
+        "papier",
+        "werkstatt",
+        "weiss",
+        "spaceship",
+        "graphit",
+        "silber",
+        "komet",
+        "creme",
+        "mokka",
+        "nebula",
     ]
     .contains(&s)
 }
