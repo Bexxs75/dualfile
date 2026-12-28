@@ -16,7 +16,7 @@ use crate::convert::{
 use crate::plugins::{PluginColumnValuesDto, PluginInfoDto, PluginPreviewDto};
 use crate::regex_tools::{self, RegexResultDto};
 use crate::search::{SearchOptionsDto, SearchPageDto};
-use crate::state::AppState;
+use crate::state::{AppState, SearchSources};
 use std::sync::Arc;
 use tauri::State;
 
@@ -168,10 +168,12 @@ pub async fn copy(
     sources: Vec<String>,
     destination: String,
     new_folder: Option<String>,
+    search: Option<SearchSources>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| match new_folder {
-        Some(folder) => s.copy_with_folder(&sources, &destination, Some(&folder)),
-        None => s.copy(&sources, &destination),
+    run(state, move |s| match (search, new_folder) {
+        (Some(search), folder) => s.extract_hits(&sources, &destination, folder.as_deref(), search),
+        (None, Some(folder)) => s.copy_with_folder(&sources, &destination, Some(&folder)),
+        (None, None) => s.copy(&sources, &destination),
     })
     .await
 }
@@ -1363,14 +1365,24 @@ pub async fn sort_run(
 }
 
 #[tauri::command]
+pub async fn check_search_sources(
+    state: Shared<'_>,
+    sources: Vec<String>,
+    search: SearchSources,
+) -> Result<(), UiError> {
+    run(state, move |s| s.check_search_sources(&sources, &search)).await
+}
+
+#[tauri::command]
 pub async fn plan_transfer(
     state: Shared<'_>,
     sources: Vec<String>,
     destination: String,
     moving: bool,
+    search: Option<SearchSources>,
 ) -> Result<serde_json::Value, UiError> {
     run(state, move |s| {
-        s.plan_transfer(&sources, &destination, moving)
+        s.plan_transfer(&sources, &destination, moving, search.as_ref())
     })
     .await
 }

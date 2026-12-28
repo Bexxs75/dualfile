@@ -2372,7 +2372,7 @@ fn transfer_review_is_single_use_and_reports_only_selected_rows() {
     let sources = [f.file("in/a", "a"), f.file("in/b", "b")];
     let dto = f
         .state
-        .plan_transfer(&sources, &f.dir("out"), false)
+        .plan_transfer(&sources, &f.dir("out"), false, None)
         .unwrap();
     let token = dto["token"].as_str().unwrap();
     let edited = f.state.edit_transfer(token, 0, "new".into()).unwrap();
@@ -2477,7 +2477,7 @@ fn transfer_keeps_the_verify_mode_of_its_preview() {
     f.state.save_settings(&settings).unwrap();
     let dto = f
         .state
-        .plan_transfer(&[source], &f.dir("out"), true)
+        .plan_transfer(&[source], &f.dir("out"), true, None)
         .unwrap();
     assert_eq!(dto["rows"][0]["needsSpace"], false);
     settings.verify_policy = dualfile_core::ops::VerifyPolicy::Always;
@@ -2621,7 +2621,7 @@ fn a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone()
         fs::write(stick.join("x.txt"), "chi").unwrap();
         let dest = other.path().to_string_lossy().into_owned();
         let job = if way == "plan" {
-            let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true);
+            let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true, None);
             let token = plan.unwrap()["token"].as_str().unwrap().to_owned();
             f.state.run_transfer(&token, &[0]).unwrap()
         } else {

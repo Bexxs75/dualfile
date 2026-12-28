@@ -6,9 +6,9 @@ import type { RenamePreset, RenameSource } from "../state/multirename";
 import { filterEntries } from "../state/filter";
 import type { CompareSession, DiffSession } from "../state/compare";
 import { isFinished, jobsReducer, closeJob, emptyJobs, type DeleteDialogModel, type JobsState, type OperationPlan } from "../state/operations";
-import { reconcile, type SelectionState } from "../state/selection";
+import { entryPath, reconcile, type SelectionState } from "../state/selection";
 import { visibleSort, sortEntries } from "../state/sort";
-import { isSearchPath, joinPath } from "../state/paths";
+import { isSearchPath } from "../state/paths";
 import { defaultPaneView, type PaneView } from "../state/viewModes";
 import { activeTab, createWindow, fromSession, moveTab, setSelection, type WindowState, type FolderSize, type FolderSizes } from "../state/tabs";
 
@@ -671,7 +671,7 @@ export function focusedEntry(state: AppState, w: WinIdx): Entry | undefined {
 export function focusedFilePath(state: AppState, w: WinIdx): string | null {
   const entry = focusedEntry(state, w);
   if (!entry || entry.kind === "dir" || entry.name === "..") return null;
-  return joinPath(activeTab(state.windows[w]).path, entry.name);
+  return entryPath(activeTab(state.windows[w]).path, entry);
 }
 
 /** Der Teil der Einstellungen, der auf die Platte soll: inklusive aktueller Sitzung. */

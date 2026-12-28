@@ -42,6 +42,7 @@
     "allow-undo-run",
     "allow-list",
     "allow-home-dir",
+    "allow-check-search-sources",
     "allow-plan-transfer",
     "allow-edit-transfer",
     "allow-run-transfer",

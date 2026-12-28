@@ -198,10 +198,11 @@ export function createTauriApi(): DualfileApi {
     cancelFileContent: request => call("cancel_file_content", { request }),
     detectFileKinds: (dir, names) => call("detect_file_kinds", { dir, names }),
     checkNames: (parent, names) => call("check_names", { parent, names }),
-    planTransfer: (sources, destination, moving) => call("plan_transfer", { sources, destination, moving }),
+    checkSearchSources: (sources, search) => call("check_search_sources", { sources, search }),
+    planTransfer: (sources, destination, moving, search) => call("plan_transfer", { sources, destination, moving, ...(search && { search }) }),
     editTransfer: (token, index, name) => call("edit_transfer", { token, index, name }),
     runTransfer: (token, indices) => call("run_transfer", { token, indices }),
-    copy: (sources, destination, newFolder) => call("copy", { sources, destination, ...(newFolder === undefined ? {} : { newFolder }) }),
+    copy: (sources, destination, newFolder, search) => call("copy", { sources, destination, ...(search && { search }), ...(newFolder === undefined ? {} : { newFolder }) }),
     duplicate: (sources) => call("duplicate", { sources }),
     // „move“ ist in Rust ein Schlüsselwort.
     move: (sources, destination) => call("move_items", { sources, destination }),

@@ -40,20 +40,77 @@ impl Store {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct SearchSources {
+    pub root: String,
+    pub identities: Vec<String>,
+}
+
 impl AppState {
+    pub fn check_search_sources(
+        &self,
+        sources: &[String],
+        search: &SearchSources,
+    ) -> Result<(), UiError> {
+        let paths = self.paths(sources)?;
+        let sv = self.source_vfs(&paths)?;
+        self.validate_hits(&paths, search, &*sv)
+    }
+
+    pub(super) fn validate_hits(
+        &self,
+        paths: &[VPath],
+        search: &SearchSources,
+        sv: &dyn Vfs,
+    ) -> Result<(), UiError> {
+        let root = self.path(&search.root)?;
+        if paths.len() != search.identities.len() || paths.len() > LIMIT {
+            return Err(invalid());
+        }
+        for (path, id) in paths.iter().zip(&search.identities) {
+            let mut host = path;
+            while !same_place(host, &root) {
+                host = host.outer().ok_or_else(invalid)?;
+            }
+            if !ops::transfer::below(&root, host) || !ops::transfer::matches_search(sv, path, id) {
+                return Err(dualfile_core::Error::ChangedSincePlan(path.path().into()).into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn extract_hits(
+        &self,
+        sources: &[String],
+        destination: &str,
+        folder: Option<&str>,
+        search: SearchSources,
+    ) -> Result<u64, UiError> {
+        self.transfer(sources, destination, false, folder, None, Some(search))
+    }
+
     pub fn plan_transfer(
         &self,
         sources: &[String],
         destination: &str,
         moving: bool,
+        search: Option<&SearchSources>,
     ) -> Result<serde_json::Value, UiError> {
         let paths = self.paths(&sources[..sources.len().min(LIMIT)])?;
         reject_roots(&paths)?;
         reject_archive_writes(&paths)?;
-        let parent = paths[0].parent().ok_or_else(invalid)?;
-        if paths.iter().any(|p| p.parent().as_ref() != Some(&parent)) {
-            return Err(invalid());
-        }
+        let parent = if let Some(search) = search {
+            if moving || search.identities.len() != sources.len() || sources.len() > LIMIT {
+                return Err(invalid());
+            }
+            self.path(&search.root)?
+        } else {
+            let parent = paths[0].parent().ok_or_else(invalid)?;
+            if paths.iter().any(|p| p.parent().as_ref() != Some(&parent)) {
+                return Err(invalid());
+            }
+            parent
+        };
         let destination = self.path(destination)?;
         reject_archive_writes(std::slice::from_ref(&destination))?;
         let sv = self.source_vfs(&paths)?;
@@ -65,7 +122,7 @@ impl AppState {
         let profile = self.name_profile(&destination);
         let settings = self.load_core_settings().0;
         let verify = crate::verification::mode(&destination, settings.verify_policy);
-        let plan = Plan::new(
+        let mut plan = Plan::new(
             &*sv,
             &*dv,
             &paths,
@@ -75,6 +132,11 @@ impl AppState {
             profile,
             (&settings.exclusions, roots),
         );
+        if let Some(search) = search {
+            if !plan.bind_search(parent, &search.identities, &*sv, &*dv, &settings.exclusions) {
+                return Err(dualfile_core::Error::ChangedSincePlan(paths[0].path().into()).into());
+            }
+        }
         Ok(self.transfers.insert(Stored {
             plan,
             source: Arc::downgrade(&sv),
@@ -122,6 +184,13 @@ impl AppState {
             .map(|r| vpath_text(&r.source))
             .collect::<Vec<_>>();
         let dest = vpath_text(&stored.plan.destination);
-        self.transfer(&sources, &dest, stored.plan.moving, None, Some(stored))
+        self.transfer(
+            &sources,
+            &dest,
+            stored.plan.moving,
+            None,
+            Some(stored),
+            None,
+        )
     }
 }

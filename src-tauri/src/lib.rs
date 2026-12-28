@@ -380,6 +380,7 @@ pub fn run() {
             connection_editor::connection_editor_close,
             commands::list,
             commands::home_dir,
+            commands::check_search_sources,
             commands::plan_transfer,
             commands::edit_transfer,
             commands::run_transfer,

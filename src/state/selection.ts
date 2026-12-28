@@ -1,3 +1,5 @@
+import { isSearchPath, joinPath } from "./paths";
+import type { PaneSnapshot } from "./operations";
 import type { Entry } from "../ipc/types";
 import { entryLabel } from "./fileGroup";
 import { matchPattern } from "./filter";
@@ -35,6 +37,25 @@ export const createSelection = (): SelectionState => ({
 
 // ".." steht für „eine Ebene hoch“ und ist nie ein echter Eintrag: nie markieren, nie kopieren.
 const markable = (entry: Entry | undefined): entry is Entry => entry !== undefined && entry.name !== "..";
+
+/** Suchtreffer verwenden den vollen Pfad als Auswahlschlüssel. */
+export const entryPath = (dir: string, entry: Entry) => entry.hit ? entry.name : joinPath(dir, entry.name);
+
+/** Markierung oder Fokus, ohne Nachfahren bereits gewählter Ordner. */
+export function selectedSources(sourcePane: PaneSnapshot): Entry[] {
+  const marked = sourcePane.entries.filter((entry) => entry.name !== ".." && sourcePane.selected.has(entry.name));
+  const focused = sourcePane.entries[sourcePane.focus];
+  const chosen = sourcePane.selected.size > 0 ? marked : focused && focused.name !== ".." ? [focused] : [];
+  if (!isSearchPath(sourcePane.path)) return chosen;
+  const folders = new Set(chosen.filter(e => e.kind === "dir").map(e => e.name));
+  if (!folders.size) return chosen;
+  return chosen.filter(e => {
+    for (let i = e.name.lastIndexOf("/"); i > 0; i = e.name.lastIndexOf("/", i - 1)) {
+      if (folders.has(e.name.slice(0, i))) return false;
+    }
+    return true;
+  });
+}
 
 function clampIndex(entries: readonly Entry[], index: number): number {
   return Math.max(0, Math.min(entries.length - 1, index));

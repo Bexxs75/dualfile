@@ -20,7 +20,7 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
     // Gemeinsame Kennung für Detailzeile und Kachel: native Drops von außen finden damit den Ordner unter dem Zeiger.
     "data-entry-pane": w,
     "data-entry-index": index,
-    draggable: entry.name !== ".." && !entry.hit,
+    draggable: entry.name !== "..",
     onClick: (event: MouseEvent) => controller.clickRow(w, index, { ctrl: event.ctrlKey || event.metaKey, shift: event.shiftKey }),
     onDoubleClick: () => controller.activateRow(w, index),
     onContextMenu: (event: MouseEvent) => {
@@ -31,6 +31,11 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
     onDragStart: (event: DragEvent) => {
       const paths = controller.dragStart(w, index);
       if (event.dataTransfer) {
+        if (entry.hit) {
+          event.dataTransfer.effectAllowed = "copy";
+          event.dataTransfer.setData("application/x-dualfile-search", "copy");
+          return;
+        }
         event.dataTransfer.effectAllowed = "copyMove";
         event.dataTransfer.setData("text/plain", entry.name);
         // Andere Programme (Dolphin, Telegram ...) nehmen Dateien über text/uri-list an. WebKitGTK reicht hier nur EINE
