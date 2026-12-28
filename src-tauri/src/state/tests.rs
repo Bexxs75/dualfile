@@ -2764,7 +2764,10 @@ fn folder_size_counts_what_scans_exclude() {
     let job = JobHandle::silent();
     assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((18, false)));
     let modules = f.p("folder/node_modules");
-    assert_eq!(f.state.folder_size(&modules, &job).unwrap(), Some((2, false)));
+    assert_eq!(
+        f.state.folder_size(&modules, &job).unwrap(),
+        Some((2, false))
+    );
 }
 
 #[test]
