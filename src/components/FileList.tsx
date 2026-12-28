@@ -2,7 +2,7 @@ import { dropFolderName, springFolderName } from "./dragInteraction";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
-import { createTranslator, formatBytes, formatDate, type Language } from "../i18n";
+import { createTranslator, formatBytes, formatFolderSize, formatDate, type Language } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { clampColumn, COLUMN_DEFAULTS, COLUMN_MAX, COLUMN_MIN, COLUMN_STEP, allWidthsFor, columnOrderFor, defaultOrder, orderedTemplates, OWNER_DEFAULTS, type AllWidths, type ColumnKey } from "../state/columns";
 import { isArchivePath, oneLine } from "../state/paths";
@@ -64,6 +64,7 @@ function typeLabel(entry: Entry, language: Language): string {
 interface RowProps {
   w: WinIdx;
   index: number;
+  folderSize?: import("../state/tabs").FolderSize;
   entry: Entry;
   selected: boolean;
   current: boolean;
@@ -77,7 +78,7 @@ interface RowProps {
   style?: CSSProperties;
 }
 
-const Row = memo(function Row({ w, index, entry, selected, current, language, extCol, order, local, dropInto, springLoading, style }: RowProps) {
+const Row = memo(function Row({ w, index, entry, folderSize, selected, current, language, extCol, order, local, dropInto, springLoading, style }: RowProps) {
   const isDir = entry.kind === "dir";
   const classes = ["row", entry.name === ".." ? "parent-entry" : "", isDir ? "d" : "", entry.kind === "symlink" ? "l" : "", entry.brokenLink ? "broken" : "", entry.hidden ? "hid" : "", entry.error ? "err" : "", selected ? "sel" : "", current ? "cur" : "", extCol ? "ext-split" : "", dropInto ? "drop-into" : "", springLoading ? "spring-loading" : ""]
     .filter(Boolean)
@@ -88,7 +89,7 @@ const Row = memo(function Row({ w, index, entry, selected, current, language, ex
   const cells = {
     size: (
       <span data-column="size" key="size" role="gridcell" className="num tabular-nums">
-        {isDir || entry.name === ".." ? "" : formatBytes(entry.size, language)}
+        {isDir ? <span title={folderSize?.bytes === null ? createTranslator(language)("folderSize.pending") : undefined}>{formatFolderSize(folderSize, language)}</span> : formatBytes(entry.size, language)}
       </span>
     ),
     type: (
@@ -134,6 +135,7 @@ export function FileList({ w }: { w: WinIdx }) {
   const tr = useT();
   const language = useLanguage();
   const entries = useAppState((state) => visibleEntries(state, w));
+  const sizes = useAppState(state => activeTabOf(state, w).folderSizes);
   const selection = useAppState((state) => activeTabOf(state, w).selection);
   const sort = useAppState((state) => activeTabOf(state, w).sort);
   const listing = useAppState((state) => state.listings[w]);
@@ -372,6 +374,7 @@ export function FileList({ w }: { w: WinIdx }) {
         w={w}
         index={index}
         entry={entry}
+        folderSize={sizes?.get(entry.name)}
         selected={selection.selected.has(entry.name)}
         current={index === focusIndex}
         language={language}

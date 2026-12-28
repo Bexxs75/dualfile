@@ -318,12 +318,15 @@ export function StatusBar({ w }: { w: WinIdx }) {
     return () => { dead = true; clearTimeout(timer); };
   }, [api, path, listing]);
   const available = space?.path === path ? space.available : null;
-  const info = summary(selection, entries);
+  const sizes = useAppState(state => activeTabOf(state, w).folderSizes);
+  const info = summary(selection, entries, sizes);
+  const size = formatBytes(info.selectedBytes, language);
+  const selectedSize = info.incomplete ? tr("folderSize.partial", { size }) : size;
   const progress = useThumbProgress(w);
   const thumbText = progress ? progress.off ? tr("thumb.statusOff") : tr("thumb.status", { done: progress.done, total: progress.total }) : "";
   return (
     <div className="foot" role="status">
-      <span className="tabular-nums"><span>{tr("status.selected", { selected: info.selectedCount, total: info.totalCount })}</span> · <span>{tr(entries.some(entry => entry.kind === "dir" && selection.selected.has(entry.name)) ? "status.selectedFileSize" : "status.selectedSize", { size: formatBytes(info.selectedBytes, language) })}</span></span>
+      <span className="tabular-nums"><span>{tr("status.selected", { selected: info.selectedCount, total: info.totalCount })}</span> · <span>{tr(info.filesOnly ? "status.selectedFileSize" : "status.selectedSize", { size: selectedSize })}</span></span>
       <span className="status-context tabular-nums">{thumbText ? `${thumbText} · ` : ""}{tr(showHidden ? "status.hiddenShown" : "status.hiddenHidden")}{available !== null ? ` · ${tr("status.free", { size: formatBytes(available, language) })}` : remote ? ` · ${tr("status.remote")}` : ""}</span>
     </div>
   );

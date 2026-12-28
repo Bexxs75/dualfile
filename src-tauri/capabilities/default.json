@@ -130,6 +130,8 @@
     "core:window:allow-is-maximized",
     "core:window:allow-is-fullscreen",
     "allow-space-free",
+    "allow-folder-size",
+    "allow-cancel-folder-size",
     "allow-usage-start",
     "allow-usage-node",
     "allow-usage-close",

@@ -82,6 +82,8 @@ export interface DualfileApi extends SystemApi {
   onTerminalOutput(handler: (event: TerminalOutput) => void): () => void;
   onTerminalExit(handler: (event: TerminalExit) => void): () => void;
   spaceFree(path: string): Promise<{ available: number; total: number } | null>;
+  folderSize(path: string, id: number): Promise<[bytes: number, incomplete: boolean] | null>;
+  cancelFolderSize(id: number): Promise<void>;
   usageStart(path: string, options: { oneFileSystem: boolean; includeProjects?: string[] }): Promise<number>;
   usageNode(id: number, nodePath?: string): Promise<UsagePage>;
   usageClose(id: number): Promise<void>;

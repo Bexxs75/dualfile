@@ -129,7 +129,7 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
         event.preventDefault();
         // Gehaltenes Enter öffnet nur einmal: Es soll kein Programm mehrfach oder im nächsten Ordner starten.
         if (command === "open" && event.repeat) return;
-        controller.command(command);
+        controller.command(command, event.key);
         return;
       }
       if (runTool()) return;

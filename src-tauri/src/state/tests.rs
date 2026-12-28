@@ -2730,3 +2730,36 @@ fn only_the_checked_local_program_is_started() {
         Ok(Some(_))
     ));
 }
+
+#[test]
+fn folder_size_uses_usage_rules_and_skips_network_roots() {
+    let mut f = fixture();
+    let dir = f.dir("folder");
+    let file = f.file("folder/sub/file", "12345");
+    fs::hard_link(file, f.p("folder/duplicate")).unwrap();
+    std::os::unix::fs::symlink("sub", f.p("folder/link")).unwrap();
+    let local = "1 0 0:1 / / rw - ext4 fake rw\n";
+    f.state.mount_override = Some(Arc::from(local));
+    let job = JobHandle::silent();
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((8, false)));
+    f.state.mount_override = Some(Arc::from(format!(
+        "{local}2 1 0:2 / {dir} rw - nfs fake rw\n"
+    )));
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), None);
+    f.state.mount_override = Some(Arc::from(local));
+    job.cancel();
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), None);
+}
+
+#[test]
+fn folder_size_cancel_may_overtake_the_start() {
+    let f = fixture();
+    f.state.folder_size_cancel(1);
+    assert!(f.state.folder_size_begin(1).unwrap().is_none());
+    let job = f.state.folder_size_begin(2).unwrap().unwrap();
+    assert!(f.state.folder_size_begin(3).is_err());
+    f.state.folder_size_cancel(2);
+    assert!(job.is_cancelled());
+    f.state.folder_size_end();
+    assert!(f.state.folder_size_begin(3).unwrap().is_some());
+}

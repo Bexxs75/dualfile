@@ -1,3 +1,4 @@
+import { createFolderSizes } from "./folderSizes";
 import * as availability from "../state/availability";
 import { isToolError, trimContext, usesSide } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
@@ -96,6 +97,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const language = (): Language => resolveLanguage(get().settings.language, navLanguage);
   const tr = (key: TranslationKey, params?: TranslationParams): string => createTranslator(language())(key, params);
 
+  const folderSizes = createFolderSizes(api, get, dispatch);
   const compareFeature = createCompareFeature({ api, get, dispatch, tr, toast, describeError, flushExclusions });
 
   const reqSeq: [number, number] = [0, 0];
@@ -475,7 +477,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   // ---------------------------------------------------------------- Laden
 
-  async function reload(w: WinIdx, then?: { focusName?: string }): Promise<void> {
+  async function reload(w: WinIdx, then?: { focusName?: string; clearSizes?: boolean }): Promise<void> {
     const startPath = activeTabOf(get(), w).path;
     if (isSearchPath(startPath)) {
       reqSeq[w]++; // eine noch laufende Auflistung darf den Such-Tab nicht wegführen
@@ -494,7 +496,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         if (listing.path !== path) path = listing.path;
         if (path !== activeTabOf(get(), w).path) {
           dispatch({ type: "window", w, update: (win) => tabs.navigate(win, path), listing: { path, entries: listing.entries } });
-        } else dispatch({ type: "listing", w, path, entries: listing.entries });
+        } else dispatch({ type: "listing", w, path, entries: listing.entries, clearSizes: then?.clearSizes });
         if (parseRemotePath(path)) await refreshConnections();
         return;
       } catch (error) {
@@ -511,6 +513,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return;
       }
     }
+  }
+
+  // Edits below a folder need not change its mtime. A manual refresh must
+  // therefore also drop totals that an automatic listing would have kept.
+  function refresh(w: WinIdx) {
+    return reload(w, { clearSizes: true });
   }
 
   /** Wechselt in einen Ordner; schlägt das Lesen fehl, bleibt das Fenster unverändert und eine Meldung erscheint. */
@@ -1705,7 +1713,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   // ---------------------------------------------------------------- Befehle
 
-  function command(cmd: Command): void {
+  function command(cmd: Command, key?: string): void {
     const state = get();
     const w = state.active;
     typeaheadState = createTypeahead();
@@ -1798,6 +1806,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         return void planPermanentDelete(captureTargets(w, paths), "permanent");
       }
       case "toggleSelection":
+        if (key === " ") folderSizes.mark(w);
         return select(w, sel.toggleAndAdvance);
       case "selectByPattern":
         return dispatch({ type: "dialog", dialog: { kind: "pattern", mode: "select", w } });
@@ -1810,7 +1819,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "pathInput":
         return dispatch({ type: "pathEdit", w });
       case "refresh":
-        return inSearch(w) ? searchAgain(activeTabOf(state, w).path) : void reload(w);
+        return inSearch(w) ? searchAgain(activeTabOf(state, w).path) : void refresh(w);
       case "toggleHidden":
         return dispatch({ type: "toggleHidden" });
       case "swapPanes":
@@ -2332,6 +2341,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   function onStoreChange(): void {
+    folderSizes.prune();
     syncPlacesVisibility();
     const state = get();
     if (state.phase !== "ready") return;
@@ -2450,6 +2460,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function dispose(): void {
     if (saveTimer !== null) void saveNow();
+    folderSizes.dispose();
     disposed = true;
     cancelSpring();
     document.removeEventListener("keydown", dragKey, true);
@@ -2501,7 +2512,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     tr,
     language,
     toast,
-    reload,
+    reload: refresh,
     navigateTo,
     goUp,
     goBack,

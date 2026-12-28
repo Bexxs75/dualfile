@@ -426,6 +426,8 @@ pub fn run() {
             commands::cancel_search,
             commands::compare_dirs,
             commands::space_free,
+            commands::folder_size,
+            commands::cancel_folder_size,
             commands::usage_start,
             commands::usage_node,
             commands::usage_close,

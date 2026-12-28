@@ -1,3 +1,4 @@
+import type { FolderSizes } from "./tabs";
 import type { Settings } from "../ipc/types";
 import type { Entry } from "../ipc/types";
 import { entryLabel } from "./fileGroup";
@@ -62,12 +63,13 @@ function compareByKey(a: Entry, b: Entry, key: SortKey): number {
 /**
  * Sortiert ohne die Eingabe zu verändern. ".." bleibt ganz oben, danach alle Ordner, danach Dateien –
  * unabhängig von der Richtung (die Richtung gilt innerhalb der Gruppen). Bei Größe/Typ haben
- * Ordner keinen sinnvollen Wert und werden deshalb nach Name aufsteigend geordnet.
+ * Ordner ohne Messwert eine alphabetische Reihenfolge.
  */
 export function sortEntries<T extends Entry>(
   entries: readonly T[],
   key: SortKey,
   direction: SortDirection = "asc",
+  sizes?: FolderSizes,
 ): T[] {
   const sign = direction === "asc" ? 1 : -1;
   const group = (e: Entry): number => (e.name === ".." ? 0 : e.kind === "dir" ? 1 : 2);
@@ -77,6 +79,11 @@ export function sortEntries<T extends Entry>(
       const groups = group(a.entry) - group(b.entry);
       if (groups !== 0) return groups;
       if (group(a.entry) === 0) return a.index - b.index;
+      if (group(a.entry) === 1 && key === "size" && sizes) {
+        const x = sizes.get(a.entry.name)?.bytes, y = sizes.get(b.entry.name)?.bytes;
+        if (x != null && y != null && x !== y) return sign * (x - y);
+        if ((x == null) !== (y == null)) return x == null ? 1 : -1;
+      }
       const dirWithoutMeaning = group(a.entry) === 1 && (key === "size" || key === "type");
       const result = dirWithoutMeaning
         ? naturalCompare(entryLabel(a.entry), entryLabel(b.entry))

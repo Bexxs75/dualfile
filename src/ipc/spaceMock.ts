@@ -26,7 +26,7 @@ export function mockKeep(entries: DupeEntry[], rule: KeepRule, folder: string): 
     return order || lex(a.path, b.path);
   })[0];
 }
-type ScanApi = Pick<DualfileApi, "usageStart" | "usageNode" | "usageClose" | "dupesStart" | "dupesPage" | "dupesClose" | "dupesSuggest" | "dupesTrash">;
+type ScanApi = Pick<DualfileApi, "folderSize" | "cancelFolderSize" | "usageStart" | "usageNode" | "usageClose" | "dupesStart" | "dupesPage" | "dupesClose" | "dupesSuggest" | "dupesTrash">;
 export interface Hooks {
   head?(path: string): string | undefined;
   exclusions?(): ExclusionSettings | undefined;
@@ -80,7 +80,30 @@ export function createSpaceMock(h: Hooks): ScanApi {
     skippedCount: 0,
     incomplete: false
   });
+  let activeFolder: number | null = null;
   return {
+    async cancelFolderSize(id) {
+      if (activeFolder === id) activeFolder = null;
+    },
+    async folderSize(path, id) {
+      path = root(path);
+      activeFolder = id;
+      const exclusions = prepareLocalExclusions(h.exclusions?.(), [path], [], h.list, h.ignoreText);
+      let bytes = 0, incomplete = false;
+      const visit = async (p: string, ignores: IgnoreFile[]) => {
+        if (activeFolder !== id) return;
+        const entry = h.entry(p);
+        if (exclusions.skip(path, p, entry.kind === "dir", ignores)) return;
+        if (entry.error) incomplete = true;
+        else if (entry.kind !== "dir") bytes += entry.size;
+        else {
+          const nested = exclusions.enter(p, ignores);
+          for (const child of h.list(p)) await visit(p.replace(/\/$/, "") + "/" + child.name, nested);
+        }
+      };
+      await visit(path, []);
+      return activeFolder === id ? [bytes, incomplete] : null;
+    },
     async usageStart(path, options) {
       path = root(path);
       const exclusions = prepareLocalExclusions(h.exclusions?.(), [path], includePaths(options.includeProjects, local), h.list, h.ignoreText);

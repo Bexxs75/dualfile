@@ -714,6 +714,8 @@ const en: Record<keyof typeof de, string> = {
   "sync.mirrorReplace": "Makes the right side match the left. Extra files and links on the right go to the trash; emptied folders are then removed.",
   "sync.mirrorMissing": "Adds missing items on the right. Extra files and links on the right go to the trash; emptied folders are then removed. Existing files are not overwritten.",
   "settings.accent.default": "Match the design",
+  "folderSize.pending": "Calculating folder size",
+  "folderSize.partial": "≥ {size}",
   "status.selectedFileSize": "Selected: {size} (excluding folders)",
   "similar.trash": "Move to trash …",
   "similar.local": "Nothing leaves this computer.",
