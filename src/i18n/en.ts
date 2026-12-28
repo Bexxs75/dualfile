@@ -1262,6 +1262,7 @@ const en: Record<keyof typeof de, string> = {
   "jobs.cancel": "Cancel job",
   "toast.webdavFoldersKept": "Files moved. The folders remain on the server because WebDAV can only delete them with their contents.",
   "jobs.dismiss": "Dismiss",
+  "jobs.summary.trash": "Not moved to the Trash: {failed}",
   "jobs.summary.copy": "{failed} of {total} not copied",
   "jobs.summary.move": "{failed} of {total} not moved",
   "jobs.summary.delete": "{deleted} deleted, {failed} not deleted",

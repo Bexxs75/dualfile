@@ -2713,7 +2713,11 @@ pub fn trash_items_checked(
             r.warnings.push((p.clone(), reason));
             continue;
         }
-        match v.trash_with_identity(p) {
+        match v.trash_for_job(p, job) {
+            Err(Error::Cancelled) => {
+                r.cancelled = true;
+                break;
+            }
             Ok(identity) => {
                 if let Some(id) = identity {
                     r.trashed.insert(p.clone(), id);

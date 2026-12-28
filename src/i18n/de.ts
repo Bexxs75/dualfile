@@ -1258,6 +1258,7 @@ const de = {
   "jobs.cancel": "Auftrag abbrechen",
   "toast.webdavFoldersKept": "Dateien verschoben. Die Ordner bleiben auf dem Server, weil WebDAV sie nur mitsamt Inhalt löschen kann.",
   "jobs.dismiss": "Entfernen",
+  "jobs.summary.trash": "Nicht in den Papierkorb verschoben: {failed}",
   "jobs.summary.copy": "{failed} von {total} nicht kopiert",
   "jobs.summary.move": "{failed} von {total} nicht verschoben",
   "jobs.summary.delete": "{deleted} gelöscht, {failed} nicht gelöscht",
