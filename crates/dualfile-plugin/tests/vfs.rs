@@ -378,6 +378,28 @@ fn a_write_that_is_not_committed_leaves_nothing_behind() {
 }
 
 #[test]
+fn an_unwinding_write_does_not_remove_its_helper_by_name() {
+    let env = Env::new();
+    let vfs = vfs_for(&env, &Spec::testbin("unwind").writable());
+    let mut writer = vfs
+        .create_write(&p("unwind", "/half.txt"), WriteMode::NoReplace)
+        .unwrap();
+    writer.write_all(&[7u8; 400_000]).unwrap();
+    let helper = names(&vfs, "unwind", "/")
+        .into_iter()
+        .find(|n| n.contains("dfpart"))
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _writer = writer;
+        panic!("interrupted");
+    }));
+    assert!(result.is_err());
+    let after = names(&vfs, "unwind", "/");
+    assert!(after.contains(&helper), "{after:?}");
+    assert!(!after.contains(&"half.txt".to_owned()));
+}
+
+#[test]
 fn a_write_handle_does_not_survive_a_restart_of_the_plugin() {
     let env = Env::new();
     let vfs = vfs_for(&env, &Spec::testbin("restart").writable());

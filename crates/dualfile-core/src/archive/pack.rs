@@ -166,7 +166,13 @@ pub fn pack(
         staged.commit()
     });
     match finished {
-        Ok(()) => report.done = done,
+        Ok(()) => {
+            job.record_change(dst_archive);
+            for source in &done {
+                job.record_done(source);
+            }
+            report.done = done;
+        }
         Err(error) => report
             .failed
             .push((dst_archive.clone(), located(error, dst_archive))),

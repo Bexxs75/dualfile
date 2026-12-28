@@ -221,6 +221,18 @@ impl AppState {
             }
         };
         let status = self.jobs.wait(job_id);
+        if let Some(report) = status
+            .as_ref()
+            .and_then(|s| s.report.as_ref())
+            .filter(|r| r.panic_changes.is_some())
+        {
+            let mut answer =
+                UndoResultDto::from_report(Ok(self.undo.interrupted_undo(id, &report.done)));
+            answer.job_id = job_id;
+            answer.ok = false;
+            answer.errors.push("uncertain");
+            return answer;
+        }
         let mut answer = lock(&result).take().unwrap_or_else(|| UndoResultDto {
             ok: false,
             done: 0,

@@ -938,7 +938,8 @@ mod tests {
             .into_iter()
             .map(|e| e.name)
             .collect();
-        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with("u.bin.dualfile-tmp-"));
         std::fs::remove_dir_all(&tmp).ok();
         // a pinned key that differs is refused
         pins.set(crate::trust::Pin {

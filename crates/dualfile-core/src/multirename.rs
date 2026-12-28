@@ -94,6 +94,7 @@ fn restore(v: &dyn Vfs, staged: &Staged, report: &mut RenameManyReport, job: &Jo
     if v.rename(&staged.temp, &staged.mover.old, ReplaceMode::NoReplace)
         .is_ok()
     {
+        job.forget_change(&staged.temp);
         return true;
     }
     job.emit(ProgressEvent::ItemFailed(staged.mover.old.clone()));
@@ -306,7 +307,10 @@ fn rename_impl(
             }
         }
         match stage(v, folder, &mover.old) {
-            Ok(temp) => staged.push(Staged { mover, temp }),
+            Ok(temp) => {
+                job.record_change(&temp);
+                staged.push(Staged { mover, temp });
+            }
             Err(error) => {
                 if review.is_some() {
                     blocked.insert(key(&mover.old_name));
@@ -354,6 +358,8 @@ fn rename_impl(
         }
         match v.rename(&entry.temp, &entry.mover.new, ReplaceMode::NoReplace) {
             Ok(()) => {
+                job.forget_change(&entry.temp);
+                job.record_done(&entry.mover.new);
                 job.emit(ProgressEvent::ItemDone(entry.mover.new.clone()));
                 report.renamed.push(RenameResult {
                     old: entry.mover.old,

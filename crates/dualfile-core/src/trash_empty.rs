@@ -277,6 +277,7 @@ fn purge_with_table(
             if !removed {
                 return Ok(false);
             }
+            job.record_done(&shown);
             let mut record = name.to_os_string();
             record.push(".trashinfo");
             match rustix::fs::unlinkat(&info, &record, rustix::fs::AtFlags::empty()) {
@@ -344,11 +345,16 @@ fn empty_with<
             || job.is_cancelled(),
             move |progress| {
                 let _lease = lease;
-                purge(&target, &worker, &progress)
+                // The pool catches panics and otherwise turns them into a timeout.
+                // Forward this one to the job so it retains the completed deletions.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    purge(&target, &worker, &progress)
+                }))
             },
         );
         match result {
-            Some(Ok(part)) => {
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            Some(Ok(Ok(part))) => {
                 report.done.extend(part.done);
                 report.failed.extend(part.failed);
                 report.cancelled |= part.cancelled;
@@ -539,6 +545,33 @@ mod tests {
         assert!(same_device(&root, root_device).is_ok());
         assert!(same_device(&root, root_device + 1).is_err());
     }
+    #[test]
+    fn purge_panic_reaches_job_with_completed_deletions() {
+        let manager = crate::jobs::JobManager::default();
+        let id = manager.submit(
+            "empty",
+            Box::new(|job| {
+                empty_with(
+                    vec!["/trash".into()],
+                    job,
+                    Arc::new(()),
+                    &Pool::new(1),
+                    Duration::from_secs(10),
+                    Arc::new(|path: &Path, job: &JobHandle, _: &ProgressWatchdog| {
+                        job.record_done(&VPath::local(path).unwrap());
+                        panic!("interrupted purge");
+                    }),
+                )
+            }),
+        );
+        let status = manager.wait(id).unwrap();
+        assert_eq!(status.state, crate::jobs::JobState::Failed);
+        assert_eq!(
+            status.report.unwrap().done,
+            [VPath::local("/trash").unwrap()]
+        );
+    }
+
     #[test]
     fn healthy_progress_can_take_longer_than_the_old_total_budget() {
         let temp = tempfile::tempdir().unwrap();

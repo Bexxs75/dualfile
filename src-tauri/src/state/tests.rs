@@ -2171,6 +2171,46 @@ fn rename_many_review_checks_sources_after_a_delayed_job_start() {
 }
 
 #[test]
+fn interrupted_job_reports_changes_in_event_and_snapshot_but_undo_stays_private() {
+    for undo in [false, true] {
+        let f = fixture();
+        let source = f.file("from/file", "copy");
+        let src = VPath::local(&source).unwrap();
+        let dest = VPath::local(f.dir("to")).unwrap();
+        let id = f
+            .state
+            .submit_job(
+                if undo { "Rückgängig" } else { "Copy" }.into(),
+                vec![],
+                move |_| {
+                    Box::new(move |job| {
+                        ops::copy(&LocalVfs, &[src], &LocalVfs, &dest, None, job);
+                        panic!("private payload");
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(f.finish(id).state, JobState::Failed);
+        let dto = f.state.jobs().into_iter().find(|job| job.id == id).unwrap();
+        assert_eq!(dto.files_done, 1);
+        assert!(f
+            .drain()
+            .into_iter()
+            .any(|e| matches!(e, CoreEventDto::Job { status } if *status == dto)));
+        assert!(!serde_json::to_string(&dto)
+            .unwrap()
+            .contains("private payload"));
+        if undo {
+            assert!(dto.done_paths.is_empty());
+            assert_eq!(dto.panic_changes, Some(vec![]));
+        } else {
+            assert_eq!(dto.done_paths, [source]);
+            assert_eq!(dto.panic_changes, Some(vec![f.p("to/file")]));
+        }
+    }
+}
+
+#[test]
 fn copy_job_does_not_expose_review_done_paths() {
     let f = fixture();
     let source = f.file("from/file", "copy");

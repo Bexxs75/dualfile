@@ -688,7 +688,8 @@ mod tests {
             .unwrap();
         aborted.write_all(b"aborted").unwrap();
         drop(aborted);
-        assert_eq!(server.names_in("/team"), ["new", "read"]);
+        assert!(!server.exists("/team/aborted"));
+        assert_eq!(server.names_in("/team").len(), 3);
         vfs.rename(&p("/team/new"), &p("/team/renamed"), ReplaceMode::NoReplace)
             .unwrap();
         assert_eq!(server.get("/team/renamed").unwrap(), b"new");

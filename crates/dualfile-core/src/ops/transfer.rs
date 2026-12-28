@@ -624,6 +624,8 @@ impl Plan {
             {
                 match dv.rename(src, &dst, ReplaceMode::NoReplace) {
                     Ok(()) => {
+                        job.record_done(src);
+                        job.record_change(&dst);
                         report.renamed_in_place = true;
                         report.done.push(src.clone());
                         report.created.push((src.clone(), dst));
