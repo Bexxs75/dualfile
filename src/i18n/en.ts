@@ -1470,6 +1470,9 @@ const en: Record<keyof typeof de, string> = {
   "bookmarks.color": "Color",
   "bookmarks.shortcut": "Alt+{number}",
   "bookmarks.empty": "No bookmarks yet. Pin a folder with the pin button.",
+  "bookmarks.unsupported": "This location cannot be pinned. Server folders require a saved connection profile.",
+  "bookmarks.invalid": "You can save up to 200 bookmarks with names of up to 255 bytes each.",
+  "bookmarks.missingProfile": "The saved connection profile for this bookmark is missing.",
   "bookmarks.invalidColor": "Invalid color, expected #rrggbb.",
   "bookmarks.dragHint": "Drag to reorder",
 

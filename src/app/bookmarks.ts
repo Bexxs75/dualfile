@@ -9,23 +9,38 @@ import { activeTabOf, type AppState, type WinIdx } from "./state";
 export interface BookmarksDeps {
   get: () => AppState;
   updateSettings: (update: (settings: Settings) => Settings) => void;
-  navigateTo: (w: WinIdx, path: string) => Promise<unknown>;
+  report: (key: TranslationKey) => void;
+  navigatePlace: (w: WinIdx, path: string) => Promise<unknown>;
 }
 
 export function createBookmarksFeature(deps: BookmarksDeps) {
-  const { get, updateSettings, navigateTo } = deps;
+  const { get, updateSettings, navigatePlace, report } = deps;
+
+  function pinBookmarkPath(raw: string, color?: string, index?: number): boolean {
+    const path = bookmarkOps.bookmarkPath(raw, get());
+    if (!path) { report("bookmarks.unsupported"); return false; }
+    const result = bookmarkOps.pin(get().settings.bookmarks, path, undefined, color);
+    if (!result.ok) { report("bookmarks.invalid"); return false; }
+    let bookmarks = result.bookmarks;
+    if (index !== undefined) {
+      const from = bookmarks.findIndex(b => bookmarkOps.isPinned([b], path));
+      const moved = bookmarkOps.move(bookmarks, from, Math.min(index, bookmarks.length - 1));
+      if (moved.ok) bookmarks = moved.bookmarks;
+    }
+    updateSettings(s => ({ ...s, bookmarks }));
+    return true;
+  }
 
   function togglePin(w: WinIdx = get().active): void {
-    const path = activeTabOf(get(), w).path;
+    const raw = activeTabOf(get(), w).path;
+    const path = bookmarkOps.bookmarkPath(raw, get());
     const bookmarks = get().settings.bookmarks;
-    if (bookmarkOps.isPinned(bookmarks, path)) return updateSettings((s) => ({ ...s, bookmarks: bookmarkOps.unpin(s.bookmarks, path) }));
-    const color = accentPresets[bookmarks.length % accentPresets.length];
-    const result = bookmarkOps.pin(bookmarks, path, path === "/" ? "/" : undefined, color);
-    if (result.ok) updateSettings((s) => ({ ...s, bookmarks: result.bookmarks }));
+    if (path && bookmarkOps.isPinned(bookmarks, path)) return unpinBookmark(path);
+    pinBookmarkPath(raw, accentPresets[bookmarks.length % accentPresets.length]);
   }
 
   async function openBookmark(path: string): Promise<void> {
-    await navigateTo(get().active, path);
+    await navigatePlace(get().active, path);
   }
 
   function openBookmarkNumber(n: number): void {
@@ -42,7 +57,7 @@ export function createBookmarksFeature(deps: BookmarksDeps) {
     ]) {
       if (!step) continue;
       const result = step();
-      if (!result.ok) return result.error === "invalidColor" ? "bookmarks.invalidColor" : "error.name.empty";
+      if (!result.ok) return result.error === "invalidBookmark" ? "bookmarks.invalid" : result.error === "invalidColor" ? "bookmarks.invalidColor" : "error.name.empty";
       bookmarks = result.bookmarks;
     }
     updateSettings((s) => ({ ...s, bookmarks }));
@@ -57,5 +72,5 @@ export function createBookmarksFeature(deps: BookmarksDeps) {
     if (result.ok) updateSettings((s) => ({ ...s, bookmarks: result.bookmarks }));
   }
 
-  return { togglePin, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark };
+  return { pinBookmarkPath, togglePin, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark };
 }

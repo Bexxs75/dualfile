@@ -20,7 +20,7 @@ import { QuickView } from "./lister/QuickView";
 
 import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
 import { Icon } from "./Icon";
-import { isPinned } from "../state/bookmarks";
+import { bookmarkPath, isPinned } from "../state/bookmarks";
 import { useThumbProgress } from "../state/thumbProgress";
 
 function Tabs({ w }: { w: WinIdx }) {
@@ -143,7 +143,8 @@ function PathBar({ w }: { w: WinIdx }) {
   const canGoBack = useAppState((state) => historyTarget(activeTabOf(state, w), "back") !== undefined);
   const editing = useAppState((state) => state.pathEditing === w);
   const bookmarks = useAppState(state => state.settings.bookmarks);
-  const pinned = isPinned(bookmarks, path);
+  const savedPath = useAppState(state => bookmarkPath(path, state));
+  const pinned = savedPath !== null && isPinned(bookmarks, savedPath);
   const places = useAppState(state => state.places);
   const drives = places?.drives ?? [];
   const crumbs = crumbsOf(path, connections);

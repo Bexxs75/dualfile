@@ -678,3 +678,34 @@ test("a desktop bookmark is announced as system place, can be hidden, and a clic
   await waitFor(() => expect(row()).toBeNull());
   expect(within(sidebar()).getAllByRole("treeitem", { name: /^Home server/ })).toHaveLength(1);
 });
+
+test("drag a server folder, restart disconnected, reconnect to the folder and unpin it", async () => {
+  const app = await setupApp({ settings: { bookmarks: [bookmark] } });
+  const { controller, store } = app.runtime;
+  const { profile } = await app.api.connectionSave(newSshProfile("nas"));
+  const connection = await app.api.connectionConnect(profile.id);
+  if (connection.state !== "connected") throw new Error("expected connection");
+  await act(async () => { await controller.navigateTo(0, connection.root); });
+  dragFocused(app, "projekte");
+  fireEvent.drop(sidebar().querySelector(".sidebar-bookmark-gap")!);
+  const path = `conn:${profile.id}!/projekte`;
+  expect(store.getState().settings.bookmarks.map(b => b.path)).toEqual([path, DOCS]);
+  expect(controller.bookmarkTarget(0)).toBe(path);
+  await act(async () => { await controller.saveNow(); });
+  const { settings } = await app.api.loadSettings();
+  expect(settings.bookmarks[0]).toMatchObject({ name: "projekte", path });
+  expect(JSON.stringify(settings)).not.toContain(connection.root);
+  app.view.unmount();
+  await app.api.connectionDisconnect(profile.id);
+
+  const restarted = await setupApp({ wrap: () => app.api });
+  expect(restarted.runtime.store.getState().remoteConnections).toEqual({});
+  await restarted.user.click(item(/^projekte/));
+  await waitFor(() => expect(activeTabOf(restarted.runtime.store.getState(), 0).path).toMatch(/^sftp:.*!\/projekte$/));
+  const pin = restarted.pane(0).querySelector("button.pin")!;
+  expect(pin).toHaveAttribute("aria-pressed", "true");
+  await restarted.user.click(pin);
+  expect(restarted.runtime.store.getState().settings.bookmarks.map(b => b.path)).toEqual([DOCS]);
+  await restarted.user.click(pin);
+  expect(restarted.runtime.store.getState().settings.bookmarks[1]?.path).toBe(path);
+});

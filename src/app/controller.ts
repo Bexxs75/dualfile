@@ -274,10 +274,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (key.startsWith("trash:")) return lockedFolder(from) || parseRemotePath(activeTabOf(get(), from).path) ? { block: "error.readOnly" } : { trash: true };
     if (place.state === "disconnected") return { block: "sidebar.dropConnect" };
     if (place.state === "unmounted" || place.disabled || !place.path) return { block: "sidebar.dropMount" };
-    if (isArchivePath(place.path) || place.readOnly || readOnlyPlace(place.path)) return { block: "error.readOnly" };
-    const remote = parseRemotePath(place.path);
+    const path = resolvePlace(place.path)?.path;
+    if (!path) return { block: "sidebar.dropConnect" };
+    if (isArchivePath(path) || place.readOnly || readOnlyPlace(path)) return { block: "error.readOnly" };
+    const remote = parseRemotePath(path);
     if (remote && !remoteConnected(remote.id)) return { block: "sidebar.dropConnect" };
-    return { path: place.path };
+    return { path };
   }
   function dropOnPlace(key: string, shift: boolean) {
     const drag = get().drag; finishDrop();
@@ -293,34 +295,21 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     openTransfer(shift ? "move" : "copy", drag.from, target.path);
   }
-  /** Merkt einen Ordner als Lesezeichen (Ort); false, wenn das Limit erreicht ist oder er nicht gemerkt werden kann. */
-  function pinBookmarkPath(path: string): boolean {
-    const current = get().settings.bookmarks;
-    if (current.length >= 200 && !current.some(b => b.path === path)) return false;
-    const pinned = bookmarkOps.pin(current, path);
-    if (!pinned.ok) return false;
-    updateSettings(s => ({ ...s, bookmarks: pinned.bookmarks }));
-    return true;
-  }
-  /** Pfad des einen markierten (sonst fokussierten) lokalen Ordners; sonst null. */
   function bookmarkTarget(w: WinIdx): string | null {
     const dir = activeTabOf(get(), w).path;
-    if (!dir.startsWith("/")) return null;
+    if (!dir.startsWith("/") && !parseRemotePath(dir) && !dir.startsWith("plugin:")) return null;
     const names = targetNames(w);
     if (names.length !== 1) return null;
-    return entriesOf(w).find(e => e.name === names[0])?.kind === "dir" ? joinPath(dir, names[0]!) : null;
+    if (entriesOf(w).find(e => e.name === names[0])?.kind !== "dir") return null;
+    const path = joinPath(dir, names[0]!);
+    return bookmarkOps.bookmarkPath(path, get()) ?? path;
   }
   function pinDraggedBookmark(index: number) {
     const drag = get().drag; finishDrop();
     if (!drag || internal?.search || refuseInSearch(drag.from)) return;
     const plan = planOperation("copy", snapshot(drag.from), snapshot(otherWindow(drag.from)));
     if (!plan || plan.count !== 1 || plan.folderCount !== 1) { toast(tr("sidebar.pinFolder"), "error"); return; }
-    const path = plan.sources[0]!;
-    if (!pinBookmarkPath(path)) return;
-    const bookmarks = get().settings.bookmarks;
-    const from = bookmarks.findIndex(b => b.path === path);
-    const moved = bookmarkOps.move(bookmarks, from, Math.min(index, bookmarks.length - 1));
-    if (moved.ok) updateSettings(s => ({ ...s, bookmarks: moved.bookmarks }));
+    pinBookmarkPath(plan.sources[0]!, undefined, index);
   }
   const pathInPlace = (path: string, root: string) => inside(isArchivePath(path) ? archiveHostFolder(path) ?? path : path, root);
   function isUnmountBusy() { const d = get().dialog; return d?.kind === "placeConfirm" && d.busy === true; }
@@ -840,25 +829,40 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return dialog?.kind === "connections" && dialog.entry?.action === "connect" && dialog.entry.profile?.id === profileId;
   }
 
+  // Drops and spring-loading need a live path. Only explicit navigation may start a connection.
+  function resolvePlace(saved: string) {
+    const state = get();
+    if (saved.startsWith("conn:")) {
+      const location = bookmarkOps.profileLocation(saved);
+      const entry = location && state.connections.find(e => e.profile.id === location.id);
+      if (!location || !entry) return null;
+      const live = entry.connected && entry.root && parseRemotePath(entry.root);
+      return live ? { path: live.root + location.inner } : { profile: entry.profile, inner: location.inner };
+    }
+    const path = currentRemotePath(saved, state.remoteConnections);
+    const remote = parseRemotePath(path);
+    const connection = remote && state.remoteConnections[remote.id];
+    return remote && connection && !connection.connected ? { profile: connection.profile, inner: remote.inner } : { path };
+  }
+
   async function navigatePlace(w: WinIdx, saved: string, history?: "back" | "forward"): Promise<boolean> {
-    const target = currentRemotePath(saved, get().remoteConnections);
-    const remote = parseRemotePath(target);
-    const connection = remote && get().remoteConnections[remote.id];
-    if (connection && !connection.connected) {
-      if (connectPending(connection.profile.id)) return false;
+    const target = resolvePlace(saved);
+    if (!target) { toast(tr("bookmarks.missingProfile"), "error"); return false; }
+    if (target.profile) {
+      if (connectPending(target.profile.id)) return false;
       const sourceIndex = get().windows[w].activeTab;
       const dialog: Dialog = { kind: "connections", entry: {
-        action: "connect", profile: connection.profile,
+        action: "connect", profile: target.profile,
         onConnected: async root => {
           if (get().dialog !== dialog || get().windows[w].activeTab !== sourceIndex) return false;
           const live = parseRemotePath(root);
-          return navigateTo(w, live ? live.root + remote.inner : root, undefined, undefined, history);
+          return navigateTo(w, live ? live.root + target.inner : root, undefined, undefined, history);
         },
       } };
       dispatch({ type: "dialog", dialog });
       return false;
     }
-    return navigateTo(w, target, undefined, undefined, history);
+    return navigateTo(w, target.path, undefined, undefined, history);
   }
 
   async function convertMount(w: WinIdx, path: string, draft: import("../ipc/types").ConnectionProfile) {
@@ -1665,7 +1669,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  const { togglePin: pinFolder, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark } = createBookmarksFeature({ get, updateSettings, navigateTo });
+  const { pinBookmarkPath, togglePin: pinFolder, openBookmark, openBookmarkNumber, editBookmark, unpinBookmark, moveBookmark } = createBookmarksFeature({ get, updateSettings, navigatePlace, report: key => toast(tr(key), "error") });
   const togglePin = (w: WinIdx = get().active): void => { if (!refuseInSearch(w)) pinFolder(w); };
 
   // ---------------------------------------------------------------- Papierkorb-Ansicht
@@ -2168,8 +2172,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function placeSpringable(key: string, place: import("../state/places").Place, target: WinIdx): boolean {
     if (!place.path || place.disabled || place.discoveryKey || place.systemKey || key.startsWith("trash:") || isUnmountBusy()) return false;
     if (place.state === "unmounted" || place.state === "disconnected" || place.state === "connecting") return false;
-    const path = currentRemotePath(place.path, get().remoteConnections);
-    return reachablePath(path) && !samePath(path, activeTabOf(get(), target).path);
+    const path = resolvePlace(place.path)?.path;
+    return !!path && reachablePath(path) && !samePath(path, activeTabOf(get(), target).path);
   }
   /** Ziehen über einem Seitenleisten-Ort. Das Ablegen selbst bleibt bei `dropOnPlace` (jeder Ort erhält weiter sein drop). */
   function dragOverPlace(key: string, shift: boolean, x: number, y: number): void {

@@ -261,6 +261,8 @@ describe("Sitzung", () => {
     let w = navigate(createWindow("/a"), "trash:");
     w = navigate(newTab(w), "sftp://otto@server/home");
     w = navigate(newTab(w), "plugin:demo!/x");
+    w = navigate(newTab(w), "ftps:c1!/x");
+    w = navigate(newTab(w), "nfs:c2!/x");
     w = { ...w, activeTab: 2 };
     const session = toSession(w);
     expect(session).toEqual({ tabs: [{ path: "", sort: "name", filter: "" }], activeTab: 0 });

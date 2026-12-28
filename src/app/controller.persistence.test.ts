@@ -82,3 +82,24 @@ test("switching back to the saved state while a save is running is written after
   expect(r.saveSettings.mock.calls[1]![0].language).toBe(original);
   r.controller.dispose();
 });
+
+test("unsupported pins report an error and invalid bookmark rows cannot poison later writes", async () => {
+  const r = await setup();
+  const c = r.controller;
+  for (const path of ["sftp:unknown!/work", "plugin:demo!/work", "trash:"]) {
+    expect(c.pinBookmarkPath(path)).toBe(false);
+  }
+  expect(r.store.getState().toasts.some(t => t.kind === "error")).toBe(true);
+  const valid = { name: "Work", path: "/work", color: "#123456", order: 0 };
+  c.updateSettings(s => ({ ...s, bookmarks: [
+    { ...valid, path: "ftp:user:secret@host!/x" }, { ...valid, path: "conn:bad!/.." },
+    { ...valid, name: "ä".repeat(128) }, { ...valid, color: "red" }, valid, { ...valid, path: "trash:" },
+  ] }));
+  await c.saveNow();
+  c.updateSettings(s => ({ ...s, fontSize: 17 }));
+  await c.saveNow();
+  expect(r.saveSettings).toHaveBeenCalledTimes(2);
+  expect(r.saveSettings.mock.calls[1]![0]).toMatchObject({ bookmarks: [valid, { path: "trash:" }], fontSize: 17 });
+  expect(r.store.getState().saveError).toBe("");
+  c.dispose();
+});

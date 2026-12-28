@@ -1467,6 +1467,9 @@ const de = {
   "bookmarks.color": "Farbe",
   "bookmarks.shortcut": "Alt+{number}",
   "bookmarks.empty": "Noch keine Lesezeichen. Merke einen Ordner mit dem Stecknadel-Knopf.",
+  "bookmarks.unsupported": "Dieser Ort kann nicht angeheftet werden. Für Serverordner ist ein gespeichertes Verbindungsprofil erforderlich.",
+  "bookmarks.invalid": "Höchstens 200 Lesezeichen mit Namen von jeweils maximal 255 Bytes sind möglich.",
+  "bookmarks.missingProfile": "Das gespeicherte Verbindungsprofil für dieses Lesezeichen fehlt.",
   "bookmarks.invalidColor": "Ungültige Farbe, erwartet wird #rrggbb.",
   "bookmarks.dragHint": "Zum Umsortieren ziehen",
 

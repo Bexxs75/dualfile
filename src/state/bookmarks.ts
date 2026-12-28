@@ -1,12 +1,54 @@
-import type { Bookmark } from "../ipc/types";
-import { baseName, normalizePath } from "./paths";
+import type { Bookmark, ConnectionEntry } from "../ipc/types";
+import { baseName, normalizePath, parseArchivePath, parseRemotePath, type RemoteConnections } from "./paths";
 
 export type BookmarkResult = { ok: true; bookmarks: Bookmark[] } | { ok: false; error: BookmarkError };
-export type BookmarkError = "invalidColor" | "emptyName" | "notFound" | "badIndex";
+export type BookmarkError = "invalidColor" | "emptyName" | "notFound" | "badIndex" | "invalidBookmark";
 
 export const DEFAULT_BOOKMARK_COLOR = "#4f8cff";
 
 export const isValidColor = (color: string): boolean => /^#[0-9a-fA-F]{6}$/.test(color);
+
+const encoder = new TextEncoder();
+const plain = (value: string, limit: number) => !value.includes("\0") && encoder.encode(value).length <= limit;
+
+// Mirror parse_profile_path and the settings limits before a bad row can block autosave.
+export function profileLocation(path: string) {
+  const match = /^conn:([a-z0-9-]{1,32})!(\/.*)$/.exec(path);
+  if (!match || /[\\\p{Cc}]/u.test(path) || !plain(path, 4096)) return null;
+  const inner = match[2]!;
+  const parts = inner.split("/").filter(Boolean);
+  if (parts.length > 128 || parts.some(p => p === "." || p === ".." || !plain(p, 255))) return null;
+  return { id: match[1]!, inner };
+}
+
+function stablePath(path: string): boolean {
+  if (!plain(path, 4096)) return false;
+  if (profileLocation(path)) return true;
+  // Only local archives have a stable host path.
+  for (let archive = parseArchivePath(path); archive; archive = parseArchivePath(path)) path = archive.outer;
+  return path.startsWith("/");
+}
+
+export function bookmarkPath(path: string, state: { remoteConnections: RemoteConnections; connections: readonly ConnectionEntry[] }): string | null {
+  const remote = parseRemotePath(path);
+  if (remote) {
+    const id = state.remoteConnections[remote.id]?.profile.id;
+    if (!id || !state.connections.some(e => e.profile.id === id)) return null;
+    path = `conn:${id}!${remote.inner}`;
+  }
+  return stablePath(path) ? normalizePath(path) : null;
+}
+
+// Only what the Rust settings check refuses is dropped; older rows such as `trash:` stay.
+function accepted(path: string): boolean {
+  if (!plain(path, 4096) || /^(ftp|sftp|smb|nfs|webdav|plugin):/.test(path)) return false;
+  return !path.startsWith("conn:") || profileLocation(path) !== null;
+}
+
+export function persistentBookmarks(bookmarks: Bookmark[]): Bookmark[] {
+  return bookmarks.filter(b => accepted(b.path) && plain(b.name, 255) && isValidColor(b.color)
+    && Number.isInteger(b.order) && b.order >= 0 && b.order <= 0xffffffff).slice(0, 200);
+}
 
 /** Sortiert nach `order` und nummeriert lückenlos 0..n-1 neu; alle Funktionen liefern so normalisierte Listen. */
 function normalize(bookmarks: readonly Bookmark[]): Bookmark[] {
@@ -30,9 +72,10 @@ export function pin(
 ): BookmarkResult {
   const norm = normalizePath(path);
   if (!isValidColor(color)) return { ok: false, error: "invalidColor" };
-  const label = (name ?? baseName(norm)).trim();
+  const label = (name ?? baseName(profileLocation(norm)?.inner ?? norm)).trim();
   if (label === "") return { ok: false, error: "emptyName" };
   if (bookmarks.some((b) => normalizePath(b.path) === norm)) return ok(bookmarks);
+  if (!stablePath(norm) || !plain(label, 255) || bookmarks.length >= 200) return { ok: false, error: "invalidBookmark" };
   return ok([...bookmarks, { name: label, path: norm, color, order: bookmarks.length }]);
 }
 
@@ -57,6 +100,7 @@ function update(
 export function rename(bookmarks: readonly Bookmark[], path: string, name: string): BookmarkResult {
   const label = name.trim();
   if (label === "") return { ok: false, error: "emptyName" };
+  if (!plain(label, 255)) return { ok: false, error: "invalidBookmark" };
   return update(bookmarks, path, (b) => ({ ...b, name: label }));
 }
 
