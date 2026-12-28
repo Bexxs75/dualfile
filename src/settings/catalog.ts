@@ -1,3 +1,4 @@
+import { themeNames } from "../themes/tokens";
 import { defaultSettings } from "../app/state";
 import type { Settings, SettingsBase, SettingsTab } from "../ipc/types";
 import type { TranslationKey } from "../i18n";
@@ -23,7 +24,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "titleBar", section: "allgemein", group: "mainWindow", label: "settings.titleBar", help: "settings.titleBar.help", kind: "segment", options: ["auto", "system", "custom"] },
   { id: "settingsWindowSizeMode", section: "allgemein", group: "window", label: "settings.windowSize", kind: "segment", options: ["ask", "always", "never"],
     keywords: ["settings.windowSize.hint.ask", "settings.windowSize.hint.always", "settings.windowSize.hint.never", "settings.windowSize.rememberedNone"] },
-  { id: "theme", section: "darstellung", group: "design", label: "settings.theme", kind: "custom", options: ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] },
+  { id: "theme", section: "darstellung", group: "design", label: "settings.theme", kind: "custom", options: themeNames },
   { id: "accentAutomatic", section: "darstellung", group: "design", label: "settings.accent.default", kind: "custom" },
   { id: "accent", section: "darstellung", group: "design", label: "settings.accent", kind: "custom", keywords: ["settings.accent.default"] },
   { id: "fontSize", section: "darstellung", group: "text", label: "settings.fontSize", kind: "range", min: 10, max: 24, step: 1 },

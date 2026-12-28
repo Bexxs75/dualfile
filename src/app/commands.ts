@@ -1,3 +1,4 @@
+import { themeNames } from "../themes/tokens";
 import type { Controller } from "./controller";
 import { copyBlock, SEARCH_COMMANDS, searchBlock, searchLabel } from "./search";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
@@ -93,7 +94,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   view("view:size:l", "view.cmd.size.l", "scale", "larger", () => controller.setThumbSize(state.active, "l"));
   view("view:reload", "view.reload", "images", null, () => controller.reloadThumbnails(state.active));
   add("view:clear", "view.clearCache", "images", "", () => controller.openDialog({ kind: "thumbCacheClear" }));
-  for (const theme of ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] as const) {
+  for (const theme of themeNames) {
     add(`theme:${theme}`, `settings.theme.${theme}`, "settings", "", () => controller.updateSettings(s => ({ ...s, theme })));
     result[result.length - 1]!.title = `${tr("palette.theme")}: ${tr(`settings.theme.${theme}`)}`;
   }

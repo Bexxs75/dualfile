@@ -1,13 +1,18 @@
 import { expect, test } from "vitest";
-import { contrastRatio, themes } from "./tokens";
+import { contrastRatio, themeNames, themes } from "./tokens";
 import { isLightBackground, terminalColorsFor, terminalContrast, xtermTheme } from "./terminal";
 
 test("missing mode means green on black", () => {
   expect(terminalColorsFor({ theme: "schiefer" })).toEqual({ bg: "#0a120a", fg: "#4af626" });
 });
 
-test("theme mode follows the active design, custom uses its own colors", () => {
-  expect(terminalColorsFor({ theme: "papier", terminalColors: "theme" })).toEqual({ bg: themes.papier.panel, fg: themes.papier.fg });
+test.each(themeNames)("theme mode follows %s and its ANSI palette", theme => {
+  const colors = terminalColorsFor({ theme, terminalColors: "theme" });
+  expect(colors).toEqual({ bg: themes[theme].panel, fg: themes[theme].fg });
+  expect(isLightBackground(colors.bg)).toBe(themes[theme].colorScheme === "light");
+});
+
+test("custom and preset modes use their own colors", () => {
   expect(terminalColorsFor({ theme: "papier", terminalColors: "custom", terminalBg: "#112233", terminalFg: "#ddeeff" })).toEqual({ bg: "#112233", fg: "#ddeeff" });
   expect(terminalColorsFor({ theme: "papier", terminalColors: "amber" })).toEqual({ bg: "#160f05", fg: "#ffb000" });
 });

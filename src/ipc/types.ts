@@ -549,7 +549,8 @@ export interface Settings {
   /** Upper limit of the thumbnail cache in MB (128 to 8192, steps of 128); missing = 512. */
   thumbCacheLimitMb?: number;
   version: number;
-  theme: "schiefer" | "papier" | "werkstatt" | "weiss" | "spaceship";
+  theme: "schiefer" | "papier" | "werkstatt" | "weiss" | "spaceship"
+    | "graphit" | "silber" | "komet" | "creme" | "mokka" | "nebula";
   accent: string;
   accentAutomatic?: boolean;
   showParentEntry?: boolean;
