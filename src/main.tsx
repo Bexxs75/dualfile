@@ -14,6 +14,9 @@ import { App } from "./App";
 import { createRuntime } from "./app/runtime";
 import { createApi } from "./ipc/factory";
 import { startZoomWatch } from "./app/zoomed";
+import { suppressBrowserMenu } from "./app/browserMenu";
+
+document.addEventListener("contextmenu", suppressBrowserMenu);
 
 // Im Tauri-Fenster trägt der Rust-Kern die API; im Browser-Entwurf die Mock-API.
 const api = createApi();
