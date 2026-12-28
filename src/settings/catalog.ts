@@ -1,3 +1,4 @@
+import { themeNames } from "../themes/tokens";
 import { defaultSettings } from "../app/state";
 import type { Settings, SettingsBase, SettingsTab } from "../ipc/types";
 import type { TranslationKey } from "../i18n";
@@ -23,7 +24,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "titleBar", section: "allgemein", group: "mainWindow", label: "settings.titleBar", help: "settings.titleBar.help", kind: "segment", options: ["auto", "system", "custom"] },
   { id: "settingsWindowSizeMode", section: "allgemein", group: "window", label: "settings.windowSize", kind: "segment", options: ["ask", "always", "never"],
     keywords: ["settings.windowSize.hint.ask", "settings.windowSize.hint.always", "settings.windowSize.hint.never", "settings.windowSize.rememberedNone"] },
-  { id: "theme", section: "darstellung", group: "design", label: "settings.theme", kind: "custom", options: ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] },
+  { id: "theme", section: "darstellung", group: "design", label: "settings.theme", kind: "custom", options: themeNames },
   { id: "accentAutomatic", section: "darstellung", group: "design", label: "settings.accent.default", kind: "custom" },
   { id: "accent", section: "darstellung", group: "design", label: "settings.accent", kind: "custom", keywords: ["settings.accent.default"] },
   { id: "fontSize", section: "darstellung", group: "text", label: "settings.fontSize", kind: "range", min: 10, max: 24, step: 1 },
@@ -32,6 +33,7 @@ export const catalog: readonly SettingEntry[] = [
   { id: "showParentEntry", section: "dateiliste", group: "content", label: "settings.showParentEntry", kind: "switch" },
   { id: "showMountBanner", section: "dateiliste", group: "content", label: "settings.showMountBanner", kind: "switch" },
   { id: "confirmRun", section: "dateiliste", group: "content", label: "settings.confirmRun", help: "settings.confirmRun.help", kind: "switch" },
+  { id: "rightButton", section: "dateiliste", group: "content", label: "settings.rightButton", help: "settings.rightButton.help", kind: "select", options: ["menu", "mark"] },
   { id: "springLoad", section: "dateiliste", group: "content", label: "settings.springLoad", help: "settings.springLoad.help", kind: "switch" },
   { id: "springLoadDelayMs", section: "dateiliste", group: "content", label: "settings.springLoadDelayMs", kind: "range", min: 500, max: 3000, step: 50 },
   { id: "thumbSize", section: "dateiliste", group: "thumbnails", label: "settings.thumbSize", kind: "segment", options: ["s", "m", "l"], keywords: ["view.thumbs"] },

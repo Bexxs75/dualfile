@@ -2,7 +2,7 @@
 # shellcheck disable=SC2015  # ok/bad liefern immer 0, A && B || C ist hier gewollt
 # Kurz-VM-Test für ein Dualfile-AppImage (Entwurf aus der CI, nie lokal gebaut: glibc der VM).
 # Läuft AUF ObiWan (Linux-Test-VMs, siehe docs/release-process.md):
-#   scripts/vmtest-dualfile.sh <kubuntu-kde|ubuntu-gnome> /pfad/Dualfile-X.Y.Z-x86_64.AppImage [Ergebnisordner]
+#   scripts/vmtest-dualfile.sh <kubuntu-kde|ubuntu-gnome|fedora-cosmic> /pfad/Dualfile-X.Y.Z-x86_64.AppImage [Ergebnisordner]
 # Prüft: AppImage startet und zeigt ein Fenster (Screenshot), zweiter Start übergibt an die laufende
 # Instanz (Single-Instance, genau ein Prozess), Fenster schließen (Alt+F4 beendet den Prozess; Tray-Symbol ist in der Sandbox aus, siehe #40).
 # GNOME/Wayland-Umgebung (DISPLAY=:0, mutter-Xauthority, XDG_SESSION_TYPE) wird im Gast gesetzt; ein altes
@@ -26,7 +26,10 @@ cat > "$GUEST" <<'GUESTEOF'
 export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 [ -S /run/user/1000/wayland-0 ] && export WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland
 MUTTER_AUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
-if [ -n "$MUTTER_AUTH" ]; then
+if [ -S /run/user/1000/wayland-1 ] && [ ! -S /run/user/1000/wayland-0 ]; then
+  # COSMIC (Fedora Atomic): Wayland-Socket wayland-1, Xwayland auf :0
+  export WAYLAND_DISPLAY=wayland-1 XDG_SESSION_TYPE=wayland DISPLAY=:0 XDG_CURRENT_DESKTOP=COSMIC
+elif [ -n "$MUTTER_AUTH" ]; then
   # GNOME/Wayland (Ubuntu): Xwayland laeuft auf :0 mit mutter-Auth; ohne diese Umgebung (und mit
   # DISPLAY=:1/xauth_*) erscheint das Fenster nicht (0.4.5-VM-Test, Issue #58).
   export DISPLAY=:0 XAUTHORITY=$MUTTER_AUTH XDG_CURRENT_DESKTOP=ubuntu:GNOME
@@ -53,6 +56,8 @@ case "$1" in
   start) nohup "$IMG" --appimage-extract-and-run >/tmp/df1.log 2>&1 </dev/null & disown; sleep "${2:-12}"; echo "pids=[$(pids)]" ;;
   second) timeout 30 "$IMG" --appimage-extract-and-run >/tmp/df2.log 2>&1 </dev/null; echo "exit=$?"; sleep 2; echo "pids=[$(pids)]" ;;
   state) echo "pids=[$(pids)]" ;;
+  homeclean) rmdir "$HOME/vmtest" 2>/dev/null; true ;;
+  homecheck) [ -d "$HOME/vmtest" ] && { rmdir "$HOME/vmtest"; echo "home=ok"; } || echo "home=fehlt" ;;
 esac
 GUESTEOF
 
@@ -79,6 +84,12 @@ dismiss_keyring
 vm shot "$OUT/$VM-1-start.png" >/dev/null 2>&1 && [ -s "$OUT/$VM-1-start.png" ] && ok "Screenshot $OUT/$VM-1-start.png (Fenster mit Datei-Panes von Hand ansehen!)" || bad "Screenshot fehlgeschlagen"
 r=$(val second); echo "      $(tr '\n' ' ' <<<"$r")"
 grep -q 'exit=0' <<<"$r" && [ "$(cnt "$r")" = 1 ] && ok "Single-Instance: 2. Start endet mit Exit 0, weiter genau ein Prozess" || bad "Single-Instance: $r"
+# Fedora Atomic: /home ist ein Verweis auf /var/home. Im Home muss sich ein Ordner anlegen lassen (GH #36).
+if [ "$VM" = fedora-cosmic ]; then
+  val homeclean >/dev/null
+  vm vnc "key:Escape" "wait:2" "key:Escape" "wait:2" "key:Escape" "wait:2" "key:F7" "wait:3" "type:vmtest" "wait:1" "key:Return" "wait:4" "shot:$OUT/$VM-home.png" >/dev/null 2>&1
+  r=$(val homecheck); grep -q 'home=ok' <<<"$r" && ok "Ordner im Home angelegt (F7)" || bad "Ordner im Home nicht angelegt: $r (Screenshot $OUT/$VM-home.png)"
+fi
 vm vnc "key:alt+F4" "wait:10" "shot:$OUT/$VM-2-nach-schliessen.png" >/dev/null 2>&1 && [ -s "$OUT/$VM-2-nach-schliessen.png" ] \
   && ok "Alt+F4 per VNC gesendet, Screenshot $OUT/$VM-2-nach-schliessen.png (Fenster muss weg sein, von Hand ansehen!)" \
   || bad "VNC-Aufruf (Alt+F4, zweiter Screenshot) fehlgeschlagen: Schließen nicht belegt"

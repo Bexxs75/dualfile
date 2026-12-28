@@ -254,7 +254,7 @@ pub fn validate_settings(s: &SettingsDto) -> Result<(), UiError> {
     {
         return Err(bad_settings("last_seen_version"));
     }
-    if !["schiefer", "papier", "werkstatt", "weiss", "spaceship"].contains(&s.theme.as_str()) {
+    if !dualfile_core::settings::valid_theme(&s.theme) {
         return Err(bad_settings("Theme"));
     }
     if !["compact", "normal", "comfortable"].contains(&s.density.as_str()) {
@@ -730,6 +730,7 @@ mod tests {
             show_parent_entry: true,
             show_mount_banner: true,
             confirm_run: true,
+            right_button: Default::default(),
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { formatBytes, type TranslationKey } from "../i18n";
-import { SEARCH_COMMANDS } from "../app/search";
+import { copyBlock, SEARCH_COMMANDS } from "../app/search";
 import { entryLabel } from "../state/fileGroup";
 import { isArchiveName, isArchivePath, isSearchPath, parseRemotePath } from "../state/paths";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries } from "../app/state";
@@ -88,7 +88,7 @@ export function ContextMenu() {
   ] : parent ? [[cmd("context.open", "open")]] : [
     [cmd("context.open", "open", singleReason), ...(inSearch ? [{ ...cmd("search.showInFolder", "goUp", singleReason), shortcut: tr("search.backspace") }] : [])],
     !multiple && entry?.kind !== "dir" ? [cmd("fkey.f3", "view"), cmd("fkey.f4", "edit", archiveReason)] : [],
-    [cmd("action.copy", "copy", destinationReason), cmd("action.move", "move", archiveReason ?? destinationReason),
+    [cmd(inSearch && archiveReason ? "context.extract" : "action.copy", "copy", copyBlock(state, menu.w) ?? destinationReason), cmd("action.move", "move", archiveReason ?? destinationReason),
       ...(packable ? [{ text: "context.pack" as const, command: "pack" as const, action: () => controller.openPack(menu.w) }] : []),
       ...(!readOnly ? [{ text: "context.duplicate" as const, action: () => void controller.duplicate(menu.w) }] : []),
       ...(readOnly ? [{ text: "context.extract" as const, action: () => controller.openTransfer("copy", menu.w), reason: destinationReason }] : []),

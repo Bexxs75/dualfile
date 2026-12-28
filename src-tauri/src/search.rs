@@ -153,6 +153,7 @@ impl SearchOptionsDto {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHitDto {
+    pub identity: String,
     /// IPC path (an archive entry as `archive:...!/inner`), usable with `list`.
     pub path: String,
     pub kind: &'static str,
@@ -169,6 +170,7 @@ pub struct SearchHitDto {
 
 fn hit_dto(hit: &SearchHit) -> SearchHitDto {
     SearchHitDto {
+        identity: hit.identity.clone(),
         path: vpath_text(&hit.path),
         kind: kind_name(hit.kind),
         size: hit.size,
@@ -450,6 +452,7 @@ mod tests {
     #[test]
     fn hits_send_the_modification_time_in_milliseconds() {
         let hit = SearchHit {
+            identity: "test".into(),
             path: VPath::local("/a.txt").unwrap(),
             kind: dualfile_core::vfs::EntryKind::File,
             size: 1,

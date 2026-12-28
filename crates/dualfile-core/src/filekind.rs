@@ -1070,6 +1070,11 @@ impl MountTable {
             .max_by_key(|mount| mount.point.components().count())
     }
 
+    pub(crate) fn local_mount_id(&self, path: &Path) -> Option<u64> {
+        let mount = self.matching(path)?;
+        (mount.location == Location::Local).then_some(mount.id)
+    }
+
     pub fn location(&self, path: &Path) -> Location {
         let Some(mount) = self.matching(path) else {
             return Location::Unknown;

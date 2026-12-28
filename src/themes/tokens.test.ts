@@ -23,6 +23,7 @@ import {
   type ThemeSettings,
 } from "./tokens";
 
+const lightThemes = themeNames.filter(name => themes[name].colorScheme === "light");
 const base: ThemeSettings = { theme: "schiefer", accent: "#e0a45c", density: "normal", fontSize: 13 };
 
 describe("Tokens", () => {
@@ -39,9 +40,9 @@ describe("Tokens", () => {
     expect(contrastRatio(themes.papier.warning, themes.papier.panel)).toBeGreaterThanOrEqual(4.5);
   });
 
-  test("es gibt genau die fünf Themes Schiefer, Papier, Werkstatt, Weiß und Spaceship", () => {
-    expect([...themeNames].sort()).toEqual(["papier", "schiefer", "spaceship", "weiss", "werkstatt"]);
-    expect(Object.keys(themes).sort()).toEqual(["papier", "schiefer", "spaceship", "weiss", "werkstatt"]);
+  test("Katalog und Tokens enthalten alle elf Designs", () => {
+    expect([...themeNames].sort()).toEqual(["creme", "graphit", "komet", "mokka", "nebula", "papier", "schiefer", "silber", "spaceship", "weiss", "werkstatt"]);
+    expect(Object.keys(themes).sort()).toEqual(["creme", "graphit", "komet", "mokka", "nebula", "papier", "schiefer", "silber", "spaceship", "weiss", "werkstatt"]);
   });
 
   test("jedes Theme hat alle Token als gültige Farbwerte", () => {
@@ -263,7 +264,7 @@ describe("designabhängige Akzente", () => {
     }
   });
 
-  test.each(["weiss", "papier"] as const)("abgeleitete Flächen und Ordner sind lesbar (%s)", theme => {
+  test.each(lightThemes)("abgeleitete Flächen und Ordner sind lesbar (%s)", theme => {
     for (const accent of [...accentPresetsForTheme(theme), ...accentPresets, themes[theme].accent, "#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff"]) {
       const settings = { ...base, theme, accent };
       const vars = themeVariables(settings);
@@ -283,7 +284,7 @@ describe("designabhängige Akzente", () => {
   test("Abdunkeln terminiert auch bei unerreichbarem Kontrast und ist idempotent", () => {
     expect(darkenForContrast("#ffffff", ["#000000", "#ffffff"], 21)).toBe("#000000");
     expect(darkenForContrast("#010101", ["#000000"], 21)).toBe("#000000");
-    for (const theme of ["weiss", "papier"] as const) {
+    for (const theme of lightThemes) {
       for (const accent of [...accentPresets, "#ffffff", "#000000", "#010101"]) {
         const displayed = displayAccent(accent, theme);
         expect(displayAccent(displayed, theme)).toBe(displayed);
@@ -293,7 +294,7 @@ describe("designabhängige Akzente", () => {
   });
 
   test("Hinweis enthält die angewandte Farbe in DE/EN und erscheint nur bei Abdunklung", () => {
-    for (const theme of ["weiss", "papier"] as const) {
+    for (const theme of lightThemes) {
       const color = accentAdjustment("#E0A45C", theme);
       expect(color).toBe(effectiveAccent({ theme, accent: "#e0a45c" }));
       expect(t("settings.accent.adjusted", { color: color! }, "de")).toBe(`Auf hellem Design zu hell: wird zu ${color} abgedunkelt`);
@@ -368,15 +369,14 @@ describe("designabhängige Akzente", () => {
 });
 
 describe("light designs: heavier text and darker muted (#37)", () => {
-  const light = themeNames.filter(name => themes[name].colorScheme === "light");
   const dark = themeNames.filter(name => themes[name].colorScheme === "dark");
 
-  test("White and Paper are the light designs; Slate, Workshop and Spaceship the dark ones", () => {
-    expect([...light].sort()).toEqual(["papier", "weiss"]);
-    expect([...dark].sort()).toEqual(["schiefer", "spaceship", "werkstatt"]);
+  test("designs use the expected colour scheme", () => {
+    expect([...lightThemes].sort()).toEqual(["creme", "komet", "papier", "silber", "weiss"]);
+    expect([...dark].sort()).toEqual(["graphit", "mokka", "nebula", "schiefer", "spaceship", "werkstatt"]);
   });
 
-  test.each(light)("%s uses weight 500 for text and 600 for emphasis", name => {
+  test.each(lightThemes)("%s uses weight 500 for text and 600 for emphasis", name => {
     const vars = themeVariables({ ...base, theme: name });
     expect([vars["--fw"], vars["--fw-strong"]]).toEqual(["500", "600"]);
   });

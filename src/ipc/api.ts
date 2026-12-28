@@ -82,6 +82,8 @@ export interface DualfileApi extends SystemApi {
   onTerminalOutput(handler: (event: TerminalOutput) => void): () => void;
   onTerminalExit(handler: (event: TerminalExit) => void): () => void;
   spaceFree(path: string): Promise<{ available: number; total: number } | null>;
+  folderSize(path: string, id: number): Promise<[bytes: number, incomplete: boolean] | null>;
+  cancelFolderSize(id: number): Promise<void>;
   usageStart(path: string, options: { oneFileSystem: boolean; includeProjects?: string[] }): Promise<number>;
   usageNode(id: number, nodePath?: string): Promise<UsagePage>;
   usageClose(id: number): Promise<void>;
@@ -161,10 +163,11 @@ export interface DualfileApi extends SystemApi {
   cancelFileContent(request: number): Promise<void>;
   detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
-  planTransfer(sources: string[], destination: string, moving: boolean): Promise<import("./types").TransferPreview>;
+  checkSearchSources(sources: string[], search: import("./types").SearchSources): Promise<void>;
+  planTransfer(sources: string[], destination: string, moving: boolean, search?: import("./types").SearchSources): Promise<import("./types").TransferPreview>;
   editTransfer(token: string, index: number, name: string): Promise<import("./types").TransferPreview>;
   runTransfer(token: string, indices: number[]): Promise<number>;
-  copy(sources: string[], destination: string, newFolder?: string): Promise<number>; // Auftragsnummer
+  copy(sources: string[], destination: string, newFolder?: string, search?: import("./types").SearchSources): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
   duplicate(sources: string[]): Promise<number>;
   move(sources: string[], destination: string): Promise<number>;

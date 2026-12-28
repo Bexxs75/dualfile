@@ -168,6 +168,7 @@ impl Default for SearchOptions {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit {
+    pub identity: String,
     pub path: VPath,
     pub kind: EntryKind,
     pub size: u64,
@@ -500,6 +501,7 @@ impl Searcher<'_> {
 
     fn name_hit(&mut self, path: VPath, entry: &Entry) {
         let _ = self.push_hit(SearchHit {
+            identity: crate::ops::transfer::search_identity(&path, entry),
             path,
             kind: entry.kind,
             size: entry.size,
@@ -865,6 +867,7 @@ impl Searcher<'_> {
         }
         let (shown, start, len) = excerpt(text, found.start(), found.end());
         if !self.push_hit(SearchHit {
+            identity: crate::ops::transfer::search_identity(path, entry),
             path: path.clone(),
             kind: EntryKind::File,
             size: entry.size,

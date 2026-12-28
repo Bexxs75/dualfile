@@ -42,7 +42,9 @@ export function buildPlaces(snapshot: PlacesSnapshot | null, connections: readon
   for (const d of snapshot?.drives ?? []) {
     const automount = !d.mounted && d.fstab?.automount;
     const device = d.deviceActions;
-    const mayMount = !!d.fstab?.userMountable || !!device && (!d.fstab || !d.fstab.permission) && !device.encrypted;
+    // A display alias never authorizes an action on the resolved mountinfo path.
+    const aliasOnly = d.mounted && d.fstab && Object.values(snapshot?.mountAliases ?? {}).includes(d.path);
+    const mayMount = !aliasOnly && (!!d.fstab?.userMountable || !!device && (!d.fstab || !d.fstab.permission) && !device.encrypted);
     const e: Place = { deviceKey: device?.key, canRemove: device?.removable, disabled: device?.encrypted,
       key: d.fstab || d.source === "fstab" ? `fstab:${d.path}` : device ? `drive:device-${device.key}` : `drive:${d.path}`, name: d.name, path: d.path || undefined, icon: device?.optical ? "optical" : d.kind === "removable" ? "usb" : d.kind === "network" ? "network" : "disk", canSave: ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "davfs", "davfs2"].includes(d.fstype ?? ""), readOnly: d.readOnly, canMount: mayMount && !automount && d.mounted === false, canUnmount: mayMount && d.mounted !== false, state: automount ? "automount" : d.mounted === false ? "unmounted" : "mounted", space: d.space,
       reason: device?.encrypted ? "sidebar.encryptedHelp" : d.mounted === false ? automount ? "sidebar.automountHelp" : mayMount ? "sidebar.unmountedHelp" : "sidebar.adminHelp" : undefined };

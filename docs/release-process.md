@@ -27,6 +27,18 @@ Das Gast-Skript setzt die Sitzungsumgebung selbst: unter GNOME/Wayland `DISPLAY=
 
 Bei Änderungen an Updater, Datenformat, Remote-Protokollen oder Terminal reicht das nicht: zusätzlich von Hand testen (Update von der Vorversion, betroffene Funktion; Hinweise in `docs/release-checklist.md`). KDE nutzt Wayland; X11- und Autostart-Fälle sind nicht Teil des Kurztests. Stolpersteine: der Prozess heißt klein `dualfile`; eine noch laufende Instanz lässt neue Starts mit Exit 0 enden.
 
+### Fedora COSMIC Atomic (bei jedem Release)
+
+Zusätzlich zu KDE und GNOME, auf Ahsoka (VM in `/mnt/hdd/vms/fedora-cosmic`):
+
+    VMSH=$PWD/scripts/vmtest-fedora-cosmic-vm.sh bash scripts/vmtest-dualfile.sh fedora-cosmic Dualfile-X.Y.Z-x86_64.AppImage
+
+Wie der Kurztest, dazu wird im Home ein Ordner angelegt (`/home` ist dort ein Verweis auf `/var/home`, `/` ist schreibgeschützt; GH #36). Screenshots ansehen.
+
+### Discord-Ankündigung (nach jeder Veröffentlichung)
+
+Direkt nach dem Veröffentlichen und grünem Preflight `post` postet der „Dualfile Bot“ die Ankündigung in `#announcements` des Servers „Dualfile App“ und veröffentlicht sie dort (Ankündigungskanal). Ohne Rückfrage, **nur auf Englisch**, nie für Entwürfe oder Release Candidates. Inhalt: Titel `Dualfile X.Y.Z is out`, die Punkte aus dem CHANGELOG-Abschnitt (New/Changed/Fixed, in Nutzersprache) und der Link zum GitHub-Release; höchstens 2000 Zeichen. Danach die Nachricht einmal zurücklesen.
+
 ## Drag-out-Test
 
 Für Releases, die den nativen Datei-Drag aus Dualfile in andere Programme berühren (Forgejo #129, `src-tauri/src/drag_out.rs`, `src/components/entryInteraction.ts`), und vor jedem Release, das ihn enthält: `scripts/vmtest-dragout.sh` auf dem Host der Test-VMs (Ahsoka, `/mnt/nvme2/vms/linux`; anderer Ort über `VMSH=<pfad>/vm.sh`). Das Binary ist das AppImage aus dem Entwurf (oder ein Roh-Build mit `--features tauri/custom-protocol`). Eine VM zur Zeit, Aufruf mit `bash` (Fremdshell kann fish sein):

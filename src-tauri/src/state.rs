@@ -629,6 +629,7 @@ mod sort_impl;
 mod space_impl;
 mod thumbs_impl;
 mod transfer_impl;
+pub use transfer_impl::SearchSources;
 mod undo_impl;
 
 /// Where previews are cached: the app's cache folder when the configuration is in its normal
@@ -649,6 +650,13 @@ enum TransferCheckpoint {
     AfterMkdir,
 }
 
+/// The running folder measurement, and a cancel that arrived before its start.
+#[derive(Default)]
+struct FolderSizeSlot {
+    active: Option<(u64, JobHandle)>,
+    cancelled: Option<u64>,
+}
+
 pub struct AppState {
     #[cfg(test)]
     mount_override: Option<Arc<str>>,
@@ -665,6 +673,7 @@ pub struct AppState {
     shared: Arc<Shared>,
     transfers: transfer_impl::Store,
     plans: PlanStore,
+    folder_size_job: Mutex<FolderSizeSlot>,
     usage: crate::space::ScanStore<dualfile_core::usage::UsageResult>,
     dupes: crate::space::ScanStore<dualfile_core::dupes::DupeResult>,
     similar: crate::space::ScanStore<dualfile_core::similar::SimilarResult>,
@@ -753,6 +762,7 @@ impl AppState {
             shared,
             transfers: Default::default(),
             plans: PlanStore::default(),
+            folder_size_job: Mutex::default(),
             usage: Default::default(),
             dupes: Default::default(),
             similar: Default::default(),
@@ -1140,6 +1150,7 @@ impl AppState {
         moving: bool,
         new_folder: Option<&str>,
         reviewed: Option<transfer_impl::Stored>,
+        extraction: Option<SearchSources>,
     ) -> Result<u64, UiError> {
         let sources = self.paths(sources)?;
         reject_roots(&sources)?;
@@ -1154,6 +1165,27 @@ impl AppState {
         // Source and destination each get their own back end (local, archive or server).
         let source_vfs = self.source_vfs(&sources)?;
         let dest_vfs = self.vfs(&destination)?;
+        if let Some(search) = &extraction {
+            let names = sources
+                .iter()
+                .map(|p| {
+                    p.path()
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect::<Vec<_>>();
+            if sources[0].scheme() != Scheme::Archive
+                || moving
+                || check_batch(&names, self.name_profile(&destination))
+                    .iter()
+                    .any(Option::is_some)
+            {
+                return Err(UiError::new("invalidInput", "Ungültige Archivauswahl"));
+            }
+            self.validate_hits(&sources, search, &*source_vfs)?;
+        }
         if let Some(stored) = &reviewed {
             if !stored.source.ptr_eq(&Arc::downgrade(&source_vfs))
                 || !stored.target.ptr_eq(&Arc::downgrade(&dest_vfs))
@@ -1257,6 +1289,10 @@ impl AppState {
                             sink: resolver.sink.clone(),
                         },
                     )));
+                    let job = match extraction {
+                        Some(search) => job.with_search_ids(&sources, search.identities),
+                        None => job,
+                    };
                     let job = if reviewed.is_none() && transfer_profile == NameProfile::Compatible {
                         let scan = ops::scan_names(
                             &*source_vfs,
@@ -1518,7 +1554,7 @@ impl AppState {
         destination: &str,
         new_folder: Option<&str>,
     ) -> Result<u64, UiError> {
-        self.transfer(sources, destination, false, new_folder, None)
+        self.transfer(sources, destination, false, new_folder, None, None)
     }
 
     /// "Duplicate here" (#46): copies each source into its own folder under a free name
@@ -1582,7 +1618,7 @@ impl AppState {
     }
 
     pub fn move_items(&self, sources: &[String], destination: &str) -> Result<u64, UiError> {
-        self.transfer(sources, destination, true, None, None)
+        self.transfer(sources, destination, true, None, None, None)
     }
 
     pub fn trash_empty(&self) -> Result<TrashEmptyDto, UiError> {

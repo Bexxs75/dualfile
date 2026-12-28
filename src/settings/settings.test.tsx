@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest";
 import { setupApp } from "../test-utils";
 import { defaultSettings } from "../app/state";
-import { accentPresetsForTheme } from "../themes/tokens";
+import { accentPresetsForTheme, themes, themeVariables } from "../themes/tokens";
 import { parseSettingsParams } from "../SettingsWindow";
 import { currentVersion } from "../release-notes";
 import type { Settings } from "../ipc/types";
@@ -16,6 +16,29 @@ async function setup(settings: Partial<Settings> = {}, wrap?: (api: DualfileApi)
   await app.user.keyboard("{Control>},{/Control}");
   return { ...app, dlg: within(app.dialog()), state: () => app.runtime.store.getState().settings };
 }
+
+test("new design previews follow automatic and custom accents", async () => {
+  const app = await setup({ accentAutomatic: true });
+  for (const theme of ["graphit", "silber", "komet", "creme", "mokka", "nebula"] as const) {
+    expect(parseSettingsParams(`?theme=${theme}`).appearance.theme).toBe(theme);
+    const name = theme[0]!.toUpperCase() + theme.slice(1);
+    await app.user.click(app.dlg.getByRole("radio", { name }));
+    const preview = app.dialog().querySelector<HTMLElement>(".settings-preview")!;
+    expect(preview.dataset.fm).toBe(theme);
+    const automatic = themeVariables(app.state());
+    expect(automatic["--accent"]).toBe(themes[theme].accent);
+    for (const key of ["--accent", "--sel", "--cur"]) {
+      expect(preview.style.getPropertyValue(key)).toBe(automatic[key]);
+    }
+    edit(app, { accent: "#345678", accentAutomatic: false });
+    expect(preview.style.getPropertyValue("--accent")).toBe("#345678");
+    for (const key of ["--sel", "--cur"]) {
+      expect(preview.style.getPropertyValue(key)).not.toBe(automatic[key]);
+      expect(preview.style.getPropertyValue(key)).toBe(themeVariables(app.state())[key]);
+    }
+    edit(app, { accentAutomatic: true });
+  }
+});
 
 test("search matches options/help across sections, highlights, counts and navigates out of results", async () => {
   const app = await setup();

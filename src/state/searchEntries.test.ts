@@ -10,7 +10,7 @@ import { createTypeahead, typeahead } from "./typeahead";
 
 const hit = (dir: string, label: string, excerpt = ""): Entry => ({
   name: `${dir}/${label}`, kind: "file", size: 1, modified: 0, mode: null, hidden: false, linkTarget: null, brokenLink: false, error: null,
-  hit: { label, dir, line: 1, excerpt, matchStart: 0, matchLen: 1 },
+  hit: { identity: dir + label, label, dir, line: 1, excerpt, matchStart: 0, matchLen: 1 },
 });
 const a = hit("/z", "a.txt", "2"), b = hit("/a", "b.zip", "1");
 

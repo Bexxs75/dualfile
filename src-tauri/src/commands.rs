@@ -16,7 +16,7 @@ use crate::convert::{
 use crate::plugins::{PluginColumnValuesDto, PluginInfoDto, PluginPreviewDto};
 use crate::regex_tools::{self, RegexResultDto};
 use crate::search::{SearchOptionsDto, SearchPageDto};
-use crate::state::AppState;
+use crate::state::{AppState, SearchSources};
 use std::sync::Arc;
 use tauri::State;
 
@@ -168,10 +168,12 @@ pub async fn copy(
     sources: Vec<String>,
     destination: String,
     new_folder: Option<String>,
+    search: Option<SearchSources>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| match new_folder {
-        Some(folder) => s.copy_with_folder(&sources, &destination, Some(&folder)),
-        None => s.copy(&sources, &destination),
+    run(state, move |s| match (search, new_folder) {
+        (Some(search), folder) => s.extract_hits(&sources, &destination, folder.as_deref(), search),
+        (None, Some(folder)) => s.copy_with_folder(&sources, &destination, Some(&folder)),
+        (None, None) => s.copy(&sources, &destination),
     })
     .await
 }
@@ -881,6 +883,46 @@ pub async fn app_close_now(window: tauri::Window) -> Result<(), UiError> {
 }
 
 #[tauri::command]
+pub async fn folder_size(
+    window: tauri::Window,
+    state: Shared<'_>,
+    path: String,
+    id: u64,
+) -> Result<Option<(u64, bool)>, UiError> {
+    job_main_window(window.label())?;
+    let Some(job) = state.folder_size_begin(id)? else {
+        return Ok(None);
+    };
+    let app = Arc::clone(state.inner());
+    // Not `run`: its update gate stays read-locked for the whole call, and a long walk
+    // would stall a waiting writer and with it every later reader, the main thread included.
+    let worker = Arc::clone(&app);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if *crate::system::INSTALLING
+            .read()
+            .map_err(|_| UiError::internal())?
+        {
+            return Ok(None);
+        }
+        worker.folder_size(&path, &job)
+    })
+    .await;
+    app.folder_size_end();
+    result.map_err(|_| UiError::internal())?
+}
+
+#[tauri::command]
+pub fn cancel_folder_size(
+    window: tauri::Window,
+    state: Shared<'_>,
+    id: u64,
+) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    state.folder_size_cancel(id);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn usage_start(
     window: tauri::Window,
     state: Shared<'_>,
@@ -1323,14 +1365,24 @@ pub async fn sort_run(
 }
 
 #[tauri::command]
+pub async fn check_search_sources(
+    state: Shared<'_>,
+    sources: Vec<String>,
+    search: SearchSources,
+) -> Result<(), UiError> {
+    run(state, move |s| s.check_search_sources(&sources, &search)).await
+}
+
+#[tauri::command]
 pub async fn plan_transfer(
     state: Shared<'_>,
     sources: Vec<String>,
     destination: String,
     moving: bool,
+    search: Option<SearchSources>,
 ) -> Result<serde_json::Value, UiError> {
     run(state, move |s| {
-        s.plan_transfer(&sources, &destination, moving)
+        s.plan_transfer(&sources, &destination, moving, search.as_ref())
     })
     .await
 }

@@ -119,6 +119,13 @@ export function errorKey(kind: string): TranslationKey {
   }
 }
 
+export function formatFolderSize(value: import("../state/tabs").FolderSize | undefined, language: Language): string {
+  if (!value) return "";
+  if (value.bytes === null) return "…";
+  const size = formatBytes(value.bytes, language);
+  return value.incomplete ? createTranslator(language)("folderSize.partial", { size }) : size;
+}
+
 /** Menschenlesbare Größe (1024er-Schritte) mit Dezimalkomma im Deutschen. */
 export function formatBytes(bytes: number, language: Language = "de"): string {
   const units = ["B", "KB", "MB", "GB", "TB"];

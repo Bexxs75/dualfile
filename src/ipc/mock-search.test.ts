@@ -324,3 +324,27 @@ describe("searchStart / searchPage / searchClose", () => {
     expect((await s.api.jobs()).length).toBe(before);
   });
 });
+
+test("Mehrere Quellordner erfordern passende Treffer, Umbenennen löst den Zielkonflikt", async () => {
+  const s = setup();
+  await s.api.makeFile(HOME, "gleichnamig.txt");
+  await s.api.makeFile(HOME + "/Dokumente", "gleichnamig.txt");
+  const page = await s.api.searchPage(await search(s, HOME, { name: "gleichnamig.txt" }), 0, 10);
+  const paths = page.hits.map(h => h.path);
+  expect(paths).toHaveLength(2);
+  const searchSources = { root: HOME, identities: page.hits.map(h => h.identity) };
+  const out = HOME + "/Downloads";
+  await rejects(s.api.planTransfer(paths, out, false), "invalidInput");
+  await rejects(s.api.planTransfer(paths, out, true, searchSources), "invalidInput");
+  await rejects(s.api.planTransfer(paths, out, false, { ...searchSources, root: out }), "invalidInput");
+  await rejects(s.api.planTransfer(paths, out, false, { ...searchSources, identities: [...searchSources.identities].reverse() }), "changedSincePlan");
+  const preview = await s.api.planTransfer(paths, out, false, searchSources);
+  expect(preview.rows.map(r => r.conflict)).toEqual(["duplicateTarget", "duplicateTarget"]);
+  await rejects(s.api.runTransfer(preview.token, [0]), "invalidInput");
+  const again = await s.api.planTransfer(paths, out, false, searchSources);
+  const edited = await s.api.editTransfer(again.token, 1, "zweite.txt");
+  expect(edited.rows.map(r => r.conflict)).toEqual([null, null]);
+  const id = await s.api.runTransfer(edited.token, [0, 1]);
+  await s.scheduler.runAll();
+  expect((await jobOf(s.api, id)).donePaths).toEqual(paths);
+});

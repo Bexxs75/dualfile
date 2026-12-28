@@ -504,7 +504,10 @@ fn matching_samples_still_read_entire_files_before_returning_groups() {
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     );
-    assert_eq!(result.bytes_read, 2 * ((3 * 64 << 10) + data.len() as u64));
+    assert_eq!(
+        result.bytes_read,
+        2 * (((3 * 64) << 10) + data.len() as u64)
+    );
 }
 
 fn with_exclusions(

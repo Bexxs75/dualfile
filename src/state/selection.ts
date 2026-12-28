@@ -1,3 +1,5 @@
+import { isSearchPath, joinPath } from "./paths";
+import type { PaneSnapshot } from "./operations";
 import type { Entry } from "../ipc/types";
 import { entryLabel } from "./fileGroup";
 import { matchPattern } from "./filter";
@@ -20,6 +22,8 @@ export type FocusMove = number | "home" | "end" | "pageUp" | "pageDown";
 export interface SelectionSummary {
   selectedCount: number;
   totalCount: number;
+  incomplete?: boolean;
+  filesOnly?: boolean;
   selectedBytes: number;
 }
 
@@ -33,6 +37,25 @@ export const createSelection = (): SelectionState => ({
 
 // ".." steht für „eine Ebene hoch“ und ist nie ein echter Eintrag: nie markieren, nie kopieren.
 const markable = (entry: Entry | undefined): entry is Entry => entry !== undefined && entry.name !== "..";
+
+/** Suchtreffer verwenden den vollen Pfad als Auswahlschlüssel. */
+export const entryPath = (dir: string, entry: Entry) => entry.hit ? entry.name : joinPath(dir, entry.name);
+
+/** Markierung oder Fokus, ohne Nachfahren bereits gewählter Ordner. */
+export function selectedSources(sourcePane: PaneSnapshot): Entry[] {
+  const marked = sourcePane.entries.filter((entry) => entry.name !== ".." && sourcePane.selected.has(entry.name));
+  const focused = sourcePane.entries[sourcePane.focus];
+  const chosen = sourcePane.selected.size > 0 ? marked : focused && focused.name !== ".." ? [focused] : [];
+  if (!isSearchPath(sourcePane.path)) return chosen;
+  const folders = new Set(chosen.filter(e => e.kind === "dir").map(e => e.name));
+  if (!folders.size) return chosen;
+  return chosen.filter(e => {
+    for (let i = e.name.lastIndexOf("/"); i > 0; i = e.name.lastIndexOf("/", i - 1)) {
+      if (folders.has(e.name.slice(0, i))) return false;
+    }
+    return true;
+  });
+}
 
 function clampIndex(entries: readonly Entry[], index: number): number {
   return Math.max(0, Math.min(entries.length - 1, index));
@@ -63,6 +86,16 @@ function rangeNames(entries: readonly Entry[], a: number, b: number): string[] {
     if (markable(entry)) names.push(entry.name);
   }
   return names;
+}
+
+/** Beim Ziehen gilt auch bei Richtungswechseln der Zielzustand des ersten Eintrags. */
+export function markRange(state: SelectionState, entries: readonly Entry[], from: number, to: number, mark: boolean): SelectionState {
+  const selected = new Set(state.selected);
+  for (const name of rangeNames(entries, from, to)) {
+    if (mark) selected.add(name);
+    else selected.delete(name);
+  }
+  return withFocus(state, entries, to, true, selected);
 }
 
 /** Einfacher Klick: nur dieser Eintrag ist markiert (bei ".." keiner). */
@@ -181,14 +214,28 @@ export function reconcile(state: SelectionState, entries: readonly Entry[]): Sel
 
 /**
  * Für die Statuszeile „x von y markiert“. ".." zählt nicht mit; Ordner zählen als markiert,
- * ihre Größe aber nicht (unbekannt ohne Durchlauf) – nur Dateien tragen zu den Bytes bei.
+ * ihre Größe zählt nach Abschluss der Messung.
  */
-export function summary(state: SelectionState, entries: readonly Entry[]): SelectionSummary {
+export function summary(state: SelectionState, entries: readonly Entry[], sizes?: import("./tabs").FolderSizes): SelectionSummary {
   const real = entries.filter(markable);
   const chosen = real.filter((entry) => state.selected.has(entry.name));
+  let selectedBytes = 0, measured = false, missing = false, incomplete = false;
+  for (const entry of chosen) {
+    if (entry.kind === "file") selectedBytes += entry.size;
+    if (entry.kind !== "dir") continue;
+    const value = sizes?.get(entry.name);
+    if (value?.bytes == null) missing = true;
+    else {
+      selectedBytes += value.bytes;
+      measured = true;
+      incomplete ||= value.incomplete;
+    }
+  }
   return {
     selectedCount: chosen.length,
     totalCount: real.length,
-    selectedBytes: chosen.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.size : 0), 0),
+    selectedBytes,
+    ...(missing && !measured && { filesOnly: true }),
+    ...((incomplete || (missing && measured)) && { incomplete: true }),
   };
 }

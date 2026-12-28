@@ -712,11 +712,11 @@ html.editor-window-root body { padding: 0; }
   .adjustable-columns:not(.owner-columns) [data-column="modified"] { display: none; }
 }
 
-.pane [data-tint] .row.sel, [data-fm="weiss"] .pane .row.sel { background: var(--sel); }
+.pane [data-tint] .row.sel, :is([data-fm="weiss"], [data-fm="graphit"], [data-fm="silber"], [data-fm="komet"], [data-fm="creme"], [data-fm="mokka"], [data-fm="nebula"]) .pane .row.sel { background: var(--sel); }
 .pane [data-tint] .row.cur, .pane.active [data-tint] .row.cur.sel,
-[data-fm="weiss"] .pane .row.cur, [data-fm="weiss"] .pane.active .row.cur.sel { background: var(--cur); }
+:is([data-fm="weiss"], [data-fm="graphit"], [data-fm="silber"], [data-fm="komet"], [data-fm="creme"], [data-fm="mokka"], [data-fm="nebula"]) :is(.pane .row.cur, .pane.active .row.cur.sel) { background: var(--cur); }
 .pane [data-tint] .row.d .nm, .pane [data-tint] .row.d .ico,
-[data-fm="weiss"] .pane .row.d .nm, [data-fm="weiss"] .pane .row.d .ico { color: var(--dir); opacity: 1; }
+:is([data-fm="weiss"], [data-fm="graphit"], [data-fm="silber"], [data-fm="komet"], [data-fm="creme"], [data-fm="mokka"], [data-fm="nebula"]) .pane .row.d :is(.nm, .ico) { color: var(--dir); opacity: 1; }
 
 /* Shared settings workspace: only the content pane scrolls. */
 .dlg.settings-dialog { width: min(940px, 100%); height: min(660px, 92vh); max-height: 92vh; }

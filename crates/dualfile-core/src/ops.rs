@@ -84,6 +84,7 @@ pub struct JobHandle {
     verify: VerifyMode,
     error_resolver: Option<Arc<dyn ErrorResolver>>,
     reviewed: Option<NameProfile>,
+    search_ids: Option<Arc<HashMap<VPath, String>>>,
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
     /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
     moving: bool,
@@ -103,6 +104,7 @@ impl JobHandle {
             verify: VerifyMode::Off,
             error_resolver: None,
             reviewed: None,
+            search_ids: None,
             checked_names: None,
             moving: false,
             restoring: false,
@@ -119,6 +121,10 @@ impl JobHandle {
         let mut job = self.clone();
         job.error_resolver = resolver;
         job
+    }
+    pub fn with_search_ids(mut self, paths: &[VPath], ids: Vec<String>) -> Self {
+        self.search_ids = Some(Arc::new(paths.iter().cloned().zip(ids).collect()));
+        self
     }
     pub fn with_checked_names(&self, scan: NameScan) -> Self {
         let mut job = self.clone();
@@ -1295,6 +1301,15 @@ pub fn copy(
         if job.checkpoint() {
             report.cancelled = true;
             break;
+        }
+        if job.search_ids.as_ref().is_some_and(|ids| {
+            ids.get(src)
+                .is_none_or(|id| !transfer::matches_search(src_vfs, src, id))
+        }) {
+            report.skipped.push(src.clone());
+            report.warnings.push((src.clone(), "sourceChanged".into()));
+            job.emit(ProgressEvent::ItemSkipped(src.clone()));
+            continue;
         }
         let source = match retry_io(job, src, || src_vfs.stat(src)) {
             Ok(v) => v,

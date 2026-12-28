@@ -211,7 +211,7 @@ describe("reconcile", () => {
 describe("summary", () => {
   it("zählt Ordner als markiert, summiert aber nur Dateigrößen", () => {
     const s = ctrlClick(ctrlClick(click(createSelection(), entries, 1), entries, 2), entries, 6);
-    expect(summary(s, entries)).toEqual({ selectedCount: 3, totalCount: 6, selectedBytes: 20 });
+    expect(summary(s, entries)).toEqual({ selectedCount: 3, totalCount: 6, selectedBytes: 20, filesOnly: true });
   });
   it("ohne Markierung ist alles null außer der Gesamtzahl", () => {
     expect(summary(createSelection(), entries)).toEqual({ selectedCount: 0, totalCount: 6, selectedBytes: 0 });

@@ -19,15 +19,15 @@ export function ConfirmTransferDialog({ plan, checking }: { plan: OperationPlan;
   const folderName = subfolder === "" ? plan.archiveName ?? "" : subfolder;
   const { profile, issues, pending } = useNameCheck(destination, plan.extract && folderName !== "" ? [folderName] : []);
   const issue = issues?.[0];
-  const sourceFolder = parentPath(plan.sources[0] ?? "/");
-  const current = withDestination(plan, destination, sourceFolder);
+  const sourceFolder = plan.search?.root ?? parentPath(plan.sources[0] ?? "/");
+  const current = withDestination(plan, destination);
   // Ins Archiv zu schreiben geht nie (der Kern lehnt es ebenfalls ab).
   const intoArchive = isArchivePath(destination);
   const copy = plan.kind === "copy";
   // Kopieren in den eigenen Ordner legt eine Kopie mit freiem Namen an (#46); Verschieben dorthin ist sinnlos.
-  const duplicates = copy && !plan.extract && current?.sameFolder === true;
-  const blocked = checking || current === null || (current.sameFolder && !duplicates) || intoArchive || pending || Boolean(issue);
-  const preview = plan.sourceNames.slice(0, 5);
+  const duplicates = copy && !plan.search && !plan.extract && current?.sameFolder === true;
+  const blocked = checking || current === null || (current.sameFolder && !plan.search && !duplicates) || intoArchive || pending || Boolean(issue);
+  const preview = plan.sources.slice(0, 100);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -54,8 +54,8 @@ export function ConfirmTransferDialog({ plan, checking }: { plan: OperationPlan;
         <button type="submit" hidden tabIndex={-1} aria-hidden="true" disabled={blocked} />
         <p>{tr("dialog.transfer.summary", { count: plan.count, source: sourceFolder })}</p>
         <ul className="names">
-          {preview.map((name) => (
-            <li key={name}>{name}</li>
+          {preview.map((path) => (
+            <li key={path}>{path}</li>
           ))}
           {plan.count > preview.length ? <li>{tr("dialog.delete.more", { count: plan.count - preview.length })}</li> : null}
         </ul>
@@ -86,7 +86,7 @@ export function ConfirmTransferDialog({ plan, checking }: { plan: OperationPlan;
         ) : null}
         {duplicates ? (
           <p className="muted">{tr("ui.dialog.transfer.duplicateHint")}</p>
-        ) : current?.sameFolder ? (
+        ) : current?.sameFolder && !plan.search ? (
           <p className="field-error" role="alert">
             {tr("ui.dialog.transfer.sameFolder")}
           </p>

@@ -1,10 +1,12 @@
+import { themeNames } from "../themes/tokens";
 import type { Controller } from "./controller";
-import { SEARCH_COMMANDS, searchBlock, searchLabel } from "./search";
+import { copyBlock, SEARCH_COMMANDS, searchBlock, searchLabel } from "./search";
 import { activeTabOf, focusedEntry, visibleEntries, type AppState } from "./state";
 import type { IconName } from "../components/Icon";
 import type { TranslationKey } from "../i18n";
 import { localizeSpec, menuShortcut, viewShortcut, type Command, type ViewKey } from "../state/keymap";
-import { isArchivePath, isSearchPath, isTrashPath, joinPath, parseRemotePath } from "../state/paths";
+import { isArchivePath, isSearchPath, isTrashPath, parseRemotePath } from "../state/paths";
+import { entryPath } from "../state/selection";
 import { transferBlock, writeBlock } from "../state/availability";
 import { historyTarget } from "../state/tabs";
 
@@ -25,10 +27,10 @@ const inSearch = (s: AppState) => isSearchPath(activeTabOf(s, s.active).path);
 const writable = (s: AppState) => ready(s) && !writeBlock(s, activeTabOf(s, s.active).path);
 const notTrash = (s: AppState) => !isTrashPath(activeTabOf(s, s.active).path);
 const inList = (s: AppState) => !inSearch(s) && notTrash(s);
-const transferable = (s: AppState, kind: "copy" | "move") => selected(s) && !transferBlock(s, kind, activeTabOf(s, s.active).path, activeTabOf(s, s.active === 0 ? 1 : 0).path);
+const transferable = (s: AppState, kind: "copy" | "move") => selected(s) && !copyBlock(s, s.active) && !transferBlock(s, kind, activeTabOf(s, s.active).path, activeTabOf(s, s.active === 0 ? 1 : 0).path);
 const focusedFile = (s: AppState) => { const entry = ready(s) ? focusedEntry(s, s.active) : undefined; return !!entry && entry.name !== ".." && entry.kind !== "dir"; };
 /** In a search tab the hit decides whether it lies inside an archive, not the tab. */
-const editable = (s: AppState) => notTrash(s) && focusedFile(s) && !isArchivePath(joinPath(activeTabOf(s, s.active).path, focusedEntry(s, s.active)!.name));
+const editable = (s: AppState) => notTrash(s) && focusedFile(s) && !isArchivePath(entryPath(activeTabOf(s, s.active).path, focusedEntry(s, s.active)!));
 const selected = (s: AppState) => {
   const selection = activeTabOf(s, s.active).selection;
   return ready(s) && visibleEntries(s, s.active).some((e, i) => e.name !== ".." && (selection.selected.size ? selection.selected.has(e.name) : i === selection.focus));
@@ -92,7 +94,7 @@ export function createCommands(state: AppState, controller: Controller, tr: (key
   view("view:size:l", "view.cmd.size.l", "scale", "larger", () => controller.setThumbSize(state.active, "l"));
   view("view:reload", "view.reload", "images", null, () => controller.reloadThumbnails(state.active));
   add("view:clear", "view.clearCache", "images", "", () => controller.openDialog({ kind: "thumbCacheClear" }));
-  for (const theme of ["schiefer", "papier", "werkstatt", "weiss", "spaceship"] as const) {
+  for (const theme of themeNames) {
     add(`theme:${theme}`, `settings.theme.${theme}`, "settings", "", () => controller.updateSettings(s => ({ ...s, theme })));
     result[result.length - 1]!.title = `${tr("palette.theme")}: ${tr(`settings.theme.${theme}`)}`;
   }

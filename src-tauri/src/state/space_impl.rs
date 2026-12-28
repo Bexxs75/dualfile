@@ -44,6 +44,56 @@ impl AppState {
         Ok((Arc::new(set), included))
     }
 
+    /// Takes the single measurement slot; `None` if `id` was already cancelled.
+    pub fn folder_size_begin(&self, id: u64) -> Result<Option<JobHandle>, UiError> {
+        let mut slot = self.folder_size_job.lock_unpoisoned();
+        if slot.cancelled.take() == Some(id) {
+            return Ok(None);
+        }
+        if slot.active.is_some() {
+            return Err(invalid());
+        }
+        let job = JobHandle::silent();
+        slot.active = Some((id, job.clone()));
+        Ok(Some(job))
+    }
+
+    pub fn folder_size_end(&self) {
+        self.folder_size_job.lock_unpoisoned().active = None;
+    }
+
+    // The synchronous cancel can overtake the asynchronous start, so keep its id.
+    pub fn folder_size_cancel(&self, id: u64) {
+        let mut slot = self.folder_size_job.lock_unpoisoned();
+        match &slot.active {
+            Some((active, job)) if *active == id => job.cancel(),
+            _ => slot.cancelled = Some(id),
+        }
+    }
+
+    // Inline measurements need only the total, never a drill-down slot or a visible job.
+    pub fn folder_size(&self, raw: &str, job: &JobHandle) -> Result<Option<(u64, bool)>, UiError> {
+        let logical = crate::validate::scan_path(raw, &self.home)?;
+        let Some(mounts) = self.preview_mount_table() else {
+            return Ok(None);
+        };
+        if dualfile_core::drives::path_on_network(&logical, &mounts) || job.is_cancelled() {
+            return Ok(None);
+        }
+        let (_, path) = self.scan_root(raw, false)?;
+        // Everything counts, as in other file managers: the scan exclusions do not apply here.
+        let result = usage::measure_usage(
+            &path,
+            &usage::UsageOptions {
+                max_entries: 1,
+                ..Default::default()
+            },
+            job,
+            &mut |_| {},
+        )?;
+        Ok((!result.cancelled).then_some((result.root.totals.size, result.incomplete)))
+    }
+
     pub fn usage_start(&self, path: &str, options: UsageOptionsDto) -> Result<u64, UiError> {
         let (logical, path) = self.scan_root(path, false)?;
         let (exclusions, include_projects) =

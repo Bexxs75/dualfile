@@ -18,7 +18,7 @@ export type LogLevel = "error" | "warn" | "info";
 
 export interface Entry {
   /** Nur im Suchergebnis: `name` ist dort der volle Pfad (eindeutig über Ordner hinweg), `label` der Dateiname. */
-  hit?: { label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
+  hit?: { identity: string; label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
   name: string;
   kind: EntryKind;
   /** Optional target metadata; absent when the backend only knows the link itself. */
@@ -296,7 +296,13 @@ export interface SearchOptions {
   includeRemote?: boolean;
 }
 
+export interface SearchSources {
+  root: string;
+  identities: string[];
+}
+
 export interface SearchHit {
+  identity: string;
   /** Ort des Treffers (Archivpfad im IPC-Format), mit `list` im übergeordneten Ordner zu öffnen. */
   path: string;
   kind: EntryKind;
@@ -543,13 +549,15 @@ export interface Settings {
   /** Upper limit of the thumbnail cache in MB (128 to 8192, steps of 128); missing = 512. */
   thumbCacheLimitMb?: number;
   version: number;
-  theme: "schiefer" | "papier" | "werkstatt" | "weiss" | "spaceship";
+  theme: "schiefer" | "papier" | "werkstatt" | "weiss" | "spaceship"
+    | "graphit" | "silber" | "komet" | "creme" | "mokka" | "nebula";
   accent: string;
   accentAutomatic?: boolean;
   showParentEntry?: boolean;
   showMountBanner?: boolean;
   /** Vor dem Starten einer ausführbaren Datei nachfragen; fehlt der Wert, wird gefragt. */
   confirmRun?: boolean;
+  rightButton?: "menu" | "mark";
   springLoad?: boolean;
   springLoadDelayMs?: number;
   /** Höhe (px) des eingebetteten Terminals; fehlt der Wert, gilt 260. */
@@ -844,6 +852,7 @@ export interface PlacesSnapshot {
   userDirs: UserDir[];
   trash: { path: string; empty: boolean };
   drives: Drive[];
+  mountAliases?: Record<string, string>;
   networkMounts: SystemPlace[];
   /** Desktop network bookmarks (Dolphin, GNOME Files) that are not mounted. */
   systemPlaces?: SystemPlace[];
@@ -868,7 +877,7 @@ export interface SystemPlace {
 /** Eine Datei, die als Programm gestartet werden kann; ohne `executable` fehlt ihr noch das Ausführen-Recht. `token` steht für genau diesen Stand der Datei. */
 export interface Program { kind: "binary" | "script"; executable: boolean; token: string }
 export type SettingsTab = "allgemein" | "darstellung" | "dateiliste" | "seitenleiste" | "terminal" | "kopieren" | "ausschluss" | "tastatur" | "werkzeuge" | "info" | "appearance" | "system" | "keyboard";
-export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "confirmRun" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "externalTools" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
+export type SettingsWindowSettings = Pick<Settings, "sidebarMode" | "sidebarWidth" | "sidebarCollapsed" | "sidebarHidden" | "sidebarDiscovery" | "settingsWindowSizeMode" | "settingsWindowSize" | "theme" | "accent" | "accentAutomatic" | "density" | "fontSize" | "fontWeight" | "language" | "showParentEntry" | "showMountBanner" | "confirmRun" | "rightButton" | "springLoad" | "springLoadDelayMs" | "paneTintStrength" | "showPermissionsColumn" | "showUidColumn" | "showGidColumn" | "extensionColumn" | "paneColorLeft" | "paneColorRight" | "terminalColors" | "terminalBg" | "terminalFg" | "transferReview" | "verifyPolicy" | "terminalShell" | "trayEnabled" | "titleBar" | "checkUpdatesOnStart" | "lastUpdateCheck" | "keybindings" | "exclusions" | "externalTools" | "thumbSize" | "thumbRememberView" | "thumbMaxFileMb" | "thumbRemote" | "thumbCacheLimitMb">;
 /** State at program start; memory only, never saved. `autostart` stays null until the system status is first known. */
 export interface SettingsBase { settings: Settings; autostart: import("./system").AutostartMode | null }
 /** Baseline relative to the current settings: only the fields that differ (never `sidebarHidden`). */

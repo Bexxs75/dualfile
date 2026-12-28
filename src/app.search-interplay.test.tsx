@@ -110,7 +110,7 @@ test("ein Suchergebnis im anderen Fenster liefert einem Werkzeug keine Dateien",
 });
 
 test("Packen und endgültiges Löschen sind als Knopf im Such-Tab grau, Ansehen, Bearbeiten und Öffnen nicht", async () => {
-  const blocked = ["pack", "deletePermanent", "trash", "copy", "move", "rename", "makeDir", "multiRename"], free = ["view", "edit", "open", "goUp", "selectAll", "search"];
+  const blocked = ["pack", "deletePermanent", "trash", "move", "rename", "makeDir", "multiRename"], free = ["copy", "view", "edit", "open", "goUp", "selectAll", "search"];
   const app = await setup({ settings: { toolbarButtons: [...blocked, ...free].map(id => button(id, `K ${id}`)) } });
   await app.search("notizen*");
   await app.user.click(app.row(0, "notizen.txt"));
@@ -192,13 +192,13 @@ test("gehaltenes Enter im Suchformular öffnet nicht den ersten Treffer; ein neu
   await waitFor(() => expect(app.launched).toHaveBeenCalledTimes(1));
 });
 
-test("Kopieren und Verschieben erreichen aus dem Such-Tab weder Dialog noch Übertragungsplan", async () => {
+test("Verschieben erreicht aus dem Such-Tab weder Dialog noch Übertragungsplan", async () => {
   const planned = vi.fn();
   const app = await setup();
   vi.spyOn(app.api, "planTransfer").mockImplementation(planned);
   await app.search("notizen*");
   await app.user.click(await waitFor(() => app.row(0, "notizen.txt")));
-  for (const key of ["{F5}", "{F6}"]) {
+  for (const key of ["{F6}", "{Shift>}{F6}{/Shift}"]) {
     const before = app.state().toasts.length;
     await app.user.keyboard(key);
     expect(app.state().dialog).toBeNull();

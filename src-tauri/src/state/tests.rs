@@ -2372,7 +2372,7 @@ fn transfer_review_is_single_use_and_reports_only_selected_rows() {
     let sources = [f.file("in/a", "a"), f.file("in/b", "b")];
     let dto = f
         .state
-        .plan_transfer(&sources, &f.dir("out"), false)
+        .plan_transfer(&sources, &f.dir("out"), false, None)
         .unwrap();
     let token = dto["token"].as_str().unwrap();
     let edited = f.state.edit_transfer(token, 0, "new".into()).unwrap();
@@ -2477,7 +2477,7 @@ fn transfer_keeps_the_verify_mode_of_its_preview() {
     f.state.save_settings(&settings).unwrap();
     let dto = f
         .state
-        .plan_transfer(&[source], &f.dir("out"), true)
+        .plan_transfer(&[source], &f.dir("out"), true, None)
         .unwrap();
     assert_eq!(dto["rows"][0]["needsSpace"], false);
     settings.verify_policy = dualfile_core::ops::VerifyPolicy::Always;
@@ -2621,7 +2621,7 @@ fn a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone()
         fs::write(stick.join("x.txt"), "chi").unwrap();
         let dest = other.path().to_string_lossy().into_owned();
         let job = if way == "plan" {
-            let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true);
+            let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true, None);
             let token = plan.unwrap()["token"].as_str().unwrap().to_owned();
             f.state.run_transfer(&token, &[0]).unwrap()
         } else {
@@ -2729,4 +2729,56 @@ fn only_the_checked_local_program_is_started() {
         f.state.program_check("sftp:1!/bin/sh"),
         Ok(Some(_))
     ));
+}
+
+#[test]
+fn folder_size_uses_usage_rules_and_skips_network_roots() {
+    let mut f = fixture();
+    let dir = f.dir("folder");
+    let file = f.file("folder/sub/file", "12345");
+    fs::hard_link(file, f.p("folder/duplicate")).unwrap();
+    std::os::unix::fs::symlink("sub", f.p("folder/link")).unwrap();
+    let local = "1 0 0:1 / / rw - ext4 fake rw\n";
+    f.state.mount_override = Some(Arc::from(local));
+    let job = JobHandle::silent();
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((8, false)));
+    f.state.mount_override = Some(Arc::from(format!(
+        "{local}2 1 0:2 / {dir} rw - nfs fake rw\n"
+    )));
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), None);
+    f.state.mount_override = Some(Arc::from(local));
+    job.cancel();
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), None);
+}
+
+#[test]
+fn folder_size_counts_what_scans_exclude() {
+    let mut f = fixture();
+    let dir = f.dir("folder");
+    f.file("folder/plain", "1");
+    f.file("folder/node_modules/x", "22");
+    f.file("folder/repo/.git/HEAD", "333");
+    f.file("folder/.gitignore", "ignored\n");
+    f.file("folder/ignored", "4444");
+    f.state.mount_override = Some(Arc::from("1 0 0:1 / / rw - ext4 fake rw\n"));
+    let job = JobHandle::silent();
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((18, false)));
+    let modules = f.p("folder/node_modules");
+    assert_eq!(
+        f.state.folder_size(&modules, &job).unwrap(),
+        Some((2, false))
+    );
+}
+
+#[test]
+fn folder_size_cancel_may_overtake_the_start() {
+    let f = fixture();
+    f.state.folder_size_cancel(1);
+    assert!(f.state.folder_size_begin(1).unwrap().is_none());
+    let job = f.state.folder_size_begin(2).unwrap().unwrap();
+    assert!(f.state.folder_size_begin(3).is_err());
+    f.state.folder_size_cancel(2);
+    assert!(job.is_cancelled());
+    f.state.folder_size_end();
+    assert!(f.state.folder_size_begin(3).unwrap().is_some());
 }
