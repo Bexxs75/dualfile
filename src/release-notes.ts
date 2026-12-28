@@ -4,6 +4,35 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.10.1": {
+    date: "2026-12-29",
+    de: {
+      new: [],
+      improved: [
+        "Dauert das Verschieben in den Papierkorb länger, siehst du den Fortschritt und kannst abbrechen.",
+        "Bricht ein Auftrag wegen eines internen Fehlers ab, bleibt Dualfile jetzt offen und meldet den unterbrochenen Auftrag, statt sich zu beenden.",
+        "Auf SFTP-Servern und SMB- oder NFS-Freigaben kann nach einem abgebrochenen oder fehlgeschlagenen Ersetzen eine Datei *.dualfile-tmp-* liegen bleiben. Dualfile löscht sie nicht mehr, weil nicht sicher ist, dass sie von Dualfile stammt. Du kannst sie selbst löschen.",
+      ],
+      fixed: [
+        "Nach dem Markieren mit Umschalt konnte Ziehen Dateien verschieben statt kopieren (beobachtet unter GNOME mit X11).",
+        "Ein Lesezeichen auf einem Ordner eines gespeicherten Servers verhinderte das Speichern der Einstellungen.",
+        "Hinweisfelder sind in allen Designs lesbar, der Papierkorb in der Seitenleiste gilt nicht mehr als leer, wenn der Papierkorb eines Laufwerks Einträge hat, und neben Dialogen erscheint kein Browser-Menü mehr.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: [
+        "Moving to the Trash that takes longer now shows progress and can be cancelled.",
+        "If an internal error interrupts a job, Dualfile now stays open and reports the interrupted job instead of closing.",
+        "On SFTP servers and SMB or NFS shares, a cancelled or failed replace can leave a *.dualfile-tmp-* file behind. Dualfile no longer deletes it because it cannot be sure the file is its own. You can delete it yourself.",
+      ],
+      fixed: [
+        "After selecting with Shift, dragging could move files instead of copying them (seen on GNOME with X11).",
+        "A bookmark on a folder of a saved server stopped settings from being saved.",
+        "Warning boxes are readable in all themes, the Trash in the sidebar no longer shows as empty when a drive's trash holds items, and the browser menu no longer appears next to dialogs.",
+      ],
+    },
+  },
   "0.10.0": {
     date: "2026-12-28",
     de: {

@@ -5,6 +5,20 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-29
+
+### Changed
+
+- Moving to the Trash that takes longer now shows progress and can be cancelled.
+- If an internal error interrupts a job, Dualfile now stays open and reports the interrupted job instead of closing.
+- On SFTP servers and SMB or NFS shares, a cancelled or failed replace can leave a `*.dualfile-tmp-*` file behind. Dualfile no longer deletes it because it cannot be sure the file is its own. You can delete it yourself.
+
+### Fixed
+
+- After selecting with Shift, dragging could move files instead of copying them (seen on GNOME with X11).
+- A bookmark on a folder of a saved server stopped settings from being saved.
+- Warning boxes are readable in all themes, the Trash in the sidebar no longer shows as empty when a drive's trash holds items, and the browser menu no longer appears next to dialogs.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added
