@@ -4,6 +4,37 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.10.0": {
+    date: "2026-12-28",
+    de: {
+      new: [
+        "Sechs neue Designs: Graphit, Silber, Komet, Creme, Mokka und Nebula.",
+        "Ordnergröße: Markierst du einen Ordner mit der Leertaste, berechnet Dualfile seine Größe im Hintergrund und zeigt sie in der Größenspalte (nur auf lokalen Laufwerken).",
+        "Rechte Maustaste: In den Einstellungen kannst du wählen, dass sie markiert, auch durch Ziehen. Langes Halten öffnet dann das Kontextmenü.",
+        "Suchergebnisse lassen sich kopieren, mit F5 oder durch Ziehen in die andere Seite.",
+      ],
+      improved: [
+        "Der Übertragungsdialog zeigt zu jeder Datei den Ordner.",
+      ],
+      fixed: [
+        "Auf Fedora Atomic und ähnlichen Systemen meldete Dualfile im Home-Verzeichnis „Bitte zuerst einhängen“. Dateiaktionen funktionieren dort jetzt.",
+      ],
+    },
+    en: {
+      new: [
+        "Six new themes: Graphit, Silber, Komet, Creme, Mokka and Nebula.",
+        "Folder size: mark a folder with Space and Dualfile calculates its size in the background and shows it in the size column (local drives only).",
+        "Right mouse button: in the settings you can let it select entries, also by dragging. A long press then opens the context menu.",
+        "Search results can be copied, with F5 or by dragging them to the other pane.",
+      ],
+      improved: [
+        "The transfer dialog shows the folder of every file.",
+      ],
+      fixed: [
+        "On Fedora Atomic and similar systems, Dualfile said the drive had to be mounted first in your home folder. File actions work there now.",
+      ],
+    },
+  },
   "0.9.2": {
     date: "2026-12-24",
     de: {

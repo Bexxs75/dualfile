@@ -5,6 +5,23 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- Six new themes: Graphit, Silber, Komet, Creme, Mokka and Nebula.
+- Folder size: mark a folder with Space and Dualfile calculates its size in the background and shows it in the size column (local drives only).
+- Right mouse button: in the settings you can let it select entries, also by dragging. A long press then opens the context menu.
+- Search results can be copied, with F5 or by dragging them to the other pane.
+
+### Changed
+
+- The transfer dialog shows the folder of every file.
+
+### Fixed
+
+- On Fedora Atomic and similar systems, Dualfile said the drive had to be mounted first in your home folder. File actions work there now.
+
 ## [0.9.2] - 2026-12-24
 
 Please update: this release closes cases in which opening, copying or deleting files could expose or damage data, see “Fixed”.
