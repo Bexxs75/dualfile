@@ -740,6 +740,8 @@ pub struct SettingsDto {
     pub show_mount_banner: bool,
     #[serde(default = "default_show_parent_entry")]
     pub confirm_run: bool,
+    #[serde(default)]
+    pub right_button: dualfile_core::settings::RightButton,
     #[serde(default = "default_show_parent_entry")]
     pub spring_load: bool,
     #[serde(default = "default_spring_delay")]
@@ -919,6 +921,7 @@ impl From<&settings::Settings> for SettingsDto {
             show_parent_entry: s.show_parent_entry,
             show_mount_banner: s.show_mount_banner,
             confirm_run: s.confirm_run,
+            right_button: s.right_button,
             spring_load: s.spring_load,
             spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
@@ -1015,6 +1018,7 @@ impl From<&SettingsDto> for settings::Settings {
             show_parent_entry: s.show_parent_entry,
             show_mount_banner: s.show_mount_banner,
             confirm_run: s.confirm_run,
+            right_button: s.right_button,
             spring_load: s.spring_load,
             spring_load_delay_ms: s.spring_load_delay_ms,
             thumb_size: s.thumb_size.clone(),
@@ -1765,6 +1769,7 @@ mod tests {
             show_parent_entry: false,
             show_mount_banner: false,
             confirm_run: false,
+            right_button: dualfile_core::settings::RightButton::Mark,
             spring_load: false,
             spring_load_delay_ms: 2000,
             terminal_height: 420,
@@ -1812,6 +1817,7 @@ mod tests {
         assert_eq!(value["showParentEntry"], false);
         assert_eq!(value["showMountBanner"], false);
         assert_eq!(value["confirmRun"], false);
+        assert_eq!(value["rightButton"], "mark");
         assert_eq!(value["springLoad"], false);
         assert_eq!(value["springLoadDelayMs"], 2000);
         let mut before_spring = value.clone();

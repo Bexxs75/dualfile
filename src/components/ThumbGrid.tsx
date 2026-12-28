@@ -12,6 +12,7 @@ import { isArchivePath, joinPath, parseRemotePath, oneLine } from "../state/path
 import { setThumbProgress } from "../state/thumbProgress";
 import { isThumbEntry, previewFor, THUMB_GAP, THUMB_PAD, thumbColumns, tileKind, tileLabel, type ThumbState, type TileKind } from "../state/thumbs";
 import { THUMB_METRICS } from "../state/viewModes";
+import { useRightButton } from "./useRightButton";
 import { useEntryInteraction } from "./entryInteraction";
 import { EntryIcon, Icon, type IconName } from "./Icon";
 import { ListBody } from "./ListBody";
@@ -98,6 +99,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const path = useAppState(state => activeTabOf(state, w).path);
   const active = useAppState(state => state.active === w);
   const settings = useAppState(state => state.settings);
+  const rightButton = useRightButton(w, settings.rightButton === "mark", entries, selection.selected);
   const view = useAppState(state => state.view[w]);
   const dropFolder = useAppState((state) => dropFolderName(state, w));
   const springFolder = useAppState((state) => springFolderName(state, w));
@@ -294,6 +296,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
         style={{ "--tc": cols, "--th": `${metrics.preview}px`, "--thumb-gap": `${THUMB_GAP}px`, "--thumb-pad": `${THUMB_PAD}px`, "--stride": `${stride}px` } as CSSProperties}
         onFocus={() => controller.setActive(w)}
         onScroll={syncScroll}
+        {...rightButton}
         onKeyDown={event => { if (NAV_KEYS.has(event.key)) setTimeout(() => revealRef.current(), 0); }}
         onContextMenu={event => {
           event.preventDefault();

@@ -1860,6 +1860,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     typeaheadState = createTypeahead();
     select(w, (s, entries) => (mods.shift ? sel.shiftClick(s, entries, index) : mods.ctrl ? sel.ctrlClick(s, entries, index) : sel.click(s, entries, index)));
   }
+  function markRange(w: WinIdx, from: number, to: number, mark: boolean): void {
+    typeaheadState = createTypeahead();
+    select(w, (s, entries) => sel.markRange(s, entries, from, to, mark));
+  }
   function activateRow(w: WinIdx, index: number): void {
     dispatch({ type: "active", w });
     select(w, (s, entries) => sel.click(s, entries, index));
@@ -2524,6 +2528,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     thumbSizeOf,
     setActive: (w: WinIdx): void => dispatch({ type: "active", w }),
     clickRow,
+    markRange,
     activateRow,
     openContextMenu,
     closeMenu: (): void => dispatch({ type: "menu", menu: null }),

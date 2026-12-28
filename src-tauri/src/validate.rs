@@ -730,6 +730,7 @@ mod tests {
             show_parent_entry: true,
             show_mount_banner: true,
             confirm_run: true,
+            right_button: Default::default(),
             spring_load: true,
             spring_load_delay_ms: 1250,
             thumb_size: "m".into(),

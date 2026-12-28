@@ -215,6 +215,7 @@ export const defaultSettings: Settings = {
   showParentEntry: true,
   showMountBanner: true,
   confirmRun: true,
+  rightButton: "menu",
   springLoad: true,
   springLoadDelayMs: 1250,
   terminalHeight: 260,
