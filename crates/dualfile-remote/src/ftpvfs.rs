@@ -723,6 +723,10 @@ impl<T: FtpTransport> Read for FtpReader<T> {
 impl<T: FtpTransport> Drop for FtpReader<T> {
     fn drop(&mut self) {
         if let Some(mut transport) = self.transport.take() {
+            // A panicking read may have left an unread response: never reuse this session.
+            if std::thread::panicking() {
+                return;
+            }
             // abandoned before the end: stop the transfer, keep the connection if it
             // still answers
             transport.abort_transfer();
@@ -1353,4 +1357,21 @@ fn panicking_request_discards_the_session_before_the_next_request() {
     assert_eq!(vfs.stat(&file).unwrap().size, 4);
     assert_eq!(vfs.connects(), 2);
     assert!(vfs.is_live());
+}
+
+#[test]
+fn unwinding_reader_does_not_return_its_session_to_the_pool() {
+    let (server, vfs) = crate::tests::setup();
+    server.put("/file", b"data");
+    let file = VPath::ftp("s1", "/file").unwrap();
+    drop(vfs.open_read(&file).unwrap());
+    assert_eq!(vfs.shared.idle.lock_unpoisoned().len(), 1);
+    let reader = vfs.open_read(&file).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _reader = reader;
+        panic!("interrupted");
+    }));
+    assert!(result.is_err());
+    assert!(vfs.shared.idle.lock_unpoisoned().is_empty());
+    assert_eq!(vfs.shared.open_transfers.load(Ordering::SeqCst), 0);
 }
