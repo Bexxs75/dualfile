@@ -716,6 +716,8 @@ const de = {
   "sync.mirrorReplace": "Gleicht rechts an links an. Zusätzliche Dateien und Links rechts werden in den Papierkorb gelegt, danach leere Ordner entfernt.",
   "sync.mirrorMissing": "Ergänzt Fehlendes rechts. Zusätzliche Dateien und Links rechts werden in den Papierkorb gelegt, danach leere Ordner entfernt. Vorhandene Dateien werden nicht überschrieben.",
   "settings.accent.default": "Passend zum Design",
+  "folderSize.pending": "Ordnergröße wird berechnet",
+  "folderSize.partial": "≥ {size}",
   "status.selectedFileSize": "Ausgewählt: {size} (ohne Ordner)",
   "similar.trash": "In den Papierkorb …",
   "similar.local": "Nichts verlässt diesen Computer.",

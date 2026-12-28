@@ -2,9 +2,18 @@ import type { TabState, WindowSession } from "../ipc/types";
 import { isSearchPath, normalizePath, parentPath, parseRemotePath, sameRemoteServer, type RemoteConnections } from "./paths";
 import { createSelection, type SelectionState } from "./selection";
 
+export interface FolderSize {
+  modified: number | null;
+  bytes: number | null;
+  incomplete: boolean;
+}
+export type FolderSizes = ReadonlyMap<string, FolderSize>;
+
 /** Ein Tab: persistierbarer Teil (`TabState`) plus flüchtiger Zustand (Auswahl, Verlauf). */
 export interface Tab extends TabState {
   readonly identity: symbol;
+  folderSizes?: FolderSizes;
+  sortedSizes?: FolderSizes;
   selection: SelectionState;
   back: readonly string[];
   forward: readonly string[];
@@ -67,7 +76,7 @@ function replaceActive(w: WindowState, update: (tab: Tab) => Tab): WindowState {
 
 /** Strg+T: Kopie des aktiven Tabs (samt Verlauf und Auswahl), direkt daneben, wird aktiv. */
 export function newTab(w: WindowState): WindowState {
-  const copy: Tab = { ...activeTab(w), identity: Symbol() };
+  const copy: Tab = { ...activeTab(w), identity: Symbol(), folderSizes: undefined, sortedSizes: undefined };
   const tabs = [...w.tabs.slice(0, w.activeTab + 1), copy, ...w.tabs.slice(w.activeTab + 1)];
   return { tabs, activeTab: w.activeTab + 1 };
 }
@@ -145,7 +154,7 @@ export function navigate(w: WindowState, path: string, connections: RemoteConnec
     if (!withinLock(current, target)) return tab;
     return target === current.path
       ? current
-      : { ...current, path: target, filter: "", chips: undefined, selection: createSelection(), back: [...current.back, current.path], forward: [] };
+      : { ...current, path: target, folderSizes: undefined, sortedSizes: undefined, filter: "", chips: undefined, selection: createSelection(), back: [...current.back, current.path], forward: [] };
   });
 }
 
@@ -166,7 +175,7 @@ export function back(w: WindowState): WindowState {
     if (previous === undefined) return tab;
     return {
       ...tab,
-      path: previous,
+      path: previous, folderSizes: undefined, sortedSizes: undefined,
       filter: "", chips: undefined,
       selection: createSelection(),
       back: tab.back.slice(0, -1),
@@ -181,7 +190,7 @@ export function forward(w: WindowState): WindowState {
     if (next === undefined) return tab;
     return {
       ...tab,
-      path: next,
+      path: next, folderSizes: undefined, sortedSizes: undefined,
       filter: "", chips: undefined,
       selection: createSelection(),
       back: [...tab.back, tab.path],
@@ -198,7 +207,7 @@ export function resolveHistory(w: WindowState, direction: "back" | "forward", pa
   return withinLock(activeTab(moved), target) ? moved : w;
 }
 
-export const setSort = (w: WindowState, sort: string): WindowState => replaceActive(w, (tab) => ({ ...tab, sort }));
+export const setSort = (w: WindowState, sort: string): WindowState => replaceActive(w, (tab) => ({ ...tab, sort, sortedSizes: sort.startsWith("size") ? tab.folderSizes : undefined }));
 export const setChips = (w: WindowState, chips: import("../ipc/types").FilterChips): WindowState => replaceActive(w, tab => ({ ...tab, chips }));
 export const clearFilter = (w: WindowState): WindowState => replaceActive(w, tab => ({ ...tab, filter: "", chips: undefined }));
 export const setFilter = (w: WindowState, filter: string): WindowState => replaceActive(w, (tab) => ({ ...tab, filter }));

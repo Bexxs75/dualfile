@@ -881,6 +881,46 @@ pub async fn app_close_now(window: tauri::Window) -> Result<(), UiError> {
 }
 
 #[tauri::command]
+pub async fn folder_size(
+    window: tauri::Window,
+    state: Shared<'_>,
+    path: String,
+    id: u64,
+) -> Result<Option<(u64, bool)>, UiError> {
+    job_main_window(window.label())?;
+    let Some(job) = state.folder_size_begin(id)? else {
+        return Ok(None);
+    };
+    let app = Arc::clone(state.inner());
+    // Not `run`: its update gate stays read-locked for the whole call, and a long walk
+    // would stall a waiting writer and with it every later reader, the main thread included.
+    let worker = Arc::clone(&app);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if *crate::system::INSTALLING
+            .read()
+            .map_err(|_| UiError::internal())?
+        {
+            return Ok(None);
+        }
+        worker.folder_size(&path, &job)
+    })
+    .await;
+    app.folder_size_end();
+    result.map_err(|_| UiError::internal())?
+}
+
+#[tauri::command]
+pub fn cancel_folder_size(
+    window: tauri::Window,
+    state: Shared<'_>,
+    id: u64,
+) -> Result<(), UiError> {
+    job_main_window(window.label())?;
+    state.folder_size_cancel(id);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn usage_start(
     window: tauri::Window,
     state: Shared<'_>,

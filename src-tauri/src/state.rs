@@ -649,6 +649,13 @@ enum TransferCheckpoint {
     AfterMkdir,
 }
 
+/// The running folder measurement, and a cancel that arrived before its start.
+#[derive(Default)]
+struct FolderSizeSlot {
+    active: Option<(u64, JobHandle)>,
+    cancelled: Option<u64>,
+}
+
 pub struct AppState {
     #[cfg(test)]
     mount_override: Option<Arc<str>>,
@@ -665,6 +672,7 @@ pub struct AppState {
     shared: Arc<Shared>,
     transfers: transfer_impl::Store,
     plans: PlanStore,
+    folder_size_job: Mutex<FolderSizeSlot>,
     usage: crate::space::ScanStore<dualfile_core::usage::UsageResult>,
     dupes: crate::space::ScanStore<dualfile_core::dupes::DupeResult>,
     similar: crate::space::ScanStore<dualfile_core::similar::SimilarResult>,
@@ -753,6 +761,7 @@ impl AppState {
             shared,
             transfers: Default::default(),
             plans: PlanStore::default(),
+            folder_size_job: Mutex::default(),
             usage: Default::default(),
             dupes: Default::default(),
             similar: Default::default(),

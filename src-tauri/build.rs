@@ -103,6 +103,8 @@ const COMMANDS: &[&str] = &[
     "cancel_search",
     "compare_dirs",
     "space_free",
+    "folder_size",
+    "cancel_folder_size",
     "usage_start",
     "usage_node",
     "usage_close",

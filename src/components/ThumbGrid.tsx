@@ -6,7 +6,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState
 import { useAppState, useController, useLanguage, useRuntime, useT } from "../app/context";
 import { activeTabOf, visibleEntries, type WinIdx } from "../app/state";
 import { ThumbLoader, type ThumbCandidate } from "../app/thumbLoader";
-import { formatBytes, formatDate, type Language } from "../i18n";
+import { formatBytes, formatFolderSize, formatDate, type Language } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { isArchivePath, joinPath, parseRemotePath, oneLine } from "../state/paths";
 import { setThumbProgress } from "../state/thumbProgress";
@@ -34,6 +34,7 @@ export function gridRows(rows: number, topRow: number, viewRows: number, oversca
 interface TileProps {
   w: WinIdx;
   index: number;
+  folderSize?: import("../state/tabs").FolderSize;
   entry: Entry;
   kind: TileKind;
   preview: ThumbState | "loading" | null;
@@ -48,7 +49,7 @@ interface TileProps {
 
 const SYMBOLS: Partial<Record<TileKind, IconName>> = { up: "up", dir: "dir", imageOther: "image", video: "film" };
 
-const Tile = memo(function Tile({ w, index, entry, kind, preview, selected, current, dropInto, springLoading, language, style }: TileProps) {
+const Tile = memo(function Tile({ w, index, entry, folderSize, kind, preview, selected, current, dropInto, springLoading, language, style }: TileProps) {
   const tr = useT();
   const interaction = useEntryInteraction(w, index, entry);
   const { name, ext } = tileLabel(entry);
@@ -63,7 +64,8 @@ const Tile = memo(function Tile({ w, index, entry, kind, preview, selected, curr
   else if (kind === "image") face = <div className="tp plain"><Icon name="image" size={40} className="big" />{preview && preview !== "loading" && preview.kind === "unsupported" ? <span className="cap">{tr("thumb.noPreview")}</span> : null}</div>;
   else if (kind === "imageOther" || kind === "video") face = <div className="tp plain"><Icon name={SYMBOLS[kind]!} size={40} className="big" /><span className="cap">{tr("thumb.noPreview")}</span></div>;
   else face = <div className="tp plain"><EntryIcon entry={entry} size={40} /></div>;
-  const tip = entry.error ?? (entry.name === ".." ? tr("thumb.up") : entry.kind === "dir" ? entry.name : `${entry.name} — ${formatBytes(entry.size, language)} · ${formatDate(entry.modified, language)}`);
+  const folderTip = folderSize ? `${entry.name} — ${formatFolderSize(folderSize, language)}` : entry.name;
+  const tip = entry.error ?? (entry.name === ".." ? tr("thumb.up") : entry.kind === "dir" ? folderTip : `${entry.name} — ${formatBytes(entry.size, language)} · ${formatDate(entry.modified, language)}`);
   return (
     <div id={tileId(w, index)} role="gridcell" aria-selected={selected} aria-label={entry.name} className={classes} style={style} title={tip} {...interaction}>
       {face}
@@ -93,6 +95,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
   const language = useLanguage();
   const { api } = useRuntime();
   const entries = useAppState(state => visibleEntries(state, w));
+  const sizes = useAppState(state => activeTabOf(state, w).folderSizes);
   const selection = useAppState(state => activeTabOf(state, w).selection);
   const listing = useAppState(state => state.listings[w]);
   const filter = useAppState(state => activeTabOf(state, w).filter);
@@ -256,7 +259,7 @@ export function ThumbGrid({ w }: { w: WinIdx }) {
 
   const renderTile = (index: number, style?: CSSProperties) => {
     const entry = entries[index]!;
-    return <Tile key={entry.name} w={w} index={index} entry={entry} kind={kinds[index]!} preview={previewOf(index)} selected={selection.selected.has(entry.name)} current={index === focusIndex} dropInto={dropFolder === entry.name} springLoading={springFolder === entry.name} language={language} style={style} />;
+    return <Tile key={entry.name} w={w} index={index} entry={entry} folderSize={sizes?.get(entry.name)} kind={kinds[index]!} preview={previewOf(index)} selected={selection.selected.has(entry.name)} current={index === focusIndex} dropInto={dropFolder === entry.name} springLoading={springFolder === entry.name} language={language} style={style} />;
   };
   const renderRow = (row: number, style?: CSSProperties) => {
     const tiles = [];

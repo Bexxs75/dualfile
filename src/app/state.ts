@@ -10,7 +10,7 @@ import { reconcile, type SelectionState } from "../state/selection";
 import { visibleSort, sortEntries } from "../state/sort";
 import { isSearchPath, joinPath } from "../state/paths";
 import { defaultPaneView, type PaneView } from "../state/viewModes";
-import { activeTab, createWindow, fromSession, moveTab, setSelection, type WindowState } from "../state/tabs";
+import { activeTab, createWindow, fromSession, moveTab, setSelection, type WindowState, type FolderSize, type FolderSizes } from "../state/tabs";
 
 export type WinIdx = 0 | 1;
 export const otherWindow = (w: WinIdx): WinIdx => (w === 0 ? 1 : 0);
@@ -320,6 +320,7 @@ const UP_ENTRY: Entry = {
 const NONE: readonly Entry[] = [];
 
 interface VisibleCache {
+  sortedSizes?: FolderSizes;
   raw: readonly Entry[];
   key: string;
   result: readonly Entry[];
@@ -337,11 +338,11 @@ export function visibleEntries(state: AppState, w: WinIdx): readonly Entry[] {
   const kinds = state.contentKinds[w];
   const key = `${kinds.generation}:${kinds.version}\u0000${tab.path}\u0000${tab.sort}\u0000${state.settings.showPermissionsColumn === true}\u0000${state.settings.showUidColumn === true}\u0000${state.settings.showGidColumn === true}\u0000${tab.filter}\u0000${JSON.stringify(tab.chips)}\u0000${tab.chips?.modified ? Math.floor(Date.now() / 1000) : ""}\u0000${state.showHidden}\u0000${state.settings.showParentEntry !== false}`;
   const cached = caches[w];
-  if (cached && cached.raw === listing.entries && cached.key === key) return cached.result;
+  if (cached && cached.raw === listing.entries && cached.key === key && cached.sortedSizes === tab.sortedSizes) return cached.result;
   const spec = visibleSort(tab.sort, state.settings);
   const base = tab.path === "/" || isSearchPath(tab.path) || state.settings.showParentEntry === false ? listing.entries : [UP_ENTRY, ...listing.entries];
-  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips, undefined, kinds.kinds), spec.key, spec.direction);
-  caches[w] = { raw: listing.entries, key, result };
+  const result = sortEntries(filterEntries(base, tab.filter, state.showHidden, tab.chips, undefined, kinds.kinds), spec.key, spec.direction, tab.sortedSizes);
+  caches[w] = { raw: listing.entries, key, result, sortedSizes: tab.sortedSizes };
   return result;
 }
 
@@ -368,7 +369,8 @@ export type Action =
       listing?: { path: string; entries: readonly Entry[] };
       focusName?: string | null;
     }
-  | { type: "listing"; w: WinIdx; path: string; entries: readonly Entry[] }
+  | { type: "folderSize"; tab: symbol; name: string; value: FolderSize | null }
+  | { type: "listing"; w: WinIdx; path: string; entries: readonly Entry[]; clearSizes?: boolean }
   | { type: "listingError"; w: WinIdx; path: string; message: string }
   | { type: "listingLoading"; w: WinIdx }
   | { type: "selection"; w: WinIdx; update: (selection: SelectionState, entries: readonly Entry[]) => SelectionState }
@@ -436,9 +438,26 @@ function resetContentKinds(state: AppState, w: WinIdx): AppState {
   return withContentKinds(state, w, emptyContentKinds(state.contentKinds[w].generation + 1));
 }
 
-function withListing(state: AppState, w: WinIdx, path: string, entries: readonly Entry[]): AppState {
+function checkFolderSizes(state: AppState, w: WinIdx, entries: readonly Entry[]): AppState {
+  const win = state.windows[w], tab = activeTab(win);
+  if (!tab.folderSizes?.size) return state;
+  const folderSizes = new Map<string, FolderSize>();
+  for (const entry of entries) {
+    const size = tab.folderSizes.get(entry.name);
+    if (size && entry.kind === "dir" && !entry.error && entry.modified != null && entry.modified === size.modified) {
+      folderSizes.set(entry.name, size);
+    }
+  }
+  const sortedSizes = tab.sortedSizes && new Map([...tab.sortedSizes].filter(([name]) => folderSizes.has(name)));
+  const tabs = win.tabs.slice();
+  tabs[win.activeTab] = { ...tab, folderSizes, sortedSizes };
+  return withWindow(state, w, { ...win, tabs });
+}
+
+function withListing(state: AppState, w: WinIdx, path: string, entries: readonly Entry[], clearSizes = false): AppState {
   if (activeTab(state.windows[w]).path !== path) return state;
   const listings: [PaneListing, PaneListing] = [state.listings[0], state.listings[1]];
+  state = checkFolderSizes(state, w, clearSizes ? [] : entries);
   listings[w] = { path, entries, error: null, loading: false };
   return reconcileWindow(resetContentKinds({ ...state, listings }, w), w);
 }
@@ -500,11 +519,26 @@ export function reducer(state: AppState, action: Action): AppState {
       if (action.listing) return withListing(next, action.w, action.listing.path, action.listing.entries);
       return reconcileWindow(next, action.w);
     }
+    case "folderSize": {
+      for (const w of [0, 1] as const) {
+        const win = state.windows[w], tabs = win.tabs.slice();
+        const index = tabs.findIndex(t => t.identity === action.tab);
+        if (index < 0) continue;
+        const tab = tabs[index]!;
+        const folderSizes = new Map(tab.folderSizes);
+        if (action.value) folderSizes.set(action.name, action.value);
+        else folderSizes.delete(action.name);
+        tabs[index] = { ...tab, folderSizes };
+        return withWindow(state, w, { ...win, tabs });
+      }
+      return state;
+    }
     case "listing":
-      return withListing(state, action.w, action.path, action.entries);
+      return withListing(state, action.w, action.path, action.entries, action.clearSizes);
     case "listingError": {
       if (activeTab(state.windows[action.w]).path !== action.path) return state;
       const listings: [PaneListing, PaneListing] = [state.listings[0], state.listings[1]];
+      state = checkFolderSizes(state, action.w, []);
       listings[action.w] = { path: action.path, entries: [], error: action.message, loading: false };
       return resetContentKinds({ ...state, listings }, action.w);
     }

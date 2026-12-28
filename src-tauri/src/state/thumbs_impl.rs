@@ -62,7 +62,7 @@ impl AppState {
             .is_some_and(|table| dualfile_core::thumbs::is_network_location(path, &table))
     }
 
-    fn preview_mount_table(&self) -> Option<Arc<str>> {
+    pub(super) fn preview_mount_table(&self) -> Option<Arc<str>> {
         #[cfg(test)]
         if let Some(table) = self.mount_override.as_ref() {
             return crate::places::complete_mount_table(table).then(|| table.clone());

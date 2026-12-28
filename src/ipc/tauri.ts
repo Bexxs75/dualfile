@@ -129,6 +129,8 @@ export function createTauriApi(): DualfileApi {
     restart: () => call("app_restart"),
     releaseOpen: () => call("release_open"),
     spaceFree: path => call("space_free", { path }),
+    folderSize: (path, id) => call("folder_size", { path, id }),
+    cancelFolderSize: id => call("cancel_folder_size", { id }),
     usageStart: (path, options) => call("usage_start", { path, options }),
     usageNode: (id, nodePath) => call("usage_node", { id, nodePath }),
     usageClose: (id) => call("usage_close", { id }),

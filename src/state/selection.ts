@@ -20,6 +20,8 @@ export type FocusMove = number | "home" | "end" | "pageUp" | "pageDown";
 export interface SelectionSummary {
   selectedCount: number;
   totalCount: number;
+  incomplete?: boolean;
+  filesOnly?: boolean;
   selectedBytes: number;
 }
 
@@ -191,14 +193,28 @@ export function reconcile(state: SelectionState, entries: readonly Entry[]): Sel
 
 /**
  * Für die Statuszeile „x von y markiert“. ".." zählt nicht mit; Ordner zählen als markiert,
- * ihre Größe aber nicht (unbekannt ohne Durchlauf) – nur Dateien tragen zu den Bytes bei.
+ * ihre Größe zählt nach Abschluss der Messung.
  */
-export function summary(state: SelectionState, entries: readonly Entry[]): SelectionSummary {
+export function summary(state: SelectionState, entries: readonly Entry[], sizes?: import("./tabs").FolderSizes): SelectionSummary {
   const real = entries.filter(markable);
   const chosen = real.filter((entry) => state.selected.has(entry.name));
+  let selectedBytes = 0, measured = false, missing = false, incomplete = false;
+  for (const entry of chosen) {
+    if (entry.kind === "file") selectedBytes += entry.size;
+    if (entry.kind !== "dir") continue;
+    const value = sizes?.get(entry.name);
+    if (value?.bytes == null) missing = true;
+    else {
+      selectedBytes += value.bytes;
+      measured = true;
+      incomplete ||= value.incomplete;
+    }
+  }
   return {
     selectedCount: chosen.length,
     totalCount: real.length,
-    selectedBytes: chosen.reduce((sum, entry) => sum + (entry.kind === "file" ? entry.size : 0), 0),
+    selectedBytes,
+    ...(missing && !measured && { filesOnly: true }),
+    ...((incomplete || (missing && measured)) && { incomplete: true }),
   };
 }
