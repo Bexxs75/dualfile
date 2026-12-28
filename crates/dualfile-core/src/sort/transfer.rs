@@ -305,6 +305,7 @@ pub(crate) fn move_verified(
         )
         .map_err(|e| failure(e.into()))?;
         published = true;
+        job.record_change(target);
         if let Some((input, output)) = files.as_mut() {
             attributes(input, output, &meta)?;
         } else {

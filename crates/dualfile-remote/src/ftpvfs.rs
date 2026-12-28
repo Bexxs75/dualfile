@@ -135,7 +135,13 @@ impl<T: FtpTransport> Shared<T> {
         mut op: impl FnMut(&mut T, &Features) -> TResult<R>,
     ) -> std::result::Result<R, ControlError> {
         self.check_open().map_err(ControlError::Core)?;
-        let mut control = self.control.lock_unpoisoned();
+        let mut control = self.control.lock().unwrap_or_else(|poison| {
+            // A panicking protocol call may have left an unread response.
+            let mut control = poison.into_inner();
+            control.transport = None;
+            self.control.clear_poison();
+            control
+        });
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -491,7 +497,12 @@ impl<T: FtpTransport> FtpVfs<T> {
 
     /// Whether the last transport operation left a usable control connection.
     pub fn is_live(&self) -> bool {
-        !self.is_closed() && self.shared.control.lock_unpoisoned().transport.is_some()
+        !self.is_closed()
+            && self
+                .shared
+                .control
+                .lock()
+                .is_ok_and(|c| c.transport.is_some())
     }
 
     pub fn is_closed(&self) -> bool {
@@ -888,6 +899,12 @@ impl<T: FtpTransport> Drop for FtpWrite<T> {
             return;
         };
         if self.done {
+            return;
+        }
+        // An unwinding transfer has unknown state. Drop the connection without
+        // deleting by name, rewriting a marker or starting another session.
+        if std::thread::panicking() {
+            self.shared.invalidate();
             return;
         }
         // an upload that was not committed: close the data connection first (the server
@@ -1319,4 +1336,21 @@ impl<T: FtpTransport> Vfs for FtpVfs<T> {
     fn remote_endpoint(&self) -> Option<(Scheme, &str)> {
         Some((Scheme::Ftp, &self.shared.id))
     }
+}
+
+#[test]
+fn panicking_request_discards_the_session_before_the_next_request() {
+    let (server, vfs) = crate::tests::setup();
+    server.put("/file", b"data");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = vfs
+            .shared
+            .run_control::<()>(false, |_, _| panic!("interrupted request"));
+    }));
+    assert!(result.is_err());
+    assert!(!vfs.is_live());
+    let file = VPath::ftp("s1", "/file").unwrap();
+    assert_eq!(vfs.stat(&file).unwrap().size, 4);
+    assert_eq!(vfs.connects(), 2);
+    assert!(vfs.is_live());
 }

@@ -18,7 +18,7 @@ export function JobsPanel() {
   const searches = useAppState(state => state.searches);
   // Papierkorb-Aufträge sind sofort fertig und stehen als Meldung da, nicht als Auftrag.
   // Vergleiche zeigt ihr Dialog mit eigenem Fortschritt.
-  const shown = jobs.filter((job) => kinds[job.id] !== "trash" && kinds[job.id] !== "compare");
+  const shown = jobs.filter((job) => job.panicChanges || (kinds[job.id] !== "trash" && kinds[job.id] !== "compare"));
   if (shown.length === 0) return null;
   return (
     <section className="jobs" aria-label={tr("jobs.title")}>
@@ -35,7 +35,7 @@ export function JobsPanel() {
         const presentation = formatJobPresentation({ job, kind, waiting: [...conflicts, ...itemErrors].some(q => q.jobId === job.id), hits: Object.values(searches).find(s => s.jobId === job.id)?.entries.length }, tr);
         const name = kind === "undo" ? tr("action.undo") : jobDisplayName(job, tr);
         const failedText =
-          kind === "undo" || info.failedCount === 0
+          job.panicChanges || kind === "undo" || info.failedCount === 0
             ? null
             : kind === "delete"
               ? tr("jobs.summary.delete", { deleted: job.filesDone, failed: info.failedCount })
@@ -84,6 +84,15 @@ export function JobsPanel() {
               {job.state === "running" && job.bytesPerSecond > 0 ? <span>{tr("jobs.speed", { speed: formatBytes(job.bytesPerSecond, language) })}</span> : null}
             </div>
             {finished && job.warnings.some(warning => warning.message === "partlyMoved") ? <p className="job-note">{tr("jobs.bothPlaces")}</p> : null}
+            {job.panicChanges ? (
+              <details className="job-errors" open>
+                <summary>{tr("jobs.interrupted")}</summary>
+                {job.donePaths?.length ? <><p>{tr("jobs.completedPaths")}</p>
+                  <ul>{job.donePaths.map((path, i) => <li key={i}><code>{path}</code></li>)}</ul></> : null}
+                {job.panicChanges.length ? <><p>{tr("jobs.checkPaths")}</p>
+                  <ul>{job.panicChanges.map(path => <li key={path}><code>{path}</code></li>)}</ul></> : null}
+              </details>
+            ) : null}
             {failedText ? (
               <details className="job-errors" open={finished}>
                 <summary>{job.nameProblemCount

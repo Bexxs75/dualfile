@@ -169,7 +169,7 @@ impl JobManager {
         });
         self.state.jobs.lock_unpoisoned().insert(id, inner.clone());
         // `Queued` muss vor jedem möglichen `Started` ausgeliefert sein.
-        self.state.sink.event(JobEvent::Queued(id));
+        notify(&self.state, JobEvent::Queued(id));
         {
             let mut sched = self.state.sched.lock_unpoisoned();
             if !terminal(inner.slot.lock_unpoisoned().status.state) {
@@ -253,6 +253,12 @@ fn positions(sched: &Sched) {
     }
 }
 
+// Scheduler notifications run outside the job's unwind boundary. A panicking
+// observer must not prevent queuing, waking a paused worker or notifying waiters.
+fn notify(state: &State, event: JobEvent) {
+    let _ = catch_unwind(AssertUnwindSafe(|| state.sink.event(event)));
+}
+
 fn cancel_inner(state: &Arc<State>, id: JobId, inner: &Arc<Inner>) {
     let cancelled_queued = {
         let mut sched = state.sched.lock_unpoisoned();
@@ -275,9 +281,7 @@ fn cancel_inner(state: &Arc<State>, id: JobId, inner: &Arc<Inner>) {
     };
     inner.changed.notify_all();
     if cancelled_queued {
-        state
-            .sink
-            .event(JobEvent::Finished(id, JobState::Cancelled));
+        notify(state, JobEvent::Finished(id, JobState::Cancelled));
         mark_finished(inner);
     }
     schedule(state);
@@ -311,7 +315,7 @@ fn change_pause(state: &Arc<State>, id: JobId, inner: &Arc<Inner>, paused: bool)
         positions(&sched);
         inner.slot.lock_unpoisoned().status.clone()
     };
-    state.sink.event(JobEvent::Progress(id, snapshot));
+    notify(state, JobEvent::Progress(id, snapshot));
     schedule(state);
     inner.changed.notify_all();
 }
@@ -538,7 +542,7 @@ fn schedule(state: &Arc<State>) {
                 drop(slot);
                 positions(&sched);
                 drop(sched);
-                state.sink.event(JobEvent::Progress(id, snapshot));
+                notify(state, JobEvent::Progress(id, snapshot));
                 inner.changed.notify_all();
                 continue;
             }
@@ -573,8 +577,10 @@ fn schedule(state: &Arc<State>) {
 }
 
 fn run_job(state: Arc<State>, id: JobId, inner: Arc<Inner>, handle: JobHandle, work: JobWork) {
-    state.sink.event(JobEvent::Started(id));
+    let mut handle = handle;
+    handle.track_changes();
     let report = catch_unwind(AssertUnwindSafe(|| {
+        state.sink.event(JobEvent::Started(id));
         if handle.checkpoint() {
             OpReport {
                 cancelled: true,
@@ -586,7 +592,7 @@ fn run_job(state: Arc<State>, id: JobId, inner: Arc<Inner>, handle: JobHandle, w
     }))
     .unwrap_or_else(|_| {
         // Ein abgestürzter Auftrag darf `wait` nicht ewig blockieren.
-        let mut r = OpReport::default();
+        let mut r = handle.interrupted_report();
         let root = VPath::local("/").expect("root path is valid");
         r.failed.push((
             root,
@@ -598,7 +604,9 @@ fn run_job(state: Arc<State>, id: JobId, inner: Arc<Inner>, handle: JobHandle, w
         ));
         r
     });
-    let final_state = if handle.is_cancelled() || report.cancelled {
+    let final_state = if report.panic_changes.is_some() {
+        JobState::Failed
+    } else if handle.is_cancelled() || report.cancelled {
         JobState::Cancelled
     } else if !report.failed.is_empty() && report.done.is_empty() {
         JobState::Failed
@@ -611,6 +619,9 @@ fn run_job(state: Arc<State>, id: JobId, inner: Arc<Inner>, handle: JobHandle, w
         slot.status.state = final_state;
         slot.status.eta_seconds = None;
         slot.status.queue_position = None;
+        if report.panic_changes.is_some() {
+            slot.status.files_done = report.done.len() as u64;
+        }
         slot.status.report = Some(Arc::new(report));
         slot.handle = None;
         if slot.active {
@@ -624,7 +635,7 @@ fn run_job(state: Arc<State>, id: JobId, inner: Arc<Inner>, handle: JobHandle, w
         drop(slot);
         positions(&sched);
     }
-    state.sink.event(JobEvent::Finished(id, final_state));
+    notify(&state, JobEvent::Finished(id, final_state));
     mark_finished(&inner);
     schedule(&state);
 }
@@ -951,6 +962,142 @@ mod tests {
         m.wait(b);
         let ids: Vec<_> = m.list().into_iter().map(|(i, _)| i).collect();
         assert_eq!(ids, vec![a, b]);
+    }
+
+    #[test]
+    fn panic_keeps_fast_move_and_delete_even_if_cancelled() {
+        let d = tempfile::tempdir().unwrap();
+        let file = vp(&d.path().join("a"));
+        let delete = vp(&d.path().join("b"));
+        let dest = vp(&d.path().join("dest"));
+        fs::create_dir(dest.path()).unwrap();
+        fs::write(file.path(), b"keep").unwrap();
+        fs::write(delete.path(), b"delete").unwrap();
+        let manager = JobManager::default();
+        let paths = [file.clone(), delete.clone()];
+        let target = dest.join("a").unwrap();
+        let id = manager.submit(
+            "move",
+            Box::new(move |job| {
+                crate::ops::move_(&LocalVfs, &[file], &LocalVfs, &dest, None, job);
+                let plan = crate::ops::plan_delete(&LocalVfs, &[delete]);
+                crate::ops::delete_permanent(&LocalVfs, &plan, plan.token, job);
+                job.cancel();
+                panic!("after changes");
+            }),
+        );
+        let status = manager.wait(id).unwrap();
+        assert_eq!(status.state, JobState::Failed);
+        assert_eq!(status.files_done, 2);
+        let report = status.report.unwrap();
+        assert_eq!(report.done, paths);
+        assert_eq!(fs::read(target.path()).unwrap(), b"keep");
+        assert_eq!(report.panic_changes.as_deref(), Some([target].as_slice()));
+        assert!(paths.iter().all(|p| !p.path().exists()));
+        assert_eq!(report.failed.len(), 1);
+    }
+
+    struct PanicOnDone;
+    impl JobSink for PanicOnDone {
+        fn event(&self, event: JobEvent) {
+            if matches!(event, JobEvent::Progress(_, ref s) if s.files_done == 1) {
+                panic!("progress sink interrupted");
+            }
+        }
+    }
+
+    #[test]
+    fn panic_after_publication_never_counts_a_copy_as_a_completed_move() {
+        for moving in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let src = vp(&d.path().join("file"));
+            let dest = vp(&d.path().join("dest"));
+            fs::create_dir(dest.path()).unwrap();
+            fs::write(src.path(), b"kept").unwrap();
+            let target = dest.join("file").unwrap();
+            let source = src.clone();
+            let manager = JobManager::new(1, Arc::new(PanicOnDone));
+            let id = manager.submit(
+                "copy",
+                Box::new(move |job| {
+                    if moving {
+                        crate::ops::move_with_strategy(
+                            &LocalVfs,
+                            &[source],
+                            &LocalVfs,
+                            &dest,
+                            None,
+                            job,
+                            crate::ops::MoveStrategy::ForceCopy,
+                        )
+                    } else {
+                        copy(&LocalVfs, &[source], &LocalVfs, &dest, None, job)
+                    }
+                }),
+            );
+            let status = manager.wait(id).unwrap();
+            assert_eq!(status.state, JobState::Failed);
+            let report = status.report.unwrap();
+            assert_eq!(report.done.len(), usize::from(!moving));
+            assert_eq!(status.files_done, report.done.len() as u64);
+            assert_eq!(fs::read(src.path()).unwrap(), b"kept");
+            assert_eq!(fs::read(target.path()).unwrap(), b"kept");
+            assert_eq!(report.panic_changes.as_deref(), Some([target].as_slice()));
+        }
+    }
+
+    #[test]
+    fn interrupted_batch_rename_reports_the_final_and_still_staged_names() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = vp(d.path());
+        fs::write(d.path().join("a"), b"a").unwrap();
+        fs::write(d.path().join("b"), b"b").unwrap();
+        let manager = JobManager::new(1, Arc::new(PanicOnDone));
+        let id = manager.submit(
+            "rename",
+            Box::new(move |job| {
+                crate::multirename::rename_many(
+                    &LocalVfs,
+                    &folder,
+                    &[("a".into(), "c".into()), ("b".into(), "d".into())],
+                    job,
+                )
+                .unwrap()
+                .into_op_report()
+            }),
+        );
+        let report = manager.wait(id).unwrap().report.unwrap();
+        assert_eq!(report.done, [vp(&d.path().join("c"))]);
+        let changes = report.panic_changes.as_ref().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(fs::read(changes[0].path()).unwrap(), b"b");
+    }
+
+    #[test]
+    fn panicking_start_and_finish_notifications_release_the_lane() {
+        struct BrokenSink;
+        impl JobSink for BrokenSink {
+            fn event(&self, e: JobEvent) {
+                if matches!(
+                    e,
+                    JobEvent::Queued(1) | JobEvent::Started(1) | JobEvent::Finished(1, _)
+                ) {
+                    panic!("notification");
+                }
+            }
+        }
+        let m = JobManager::new(1, Arc::new(BrokenSink));
+        let submit = || {
+            m.submit_with_lane(
+                "job",
+                Some("lane".into()),
+                Box::new(|_| OpReport::default()),
+            )
+        };
+        let first = submit();
+        let second = submit();
+        assert_eq!(m.wait(first).unwrap().state, JobState::Failed);
+        assert_eq!(m.wait(second).unwrap().state, JobState::Done);
     }
 
     #[test]

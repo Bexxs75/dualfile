@@ -737,6 +737,7 @@ fn remove_empty_dir(path: &VPath, report: &mut OpReport, job: &JobHandle) {
     hooks::fire(&hooks::BEFORE_RMDIR, path.path());
     match std::fs::remove_dir(path.path()) {
         Ok(()) => {
+            job.record_done(path);
             job.emit(ProgressEvent::ItemDone(path.clone()));
             report.done.push(path.clone());
         }
@@ -807,7 +808,7 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if !self.armed {
+        if !self.armed || std::thread::panicking() {
             return;
         }
         for file in &self.files {
@@ -917,7 +918,7 @@ fn replace_by_exchange(
         dst_vfs,
         &staging_vpath,
         Some(&skip_all),
-        job,
+        &job.without_tracking(),
     );
     if part.cancelled || !part.failed.is_empty() || !part.skipped.is_empty() || part.done.len() != 1
     {
@@ -940,12 +941,20 @@ fn replace_by_exchange(
     // The staging folder now holds the displaced file, which may be the user's: a panic
     // from here on (release builds unwind) must not let the guard delete it.
     staging.armed = false;
+    job.record_change(to);
+    if let Ok(path) = VPath::local(&staged) {
+        job.record_change(&path);
+    }
     #[cfg(test)]
     hooks::fire(&hooks::AFTER_EXCHANGE, &staged);
     if let Err(reason) = verify_in(&staged, expected, false) {
         match exchange(&staged, to.path()) {
             Ok(()) => {
                 staging.armed = true; // it holds our copy again
+                job.forget_change(to);
+                if let Ok(path) = VPath::local(&staged) {
+                    job.forget_change(&path);
+                }
                 skip(
                     report,
                     to,
@@ -975,6 +984,10 @@ fn replace_by_exchange(
             format!("Hilfsdatei mit der alten Version konnte nicht entfernt werden: {e}"),
         ));
     }
+    if let Ok(path) = VPath::local(&staged) {
+        job.forget_change(&path);
+    }
+    job.record_done(to);
     record_replacement(report, to, part);
 }
 
@@ -1111,6 +1124,7 @@ fn run_make_dir(env: &SyncEnv<'_>, from: &VPath, path: &VPath, report: &mut OpRe
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             match dst_vfs.mkdir_like(path, mode()) {
                 Ok(()) => {
+                    job.record_done(path);
                     job.emit(ProgressEvent::ItemDone(path.clone()));
                     report.done.push(path.clone());
                 }
@@ -1286,6 +1300,7 @@ fn run_trash(env: &SyncEnv<'_>, path: &VPath, expected: &TargetVersion, report: 
     }
     match dst_vfs.trash(path) {
         Ok(()) => {
+            job.record_done(path);
             job.emit(ProgressEvent::ItemDone(path.clone()));
             report.done.push(path.clone());
         }

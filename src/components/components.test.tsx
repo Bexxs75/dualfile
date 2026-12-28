@@ -138,6 +138,23 @@ const status = (patch: Partial<JobStatus>): JobStatus => ({
 });
 
 describe("JobsPanel", () => {
+  test("interrupted trash stays visible with confirmed changes despite late progress", async () => {
+    const { rt } = await runtime("en");
+    render(withRuntime(rt, <JobsPanel />));
+    const send = (patch: Partial<JobStatus>) => rt.store.dispatch({ type: "job", event: { type: "job", status: status(patch) } });
+    act(() => {
+      rt.store.dispatch({ type: "jobKind", id: 1, kind: "trash" });
+      send({ filesDone: 7 });
+      send({ state: "failed", filesDone: 1, donePaths: ["/a"], panicChanges: ["/b"], failed: [{ path: "/", message: "raw" }] });
+      send({ filesDone: 8 });
+    });
+    expect(screen.getByText(/job stopped unexpectedly/)).toBeInTheDocument();
+    expect(screen.getByText("/a")).toBeInTheDocument();
+    expect(screen.getByText("/b")).toBeInTheDocument();
+    expect(screen.queryByText(/raw/)).toBeNull();
+    expect(rt.store.getState().jobs.jobs[0]?.filesDone).toBe(1);
+  });
+
   test("zeigt Fortschritt, Abbrechen ruft die API; beendet mit Fehlern: Zusammenfassung und Gründe", async () => {
     const { api, rt } = await runtime();
     const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue();

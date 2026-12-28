@@ -34,7 +34,7 @@ fn cfg() -> SftpConfig {
     SftpConfig::default()
 }
 
-fn setup() -> (FakeSftpServer, TestVfs) {
+pub(super) fn setup() -> (FakeSftpServer, TestVfs) {
     let server = FakeSftpServer::new();
     let vfs = vfs_with(&server, "s1", cfg());
     (server, vfs)
@@ -362,7 +362,7 @@ fn upload_appears_under_its_name_only_when_complete() {
 }
 
 #[test]
-fn create_write_uses_a_temporary_name_and_cleans_up() {
+fn create_write_consumes_the_temporary_name_only_on_commit() {
     let (server, vfs) = setup();
     server.mkdirs("/in");
     let mut w = vfs
@@ -378,13 +378,17 @@ fn create_write_uses_a_temporary_name_and_cleans_up() {
     w.commit().unwrap();
     assert_eq!(server.names_in("/in"), ["t.txt"]);
     assert_eq!(server.get("/in/t.txt").unwrap(), b"abc");
-    // dropped without commit: the temporary file is removed
+    // Without a commit the handle is closed, but the path cannot be safely unlinked.
     let mut w = vfs
         .create_write(&p("/in/u.txt"), WriteMode::NoReplace)
         .unwrap();
     w.write_all(b"zzz").unwrap();
     drop(w);
-    assert_eq!(server.names_in("/in"), ["t.txt"]);
+    assert!(!server.exists("/in/u.txt"));
+    assert!(server
+        .names_in("/in")
+        .iter()
+        .any(|n| n.starts_with("u.txt.dualfile-tmp-")));
     // an empty file works
     let mut w = vfs
         .create_write(&p("/in/empty"), WriteMode::NoReplace)
@@ -396,6 +400,43 @@ fn create_write_uses_a_temporary_name_and_cleans_up() {
         vfs.create_write(&p("/nodir/x"), WriteMode::NoReplace),
         Err(Error::NotFound(_))
     ));
+    assert_eq!(server.state().open_handles, 0);
+}
+
+#[test]
+fn drop_never_unlinks_a_swapped_temporary_even_on_unwind_or_disconnect() {
+    for disconnect in [false, true] {
+        let (server, vfs) = setup();
+        let mut writer = vfs.create_write(&p("/file"), WriteMode::NoReplace).unwrap();
+        writer.write_all(b"mine").unwrap();
+        let name = format!("/{}", server.names_in("/")[0]);
+        server.put(&name, b"else");
+        if disconnect {
+            server.disconnect_everybody();
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _writer = writer;
+            panic!("interrupted");
+        }));
+        assert!(result.is_err());
+        assert_eq!(server.get(&name).unwrap(), b"else");
+        assert!(!server.log().iter().any(|l| l.starts_with("REMOVE ")));
+        assert_eq!(server.state().open_handles, 0);
+    }
+}
+
+#[test]
+fn drop_does_not_overwrite_a_replaced_resume_marker() {
+    let (server, vfs) = setup();
+    let identity = dualfile_core::resume::SourceIdentity::new(&p("/src"), 10, None);
+    let mut upload = vfs.create_write_resumable(&p("/file"), identity).unwrap();
+    upload.writer.write_all(b"mine").unwrap();
+    let path = "/file.dualfile-part.meta";
+    let mut foreign = server.get(path).unwrap();
+    foreign[0] = b'!';
+    server.put(path, &foreign);
+    drop(upload);
+    assert_eq!(server.get(path).unwrap(), foreign);
     assert_eq!(server.state().open_handles, 0);
 }
 
@@ -445,7 +486,7 @@ fn continued(server: &FakeSftpServer) -> bool {
     server
         .log()
         .iter()
-        .any(|l| l.starts_with("OPEN-W Existing"))
+        .any(|l| l.starts_with("OPEN-W Existing") && !l.ends_with(".meta"))
 }
 
 #[test]
@@ -715,11 +756,8 @@ fn existing_targets_are_never_overwritten_without_a_decision() {
     assert!(matches!(w.commit(), Err(Error::Exists(_))));
     drop(w);
     assert_eq!(server.get("/in/e.txt").unwrap(), b"precious");
-    assert_eq!(
-        server.names_in("/in").len(),
-        2,
-        "no temporary file left behind"
-    );
+    assert_eq!(server.names_in("/in").len(), 3);
+    assert_eq!(server.state().open_handles, 0);
 }
 
 #[test]
@@ -738,7 +776,7 @@ fn a_file_created_by_someone_else_before_the_final_rename_survives() {
         server.exists("/in/r.txt.dualfile-part"),
         "the partial file stays for another try"
     );
-    // a direct write: the temporary file is removed again
+    // A failed direct write also leaves the temporary name alone.
     server.state().inject_before_rename = Some(("/in/q.txt".into(), b"theirs".to_vec()));
     let mut w = vfs
         .create_write(&p("/in/q.txt"), WriteMode::NoReplace)
@@ -747,10 +785,10 @@ fn a_file_created_by_someone_else_before_the_final_rename_survives() {
     assert!(matches!(w.commit(), Err(Error::Exists(_))));
     drop(w);
     assert_eq!(server.get("/in/q.txt").unwrap(), b"theirs");
-    assert!(!server
+    assert!(server
         .names_in("/in")
         .iter()
-        .any(|n| n.contains("dualfile-tmp")));
+        .any(|n| n.starts_with("q.txt.dualfile-tmp-")));
 }
 
 #[test]
@@ -778,11 +816,8 @@ fn replace_uses_posix_rename_and_never_deletes_the_original_first() {
     drop(w);
     assert_eq!(server.get("/in/o.txt").unwrap(), b"old");
     assert!(!server.log().iter().any(|l| l == "REMOVE /in/o.txt"));
-    assert_eq!(
-        server.names_in("/in"),
-        ["o.txt"],
-        "temporary file cleaned up"
-    );
+    assert_eq!(server.names_in("/in").len(), 2);
+    assert_eq!(server.state().open_handles, 0);
     // replace of a name that does not exist is a plain rename
     let mut w = vfs
         .create_write(&p("/in/n.txt"), WriteMode::Replace)

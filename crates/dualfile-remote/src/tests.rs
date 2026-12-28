@@ -27,7 +27,7 @@ fn cfg() -> FtpConfig {
     }
 }
 
-fn setup() -> (FakeServer, Arc<FtpVfs<FakeTransport>>) {
+pub(super) fn setup() -> (FakeServer, Arc<FtpVfs<FakeTransport>>) {
     let server = FakeServer::new();
     let vfs = vfs_with(&server, "s1", cfg());
     (server, vfs)
@@ -554,6 +554,23 @@ fn a_file_created_by_someone_else_before_the_final_rename_survives() {
         server.exists("/in/r.txt.dualfile-part"),
         "the partial file stays for another try"
     );
+}
+
+#[test]
+fn unwind_does_not_delete_a_replaced_ftp_temporary() {
+    let (server, vfs) = setup();
+    server.mkdirs("/in");
+    let mut writer = vfs.create_write(&p("/in/o"), WriteMode::NoReplace).unwrap();
+    writer.write_all(b"mine").unwrap();
+    let path = format!("/in/{}", server.names_in("/in")[0]);
+    server.put(&path, b"else");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _writer = writer;
+        panic!("interrupted");
+    }));
+    assert!(result.is_err());
+    assert_eq!(server.get(&path).unwrap(), b"else");
+    assert!(!server.log().iter().any(|l| l.starts_with("DELE ")));
 }
 
 #[test]

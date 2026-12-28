@@ -189,7 +189,13 @@ impl<T: SftpTransport> Shared<T> {
         mut op: impl FnMut(&mut T, &SftpFeatures) -> TResult<R>,
     ) -> std::result::Result<(R, u64), ControlError> {
         self.check_open().map_err(ControlError::Core)?;
-        let mut control = self.control.lock_unpoisoned();
+        let mut control = self.control.lock().unwrap_or_else(|poison| {
+            // A panicking protocol call may have left an unread response.
+            let mut control = poison.into_inner();
+            control.transport = None;
+            self.control.clear_poison();
+            control
+        });
         let mut attempts = 0;
         loop {
             attempts += 1;
@@ -516,7 +522,12 @@ impl<T: SftpTransport> SftpVfs<T> {
 
     /// Whether the last transport operation left a usable control connection.
     pub fn is_live(&self) -> bool {
-        !self.is_closed() && self.shared.control.lock_unpoisoned().transport.is_some()
+        !self.is_closed()
+            && self
+                .shared
+                .control
+                .lock()
+                .is_ok_and(|c| c.transport.is_some())
     }
 
     pub fn is_closed(&self) -> bool {
@@ -722,7 +733,7 @@ impl<T: SftpTransport> Drop for SftpReader<T> {
 
 #[derive(Clone)]
 enum PartKind {
-    /// A throw-away name; removed again.
+    /// A private temporary name. Only a successful rename consumes it.
     Temporary,
     /// A resumable partial file with a meta file; both stay.
     Resumable {
@@ -964,35 +975,29 @@ impl<T: SftpTransport> WriteFinish for SftpWrite<T> {
     }
 }
 
-/// Tidies up after a write that was not committed, on `t`: a throw-away file is removed, a
-/// resumable one keeps its data and gets a meta file with the length that really arrived.
-fn tidy<T: SftpTransport>(
+/// A regular cancellation or lost connection can checkpoint the partial file. Only
+/// update the exact marker we wrote when opening this transfer, never truncate by name.
+fn checkpoint_upload<T: SftpTransport>(
     t: &mut T,
-    handle: Option<SftpHandle>,
     part: &str,
-    kind: &PartKind,
+    meta_path: &str,
+    identity: &SourceIdentity,
+    existing: u64,
 ) -> TResult<()> {
-    let mut size = None;
-    if let Some(handle) = handle {
-        size = t.fstat(handle).ok().and_then(|a| a.size);
-        let _ = t.close(handle);
-    }
-    match kind {
-        PartKind::Temporary => {
-            let _ = t.remove(part);
-        }
-        PartKind::Resumable {
-            identity,
-            meta_path,
-        } => {
-            if size.is_none() {
-                size = lstat_opt(t, part)?.and_then(|a| a.size);
-            }
-            if let Some(size) = size {
-                let meta = PartMeta::new(identity.clone(), size);
-                write_small(t, meta_path, &meta.to_bytes(), OpenWrite::CreateTruncate)?;
-            }
-        }
+    let Some(size) = lstat_opt(t, part)?
+        .filter(|a| a.kind == RawKind::File)
+        .and_then(|a| a.size)
+        .filter(|size| (existing..=identity.size).contains(size))
+    else {
+        return Ok(());
+    };
+    let original = PartMeta::new(identity.clone(), existing).to_bytes();
+    if lstat_opt(t, meta_path)?
+        .is_some_and(|a| a.kind == RawKind::File && a.size == Some(original.len() as u64))
+        && read_small(t, meta_path, original.len())? == original
+    {
+        let meta = PartMeta::new(identity.clone(), size);
+        write_small(t, meta_path, &meta.to_bytes(), OpenWrite::Existing)?;
     }
     Ok(())
 }
@@ -1002,22 +1007,31 @@ impl<T: SftpTransport> Drop for SftpWrite<T> {
         if self.done {
             return;
         }
-        let handle = self.handle.take();
-        let part = self.part_path.clone();
-        let kind = self.kind.clone();
-        let mut tidied = false;
-        if !self.broken && !self.shared.closed.load(Ordering::SeqCst) {
-            tidied = self
-                .shared
-                .run_control(Some(self.generation), false, |t, _| {
-                    tidy(t, handle, &part, &kind)
-                })
-                .is_ok();
+        if let Some(handle) = self.handle.take() {
+            self.shared.close_handle(self.generation, handle);
         }
-        if !tidied && !self.shared.closed.load(Ordering::SeqCst) {
-            // the connection broke: a fresh one records what arrived / removes the leftover
+        // SFTP has neither an inode nor remove-by-handle. Even identical attributes
+        // can't prove the temporary name still refers to our file after a swap.
+        let PartKind::Resumable {
+            identity,
+            meta_path,
+        } = &self.kind
+        else {
+            return;
+        };
+        if std::thread::panicking() || self.shared.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let checkpoint =
+            |t: &mut T| checkpoint_upload(t, &self.part_path, meta_path, identity, self.existing);
+        if self.broken
+            || self
+                .shared
+                .run_control(Some(self.generation), false, |t, _| checkpoint(t))
+                .is_err()
+        {
             if let Ok(mut fresh) = (self.shared.opener)() {
-                let _ = tidy(&mut fresh, None, &part, &kind);
+                let _ = checkpoint(&mut fresh);
                 fresh.quit();
             }
         }
@@ -1531,4 +1545,21 @@ impl<T: SftpTransport> Vfs for SftpVfs<T> {
     fn remote_endpoint(&self) -> Option<(Scheme, &str)> {
         Some((self.shared.scheme, &self.shared.id))
     }
+}
+
+#[test]
+fn panicking_request_discards_the_session_before_the_next_request() {
+    let (server, vfs) = crate::sftp_tests::setup();
+    server.put("/file", b"data");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = vfs
+            .shared
+            .run_control::<()>(None, false, |_, _| panic!("interrupted request"));
+    }));
+    assert!(result.is_err());
+    assert!(!vfs.is_live());
+    let file = VPath::sftp("s1", "/file").unwrap();
+    assert_eq!(vfs.stat(&file).unwrap().size, 4);
+    assert_eq!(vfs.connects(), 2);
+    assert!(vfs.is_live());
 }

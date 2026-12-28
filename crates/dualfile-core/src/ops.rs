@@ -77,8 +77,18 @@ impl JobControl for LocalControl {
         self.is_cancelled()
     }
 }
+/// Shared only by the handles of one managed job. Progress events are insufficient:
+/// a move can report copied bytes/items before it removes anything, and fast
+/// renames, trash and delete can succeed without emitting any progress at all.
+#[derive(Default)]
+struct JobChanges {
+    done: Vec<VPath>,
+    changed: std::collections::HashSet<VPath>,
+}
+
 #[derive(Clone)]
 pub struct JobHandle {
+    changes: Option<Arc<Mutex<JobChanges>>>,
     control: Arc<dyn JobControl>,
     sink: Arc<dyn ProgressSink>,
     verify: VerifyMode,
@@ -99,6 +109,7 @@ impl JobHandle {
     }
     pub(crate) fn controlled(sink: Arc<dyn ProgressSink>, control: Arc<dyn JobControl>) -> Self {
         Self {
+            changes: None,
             control,
             sink,
             verify: VerifyMode::Off,
@@ -111,6 +122,52 @@ impl JobHandle {
             aliases: Arc::default(),
         }
     }
+    pub(crate) fn track_changes(&mut self) {
+        self.changes = Some(Arc::default());
+    }
+
+    pub(crate) fn without_tracking(&self) -> Self {
+        Self {
+            changes: None,
+            ..self.clone()
+        }
+    }
+
+    /// A published destination may need inspection even before verification or
+    /// source removal succeeds. Never use these paths as evidence for undo.
+    pub fn record_change(&self, path: &VPath) {
+        if let Some(changes) = &self.changes {
+            changes.lock_unpoisoned().changed.insert(path.clone());
+        }
+    }
+
+    pub(crate) fn forget_change(&self, path: &VPath) {
+        if let Some(changes) = &self.changes {
+            changes.lock_unpoisoned().changed.remove(path);
+        }
+    }
+
+    pub(crate) fn record_done(&self, path: &VPath) {
+        if let Some(changes) = &self.changes {
+            changes.lock_unpoisoned().done.push(path.clone());
+        }
+    }
+
+    pub(crate) fn interrupted_report(&self) -> OpReport {
+        let changes = self
+            .changes
+            .as_ref()
+            .map(|c| std::mem::take(&mut *c.lock_unpoisoned()))
+            .unwrap_or_default();
+        let mut paths: Vec<_> = changes.changed.into_iter().collect();
+        paths.sort_by(|a, b| a.path().cmp(b.path()));
+        OpReport {
+            done: changes.done,
+            panic_changes: Some(paths),
+            ..OpReport::default()
+        }
+    }
+
     /// Reads every copy back and compares its checksum.
     pub fn with_verify(&self, verify: VerifyMode) -> Self {
         let mut job = self.clone();
@@ -338,6 +395,8 @@ fn retry_io<T>(job: &JobHandle, path: &VPath, mut attempt: impl FnMut() -> Resul
 
 #[derive(Default)]
 pub struct OpReport {
+    /// Present only on panic. Additional affected paths, including unverified writes.
+    pub panic_changes: Option<Vec<VPath>>,
     pub reviewed_transfer: bool,
     /// Actual newly created destinations, including conflict-renamed targets.
     pub created: Vec<(VPath, VPath)>,
@@ -1731,6 +1790,9 @@ fn copy_one_inner(
     if entry_kind == EntryKind::Dir {
         report.copied_dirs.push(src.clone());
     }
+    if !job.moving {
+        job.record_done(src);
+    }
     report.done.push(src.clone());
     job.emit(ProgressEvent::ItemDone(src.clone()));
     Ok(())
@@ -1820,6 +1882,7 @@ fn copy_dir(
         if let Err(e) = dv.mkdir_like(target, source_mode) {
             return Err((target.clone(), e));
         }
+        job.record_change(target);
         if target.scheme() == Scheme::Local {
             report
                 .created_dirs
@@ -2006,6 +2069,7 @@ fn copy_symlink(
     if let Err(e) = created {
         return Err((target.clone(), e));
     }
+    job.record_change(target);
     // A link swapped after it was read shows another target here than on the copy.
     if let Some((source, seen)) = source.zip(look(dv, target).ok()) {
         if source.link_text() == seen.link_text() {
@@ -2182,6 +2246,7 @@ fn copy_file(
         }
         return Ok(false);
     }
+    job.record_change(target);
     // From here on the name leads to a file of this job, proven or not.
     if let Some(id) = output.handle().filter(|_| dv.is_local()).and_then(Id::of) {
         report.written.insert(target.clone(), id.inode());
@@ -2403,6 +2468,8 @@ pub fn move_with_strategy(
                 }
             }) {
                 Ok(true) => {
+                    job.record_done(src);
+                    job.record_change(&dst);
                     report.renamed_in_place = true;
                     report.created.push((src.clone(), dst));
                     report.done.push(src.clone());
@@ -2672,6 +2739,7 @@ fn remove_successful_parts(
             failed(report, path, error, job);
             kept.push(path.clone());
         } else {
+            job.record_done(path);
             if let Some(proof) = proof.filter(|proof| proof.source.is_dir()) {
                 report.removed_source_dirs.push(crate::vfs::RemovedDir {
                     path: path.clone(),
@@ -2715,6 +2783,7 @@ pub fn trash_items_checked(
         }
         match v.trash_with_identity(p) {
             Ok(identity) => {
+                job.record_done(p);
                 if let Some(id) = identity {
                     r.trashed.insert(p.clone(), id);
                 }
@@ -3068,7 +3137,10 @@ pub fn delete_permanent(
             continue;
         }
         match v.remove_permanent(p) {
-            Ok(()) => r.done.push(p.clone()),
+            Ok(()) => {
+                job.record_done(p);
+                r.done.push(p.clone());
+            }
             Err(e) => failed(&mut r, p, e, job),
         }
     }

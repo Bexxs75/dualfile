@@ -137,7 +137,21 @@ impl Shared {
         dto.title = lock(&self.metas)
             .get(&id)
             .and_then(|meta| meta.title.clone());
-        if status.report.as_ref().is_some_and(|r| r.reviewed_transfer)
+        let undo = lock(&self.metas).get(&id).is_some_and(|meta| meta.undo);
+        if let Some(paths) = status
+            .report
+            .as_ref()
+            .and_then(|r| r.panic_changes.as_ref())
+        {
+            // Undo status is count-only. Never expose the journal's paths in job events.
+            dto.panic_changes = Some(if undo {
+                Vec::new()
+            } else {
+                paths.iter().map(vpath_text).collect()
+            });
+        }
+        if (!undo && dto.panic_changes.is_some())
+            || status.report.as_ref().is_some_and(|r| r.reviewed_transfer)
             || dto.title.as_ref().is_some_and(|title| {
                 matches!(
                     title.kind.as_str(),
@@ -149,7 +163,7 @@ impl Shared {
                 dto.done_paths = report.done.iter().map(vpath_text).collect();
             }
         }
-        if lock(&self.metas).get(&id).is_some_and(|meta| meta.undo) {
+        if undo {
             if let Some(report) = status.report.as_ref() {
                 dto.failed = report
                     .failed
@@ -261,6 +275,9 @@ impl JobSink for Shared {
                 }
             }
             JobEvent::Finished(id, _) => {
+                self.conflicts.forget(id);
+                self.errors.forget(id);
+                lock(&self.throttle).forget(id);
                 self.log_failures(id);
                 self.emit_current(id);
                 let dirs = lock(&self.metas)
@@ -270,9 +287,6 @@ impl JobSink for Shared {
                 for dir in dirs {
                     self.sink.emit(CoreEventDto::DirChanged { path: dir });
                 }
-                self.conflicts.forget(id);
-                self.errors.forget(id);
-                lock(&self.throttle).forget(id);
             }
         }
     }
@@ -1323,6 +1337,7 @@ impl AppState {
                         }
                         let result = match dest_vfs.mkdir(&folder) {
                             Ok(()) => {
+                                job.record_change(&folder);
                                 if remote.is_some() && !local {
                                     remote_dir = Some(folder.clone());
                                 }

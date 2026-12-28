@@ -211,6 +211,14 @@ pub struct UndoJournal {
 }
 
 impl UndoJournal {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poison| {
+            // Records are built before insertion. In-flight mutations are fenced below.
+            self.state.clear_poison();
+            poison.into_inner()
+        })
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -497,7 +505,7 @@ impl UndoJournal {
         remote: Option<RemoteLocation>,
         blocked: Option<(UndoError, String, usize)>,
     ) -> Result<Option<UndoId>> {
-        let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
+        let mut state = self.lock();
         state.next = state.next.checked_add(1).ok_or(UndoError::Io)?;
         let id = state.next;
         let label = match kind {
@@ -548,15 +556,13 @@ impl UndoJournal {
                 (source, copy, seen)
             })
             .collect();
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.lock();
         if let Some(record) = state.records.iter_mut().find(|r| r.entry.id == id) {
             record.kept_copies = copies;
         }
     }
     pub fn list(&self) -> Vec<UndoEntry> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.lock()
             .records
             .iter()
             .rev()
@@ -567,6 +573,31 @@ impl UndoJournal {
         self.list()
             .into_iter()
             .find(|e| !e.undone && e.blocked.is_none())
+    }
+
+    /// Reconstruct the per-item view of an interrupted attempt without replaying it.
+    /// Earlier attempts may already have completed other items in this record.
+    pub fn interrupted_undo(&self, id: UndoId, done: &[VPath]) -> UndoReport {
+        let state = self.lock();
+        let mut report = UndoReport {
+            done: done.to_vec(),
+            ..Default::default()
+        };
+        if let Some(record) = state.records.iter().find(|r| r.entry.id == id) {
+            let completed: std::collections::HashSet<_> = done.iter().collect();
+            for item in &record.items {
+                if !item.done {
+                    report.remaining.push(item.target.clone());
+                } else if completed.contains(&item.target) {
+                    report.items.push(UndoItemOutcome {
+                        target: item.target.clone(),
+                        original: item.original.clone(),
+                        result: Ok(()),
+                    });
+                }
+            }
+        }
+        report
     }
 
     /// Serializes attempts, preserves successful items on failure, and retries only
@@ -593,7 +624,7 @@ impl UndoJournal {
         trust_mtime: &dyn Fn(&VPath) -> bool,
         settings: Option<&crate::exclude::ExclusionSettings>,
     ) -> Result<UndoReport> {
-        let mut state = self.state.lock().map_err(|_| UndoError::Io)?;
+        let mut state = self.lock();
         let record = state
             .records
             .iter_mut()
@@ -605,6 +636,27 @@ impl UndoJournal {
         if let Some(reason) = record.entry.blocked {
             return Err(reason);
         }
+        // A VFS may have applied the last operation before panicking. Never replay
+        // this record blindly, and release the lock before resuming the unwind.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Self::revert_record(record, vfs, job, trust_mtime, settings)
+        })) {
+            Ok(result) => result,
+            Err(payload) => {
+                record.entry.blocked = Some(UndoError::Uncertain);
+                drop(state);
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+
+    fn revert_record(
+        record: &mut Record,
+        vfs: &dyn Vfs,
+        job: &JobHandle,
+        trust_mtime: &dyn Fn(&VPath) -> bool,
+        settings: Option<&crate::exclude::ExclusionSettings>,
+    ) -> Result<UndoReport> {
         if let Some(location) = &record.entry.remote {
             if vfs.remote_endpoint()
                 != Some((
@@ -680,6 +732,7 @@ impl UndoJournal {
             match result {
                 Ok(()) => {
                     item.done = true;
+                    job.record_done(&item.target);
                     report.done.push(item.target.clone());
                 }
                 Err(e) => report.failed.push((item.target.clone(), e)),
@@ -720,6 +773,7 @@ impl UndoJournal {
         if report.remaining.is_empty() && !report.cancelled {
             for dir in &record.created_dirs {
                 if vfs.trash_empty_created_dir(dir).is_ok() {
+                    job.record_change(&dir.path);
                     report.removed_dirs.push(dir.path.clone());
                 }
             }
@@ -835,7 +889,14 @@ fn move_back(
     }
     let empty = HashMap::new();
     let earlier = item.back.as_ref().map_or(&empty, |back| &back.proofs);
-    let report = crate::ops::move_as(vfs, &item.target, vfs, original, earlier, job);
+    let report = crate::ops::move_as(
+        vfs,
+        &item.target,
+        vfs,
+        original,
+        earlier,
+        &job.without_tracking(),
+    );
     if report.done.contains(&item.target) {
         item.back = None;
         return Ok(());
@@ -1373,6 +1434,53 @@ mod tests {
             .remaining
             .is_empty());
         assert_eq!(fs::read_to_string(source.path()).unwrap(), "new");
+    }
+
+    #[test]
+    fn panicking_undo_quarantines_only_the_interrupted_record() {
+        let d = tempfile::tempdir().unwrap();
+        let pairs = [moved(d.path(), "a"), moved(d.path(), "b")];
+        let journal = UndoJournal::new();
+        let id = journal.record_move(&pairs, false).unwrap().unwrap();
+        let mut job = JobHandle::silent();
+        job.track_changes();
+        let calls = std::cell::Cell::new(0);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            journal.undo_with(id, &LocalVfs, &job, &|_| {
+                if calls.replace(1) == 1 {
+                    panic!("interrupted after one move");
+                }
+                true
+            })
+        }));
+        assert!(panic.is_err());
+        assert!(!journal.state.is_poisoned());
+        assert_eq!(pairs.iter().filter(|(p, _)| p.path().exists()).count(), 1);
+        let partial = journal.interrupted_undo(id, &job.interrupted_report().done);
+        assert_eq!(partial.done.len(), 1);
+        assert_eq!(partial.remaining.len(), 1);
+        assert_eq!(partial.items.len(), 1);
+        assert!(partial.items[0].original.as_ref().unwrap().path().exists());
+        assert_eq!(journal.list()[0].blocked, Some(UndoError::Uncertain));
+        assert_eq!(
+            journal.undo(id, &LocalVfs, &job).unwrap_err(),
+            UndoError::Uncertain
+        );
+        let pair = moved(d.path(), "c");
+        let next = journal.record_move(&[pair], false).unwrap().unwrap();
+        assert_eq!(journal.undo(next, &LocalVfs, &job).unwrap().done.len(), 1);
+    }
+
+    #[test]
+    fn journal_clears_an_existing_poison() {
+        let journal = UndoJournal::new();
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = journal.state.lock().unwrap();
+            panic!("poison");
+        });
+        assert!(journal.state.is_poisoned());
+        assert!(journal.list().is_empty());
+        assert!(!journal.state.is_poisoned());
     }
 
     #[test]

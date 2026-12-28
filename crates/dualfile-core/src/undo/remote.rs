@@ -273,6 +273,7 @@ pub(super) fn run(record: &mut Record, vfs: &dyn Vfs, job: &JobHandle) -> UndoRe
                 break;
             }
             item.done = true;
+            job.record_done(&item.target);
             report.done.push(item.target.clone());
             report.items.push(UndoItemOutcome {
                 target: item.target.clone(),
