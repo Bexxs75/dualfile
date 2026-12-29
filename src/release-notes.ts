@@ -4,6 +4,35 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.11.0": {
+    date: "2026-12-29",
+    de: {
+      new: [
+        "Dateien innerhalb von Dualfile mit Strg+C, Strg+X und Strg+V oder über das Kontextmenü kopieren, ausschneiden und einfügen.",
+        "Lokale Suchtreffer lassen sich umbenennen, verschieben, in den Papierkorb legen, endgültig löschen und in andere Programme ziehen. Dualfile erkennt ausgetauschte Dateien und markiert geänderte Treffer.",
+      ],
+      improved: [],
+      fixed: [
+        "Unter Wayland blieb jedes zweite Ziehen innerhalb von Dualfile wirkungslos.",
+        "In Suchtreffern markiert die rechte Maustaste jetzt, wenn das so eingestellt ist.",
+        "Die Ordnergröße (Leertaste) überspringt eingehängte Laufwerke darunter und zeigt dann einen Mindestwert, sodass ein nicht erreichbares Netzlaufwerk die Messung nicht mehr blockiert.",
+        "Eine gemessene Ordnergröße wird entfernt, wenn Dualfile selbst etwas tief darin ändert.",
+      ],
+    },
+    en: {
+      new: [
+        "Copy, cut and paste files within Dualfile using Ctrl+C, Ctrl+X and Ctrl+V or the context menu.",
+        "Local search results can be renamed, moved, trashed, permanently deleted and dragged to other applications. Dualfile detects replaced files and marks changed results.",
+      ],
+      improved: [],
+      fixed: [
+        "On Wayland, every second drag and drop inside Dualfile had no effect.",
+        "In search results, the right mouse button now selects files if you set it to do so.",
+        "Folder size (Space) skips drives mounted below the folder and then shows a lower bound, so an unreachable share no longer blocks the measurement.",
+        "A measured folder size is cleared when Dualfile itself changes something deep inside.",
+      ],
+    },
+  },
   "0.10.2": {
     date: "2026-12-29",
     de: {

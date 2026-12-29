@@ -5,6 +5,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
 ### Added
 
 - Copy, cut and paste files within Dualfile using Ctrl+C, Ctrl+X and Ctrl+V or the context menu. You can copy or cut search results and paste them into a writable folder.
