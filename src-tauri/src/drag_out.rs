@@ -291,6 +291,9 @@ mod linux {
         }
         let _ = window.with_webview(move |webview| {
             let widget: gtk::Widget = webview.inner().clone().upcast();
+            // Wayland: the first motion after an own drop can list no targets; WebKit would latch onto
+            // that and drop nothing. Swallow only this motion (runs before WebKit's handler).
+            widget.connect_drag_motion(|_, context, _, _, _| context.list_targets().is_empty());
             let user = Box::into_raw(Box::new(state)) as gtk::glib::ffi::gpointer;
             // SAFETY: data_get matches the GTK drag-data-get C signature, including the user data argument.
             // The Box<Arc<DragOut>> is intentionally leaked so user data stays valid for the webview's lifetime.
