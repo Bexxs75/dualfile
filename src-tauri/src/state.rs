@@ -155,7 +155,7 @@ impl Shared {
             || dto.title.as_ref().is_some_and(|title| {
                 matches!(
                     title.kind.as_str(),
-                    "rename" | "sync" | "dupesTrash" | "sort"
+                    "rename" | "sync" | "trash" | "dupesTrash" | "sort"
                 )
             })
         {
@@ -1675,20 +1675,45 @@ impl AppState {
         Ok(TrashEmptyDto { id, skipped })
     }
 
+    #[cfg(test)]
     pub fn trash(&self, items: &[String]) -> Result<u64, UiError> {
+        self.trash_checked(items, None)
+    }
+
+    pub fn trash_checked(
+        &self,
+        items: &[String],
+        search: Option<&SearchSources>,
+    ) -> Result<u64, UiError> {
         let items = self.paths(items)?;
         reject_archive_writes(&items)?;
         // A server has no trash; it is never replaced by deleting for good (that needs the
         // delete plan and its confirmation).
         reject_remote(&items, MSG_NO_REMOTE_TRASH)?;
         reject_roots(&items)?;
+        let expected = if let Some(search) = search {
+            let root = self.path(&search.root)?;
+            if root.scheme() != Scheme::Local || items.len() != search.identities.len() {
+                return Err(UiError::new("invalidInput", "Ungültige Auswahl"));
+            }
+            Some((root, search.identities.clone()))
+        } else {
+            None
+        };
         let name = describe("Papierkorb", &items);
         let title = title_of("trash", &items);
         let dirs = parent_dirs(&items);
         let recorder = self.undo_recorder(dirs.clone());
         self.submit_job_titled(name, title, dirs, move |_| {
             Box::new(move |job| {
-                let mut report = ops::trash_items(&LocalVfs, &items, job);
+                let mut ids = expected.as_ref().map(|(_, ids)| ids.iter());
+                let mut report = ops::trash_items_checked(&LocalVfs, &items, job, &mut |path| {
+                    let (root, _) = expected.as_ref()?;
+                    let id = ids.as_mut().and_then(Iterator::next);
+                    (!ops::transfer::below(root, path)
+                        || !id.is_some_and(|id| ops::transfer::matches_search(&LocalVfs, path, id)))
+                    .then(|| "sourceChanged".into())
+                });
                 let recorded = recorder.journal.record_trash(&report);
                 if matches!(recorded, Ok(Some(_))) {
                     report
@@ -1750,14 +1775,30 @@ impl AppState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn plan_delete(&self, items: &[String]) -> Result<DeletePlanDto, UiError> {
+        self.plan_delete_checked(items, None)
+    }
+
+    pub fn plan_delete_checked(
+        &self,
+        items: &[String],
+        search: Option<&SearchSources>,
+    ) -> Result<DeletePlanDto, UiError> {
         let items = self.paths(items)?;
         reject_archive_writes(&items)?;
         reject_roots(&items)?;
         self.require_writable(&items)?;
         // One plan, one place: a plan on a server is bound to that connection.
         let vfs = self.source_vfs(&items)?;
-        let plan = ops::plan_delete(&*vfs, &items);
+        if let Some(search) = search {
+            reject_remote(&items, MSG_NO_REMOTE_TRASH)?;
+            self.validate_hits(&items, search, &*vfs)?;
+        }
+        let mut plan = ops::plan_delete(&*vfs, &items);
+        if let Some(search) = search {
+            plan.bind_search(&*vfs, self.path(&search.root)?, &items, &search.identities)?;
+        }
         let dto = delete_plan_dto(&plan);
         let place = items[0]
             .conn_id()
@@ -1830,7 +1871,17 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
     pub fn rename(&self, path: &str, new_name: &str) -> Result<RenameDto, UiError> {
+        self.rename_checked(path, new_name, None)
+    }
+
+    pub fn rename_checked(
+        &self,
+        path: &str,
+        new_name: &str,
+        search: Option<&SearchSources>,
+    ) -> Result<RenameDto, UiError> {
         let path = self.path(path)?;
         reject_archive_writes(std::slice::from_ref(&path))?;
         reject_root(&path)?;
@@ -1849,6 +1900,10 @@ impl AppState {
         }
         let _lease = crate::mount_guard::job(&[vpath_text(&path)])?;
         let remote = self.undo_location(&path);
+        if let Some(search) = search {
+            reject_remote(std::slice::from_ref(&path), MSG_NO_REMOTE_TRASH)?;
+            self.validate_hits(std::slice::from_ref(&path), search, &*vfs)?;
+        }
         let result = ops::rename_entry(&*vfs, &path, new_name)?;
         let recorder = self.undo_recorder(parent_dirs(std::slice::from_ref(&path)));
         if let Some(location) = remote {

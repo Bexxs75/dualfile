@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Added
+
+- You can rename, move, trash and permanently delete local search results, or drag them to another application. Dualfile checks for replacements and marks changed results.
+
 ## [0.10.2] - 2026-12-29
 
 ### Changed

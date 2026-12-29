@@ -121,6 +121,109 @@ pub fn below(root: &VPath, source: &VPath) -> bool {
             .all(|p| std::fs::symlink_metadata(root.path().join(p)).is_ok_and(|m| m.is_dir()))
 }
 
+/// External targets have no destination rules. Check the complete selection before
+/// handing any URI to GTK, including descendants an external client could move.
+pub fn check_drag(
+    sv: &dyn Vfs,
+    root: &VPath,
+    paths: &[VPath],
+    scope: &ScanRoot,
+    settings: &ExclusionSettings,
+) -> Result<()> {
+    let set = ExclusionSet::compile(settings, std::slice::from_ref(scope)).0;
+    let mut cache = Ancestors::new(&set);
+    let job = JobHandle::silent();
+    for path in paths {
+        let dir = sv.stat(path)?.kind == EntryKind::Dir;
+        let mut blocked =
+            |p: &VPath, d| search_blocked(root, p, d, scope, sv, &set, settings, &job, &mut cache);
+        if blocked(path, dir) {
+            return Err(Error::Unsupported("excluded"));
+        }
+        if dir {
+            let scan = scan_names_inner(
+                sv,
+                std::slice::from_ref(path),
+                NameProfile::Standard,
+                NAME_SCAN_LIMITS,
+                &job,
+                false,
+            );
+            if scan.rejected(&job) {
+                return Err(Error::Unsupported("excluded"));
+            }
+            for (folder, children) in scan.dirs {
+                for child in children {
+                    if blocked(
+                        &folder.join(&child.name)?,
+                        child.kind == Some(EntryKind::Dir),
+                    ) {
+                        return Err(Error::Unsupported("excluded"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_blocked(
+    root: &VPath,
+    source: &VPath,
+    is_dir: bool,
+    scope: &ScanRoot,
+    sv: &dyn Vfs,
+    set: &ExclusionSet,
+    settings: &ExclusionSettings,
+    job: &JobHandle,
+    cache: &mut Ancestors,
+) -> bool {
+    if !below(root, source) {
+        return true;
+    }
+    let base = root.path();
+    let mut dir = root.clone();
+    let mut files = Vec::new();
+    let mut parts = source.path().strip_prefix(base).unwrap().iter().peekable();
+    loop {
+        let rel = dir.path().strip_prefix(base).unwrap();
+        let blocked = cache.blocked.entry(dir.clone()).or_insert_with(|| {
+            let name = if rel.as_os_str().is_empty() {
+                base.file_name().map(Path::new).unwrap_or(rel)
+            } else {
+                rel
+            };
+            set.entry(scope, name, true).is_some()
+                || sv
+                    .list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
+                    .map_or(true, |entries| {
+                        set.marker(&scope.join(rel), entries.iter().map(|e| e.name.as_str()))
+                            .is_some()
+                    })
+        });
+        if *blocked || (settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files)) {
+            return true;
+        }
+        let Some(name) = parts.next() else {
+            return false;
+        };
+        let Some(child) = name.to_str().and_then(|n| dir.join(n).ok()) else {
+            return true;
+        };
+        let folder = parts.peek().is_some() || is_dir;
+        if set.entry(scope, &rel.join(name), folder).is_some()
+            || IgnoreFile::matching(files.iter().map(AsRef::as_ref), child.path(), folder).is_some()
+        {
+            return true;
+        }
+        if !folder {
+            return false;
+        }
+        dir = child;
+    }
+}
+
 struct Ancestors {
     blocked: HashMap<VPath, bool>,
     files: HashMap<std::path::PathBuf, Option<Arc<IgnoreFile>>>,
@@ -198,9 +301,8 @@ impl Plan {
         let renames = moving && verify == VerifyMode::Off && sv.is_local() && dv.is_local();
         let mounts = renames.then(|| {
             // Links above the entries are legitimate; the mount lookup itself follows none.
-            let parent = std::fs::canonicalize(sources.first()?.parent()?.path()).ok()?;
             let target = std::fs::canonicalize(plan.destination.path()).ok()?;
-            Some((parent, crate::sort::mount_id(&target)?))
+            crate::sort::mount_id(&target)
         });
         let mounts = mounts.flatten();
         let set = ExclusionSet::compile(settings, &plan.roots).0;
@@ -232,14 +334,14 @@ impl Plan {
                 .filter(|s| s.kind != EntryKind::Dir)
                 .map(|s| s.size);
             let same_drive = kind != "dir"
-                && mounts.as_ref().is_some_and(|(parent, mount)| {
+                && mounts.as_ref().is_some_and(|mount| {
                     let device = |s: &Option<Stamp>| s.as_ref()?.local.map(|l| l.0);
                     device(&original).is_some()
                         && device(&original) == device(&plan.parent)
                         && source
-                            .path()
-                            .file_name()
-                            .and_then(|name| crate::sort::entry_mount_id(&parent.join(name)))
+                            .parent()
+                            .and_then(|p| std::fs::canonicalize(p.path()).ok())
+                            .and_then(|parent| crate::sort::entry_mount_id(&parent.join(&name)))
                             == Some(*mount)
                 });
             let mut row = Row {
@@ -270,8 +372,7 @@ impl Plan {
         dv: &dyn Vfs,
         settings: &ExclusionSettings,
     ) -> bool {
-        if self.moving
-            || root.scheme() != Scheme::Local
+        if root.scheme() != Scheme::Local
             || self.rows.len() != expected.len()
             || self.rows.iter().zip(expected).any(|(row, id)| {
                 row.source.scheme() != Scheme::Local
@@ -312,60 +413,17 @@ impl Plan {
         let Some(root) = &self.search_root else {
             return false;
         };
-        if !below(root, &row.source) {
-            return true;
-        }
-        let base = root.path();
-        let mut dir = root.clone();
-        let mut files = Vec::new();
-        let mut parts = row
-            .source
-            .path()
-            .strip_prefix(base)
-            .unwrap()
-            .iter()
-            .peekable();
-        loop {
-            let rel = dir.path().strip_prefix(base).unwrap();
-            let blocked = cache.blocked.entry(dir.clone()).or_insert_with(|| {
-                let name = if rel.as_os_str().is_empty() {
-                    base.file_name().map(Path::new).unwrap_or(rel)
-                } else {
-                    rel
-                };
-                set.entry(&self.roots[0], name, true).is_some()
-                    || sv
-                        .list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
-                        .map_or(true, |entries| {
-                            set.marker(
-                                &self.roots[0].join(rel),
-                                entries.iter().map(|e| e.name.as_str()),
-                            )
-                            .is_some()
-                        })
-            });
-            if *blocked || (settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files))
-            {
-                return true;
-            }
-            let Some(name) = parts.next() else {
-                return false;
-            };
-            let Some(child) = name.to_str().and_then(|n| dir.join(n).ok()) else {
-                return true;
-            };
-            let folder = parts.peek().is_some() || row.kind == "dir";
-            if set.entry(&self.roots[0], &rel.join(name), folder).is_some()
-                || IgnoreFile::matching(files.iter().map(AsRef::as_ref), child.path(), folder)
-                    .is_some()
-            {
-                return true;
-            }
-            if !folder {
-                return false;
-            }
-            dir = child;
-        }
+        search_blocked(
+            root,
+            &row.source,
+            row.kind == "dir",
+            &self.roots[0],
+            sv,
+            set,
+            settings,
+            job,
+            cache,
+        )
     }
 
     pub fn edit(

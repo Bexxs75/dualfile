@@ -51,7 +51,7 @@ export function planOperation(kind: OperationKind, sourcePane: PaneSnapshot, tar
   const chosen = selectedSources(sourcePane);
   if (chosen.length === 0) return null;
   const search = isSearchPath(sourcePane.path);
-  if (search && (kind !== "copy" || !sourcePane.searchRoot || searchCopyBlock(chosen))) return null;
+  if (search && ((kind === "move" && chosen.some(e => isArchivePath(e.name))) || !sourcePane.searchRoot || searchCopyBlock(chosen))) return null;
   const sources = chosen.map(entry => entryPath(sourcePane.path, entry));
   const destination = normalizePath(targetPane.path);
   const files = chosen.filter((entry) => entry.kind !== "dir");
@@ -199,6 +199,7 @@ export interface DeleteDialogModel {
   bytes: number;
   /** Anzahl aller Einträge (Dateien, Ordner, Links), für „… und n weitere“. */
   total: number;
+  sources?: string[];
   firstNames: string[];
   moreCount: number;
   /** Der Plan ist unvollständig (z. B. Zählung abgebrochen): Zahlen sind Untergrenzen. */
@@ -210,7 +211,7 @@ export interface DeleteDialogModel {
   warning: string;
 }
 
-export function deleteDialogModel(plan: DeletePlan): DeleteDialogModel {
+export function deleteDialogModel(plan: DeletePlan, sources?: string[]): DeleteDialogModel {
   const total = plan.files + plan.dirs + plan.links;
   return {
     token: plan.token,
@@ -219,8 +220,9 @@ export function deleteDialogModel(plan: DeletePlan): DeleteDialogModel {
     links: plan.links,
     bytes: plan.bytes,
     total,
+    sources,
     firstNames: [...plan.firstNames],
-    moreCount: Math.max(0, total - plan.firstNames.length),
+    moreCount: sources ? 0 : Math.max(0, total - plan.firstNames.length),
     incomplete: plan.incomplete,
     defaultButton: "cancel",
     buttons: ["cancel", "confirm"],

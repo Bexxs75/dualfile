@@ -134,6 +134,7 @@ export function Confirmation({
   name,
   similar = false,
   names,
+  showAll,
   confirmDefault = false,
   confirm,
   cancel
@@ -143,6 +144,7 @@ export function Confirmation({
   name?: string;
   similar?: boolean;
   names?: string[];
+  showAll?: boolean;
   /** Enter bestätigt (Fokus auf der Bestätigen-Schaltfläche) statt abzubrechen. */
   confirmDefault?: boolean;
   confirm: () => void;
@@ -157,7 +159,7 @@ export function Confirmation({
       }) : tr(similar ? "similar.selectionSummary" : "space.excess", {
         count,
         size: formatBytes(size, language)
-      })}</p>{names && <ul>{names.slice(0, 20).map(path => <li key={path}>{path}</li>)}{names.length > 20 && <li>{tr("dialog.trash.more", { count: names.length - 20 })}</li>}</ul>}<p>{tr("space.undoHint")}</p></div></Modal>;
+      })}</p>{names && <ul className="names">{(showAll ? names : names.slice(0, 20)).map(path => <li key={path}>{path}</li>)}{!showAll && names.length > 20 && <li>{tr("dialog.trash.more", { count: names.length - 20 })}</li>}</ul>}<p>{tr("space.undoHint")}</p></div></Modal>;
 }
 const kindLabel = (kind: FileKindId): TranslationKey => kind === "other" ? "filters.group.otherFiles" : `filters.group.${kind}`;
 const fileKinds = FILE_GROUPS.filter(kind => kind !== "folder");

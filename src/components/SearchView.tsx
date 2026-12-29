@@ -84,13 +84,14 @@ function Row({ w, index, entry, root, content, selected, current }: { w: WinIdx;
   const language = useLanguage();
   const connections = useAppState(state => state.remoteConnections);
   const interaction = useEntryInteraction(w, index, entry);
+  const tr = useT();
   const hit = entry.hit!;
   const dir = displayPath(hit.dir, connections);
   const date = formatDate(entry.modified, language);
   return <div id={rowId(w, index)} role="row" aria-rowindex={index + 2} aria-selected={selected}
     className={`row tv${entry.kind === "dir" ? " d" : ""}${selected ? " sel" : ""}${current ? " cur" : ""}`} {...interaction}>
     <span role="gridcell" className="fo" title={dir}><bdi>{oneLine(relativeDir(displayPath(root, connections), dir))}</bdi></span>
-    <span role="gridcell" className="n"><EntryIcon entry={{ ...entry, name: hit.label }} /><span className="nm" title={hit.label}><span className="nm-start">{oneLine(hit.label)}</span></span></span>
+    <span role="gridcell" className="n"><EntryIcon entry={{ ...entry, name: hit.label }} /><span className="nm" title={hit.label}><span className="nm-start">{hit.changed && <mark>{tr("search.changed")} </mark>}{oneLine(hit.label)}</span></span></span>
     <span role="gridcell" className="num c-size">{entry.kind === "dir" ? "" : formatBytes(entry.size, language)}</span>
     <span role="gridcell" className="dt c-date" title={date}><span className="long">{date}</span><span className="short">{date.split(/[ ,]/)[0]}</span></span>
     {content ? <span role="gridcell" className="mt" title={hit.excerpt?.trim()}><Match hit={hit} /></span> : null}

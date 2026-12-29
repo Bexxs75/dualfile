@@ -43,6 +43,7 @@
     "allow-list",
     "allow-home-dir",
     "allow-check-search-sources",
+    "allow-refresh-search-hits",
     "allow-plan-transfer",
     "allow-edit-transfer",
     "allow-run-transfer",

@@ -39,8 +39,7 @@ export const readOnlyTarget = (s: Places, path: string): TranslationKey | null =
   isSearchPath(path) ? "search.noTarget" : isArchivePath(path) || readOnlyPlace(s, path) ? "error.readOnly" : null;
 /** Why a transfer to this destination is refused; null when it can be opened. */
 export function transferBlock(s: Places, kind: "copy" | "move", source: string, destination: string): TranslationKey | null {
-  if (kind === "move" && isSearchPath(source)) return "search.reasonReadonly";
   const target = readOnlyTarget(s, destination);
   if (target) return target;
-  return unmountedPlace(s, destination) ? "sidebar.dropMount" : kind === "move" ? writeBlock(s, source) : null;
+  return unmountedPlace(s, destination) ? "sidebar.dropMount" : kind === "move" && !isSearchPath(source) ? writeBlock(s, source) : null;
 }

@@ -41,7 +41,7 @@ import { forgetView, rememberView, rememberedView, stepSize, viewKey, type ViewM
 import { createTypeahead, isTypeaheadKey, typeahead as typeaheadStep } from "../state/typeahead";
 import { createBookmarksFeature } from "./bookmarks";
 import { createCompareFeature } from "./compare";
-import { copyBlock, createSearchFeature, realFolder, SEARCH_COMMANDS } from "./search";
+import { hitWriteBlock, copyBlock, createSearchFeature, realFolder, SEARCH_COMMANDS } from "./search";
 import { createTrashFeature } from "./trash";
 import type { Store } from "./store";
 import {
@@ -80,7 +80,7 @@ const realTimers: Timers = {
 };
 
 /** Fehlerarten, bei denen der Papierkorb nicht „ausgefallen“ ist: hier hilft endgültiges Löschen nicht. */
-const NO_FALLBACK_KINDS = new Set(["notFound", "invalidPath", "invalidName", "cancelled", "invalidTarget", "readOnly"]);
+const NO_FALLBACK_KINDS = new Set(["changedSincePlan", "invalidInput", "notFound", "invalidPath", "invalidName", "cancelled", "invalidTarget", "readOnly"]);
 
 export type AppStore = Store<AppState, Action>;
 
@@ -469,6 +469,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   async function reload(w: WinIdx, then?: { focusName?: string; clearSizes?: boolean }): Promise<void> {
     const startPath = activeTabOf(get(), w).path;
     if (isSearchPath(startPath)) {
+      if (then?.focusName) dispatch({ type: "pendingFocus", w, name: then.focusName });
       reqSeq[w]++; // eine noch laufende Auflistung darf den Such-Tab nicht wegführen
       return dispatch({ type: "listing", w, path: startPath, entries: get().searches[startPath]?.entries ?? [] });
     }
@@ -617,6 +618,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const readOnlyTarget = (path: string): TranslationKey | null => availability.readOnlyTarget(get(), path);
 
   /** Meldet den Grund und liefert true, wenn im Ordner des Fensters nichts geändert werden kann (Archiv, Papierkorb, Suchergebnis, schreibgeschützt, ausgehängt). */
+  function refuseTargetWrite(w: WinIdx): boolean {
+    if (!inSearch(w)) return refuseWrite(w);
+    const reason = hitWriteBlock(get(), w);
+    if (reason) toast(tr(reason), "error");
+    return !!reason;
+  }
+
   function refuseWrite(w: WinIdx): boolean {
     if (refuseInSearch(w)) return true;
     const block = availability.writeBlock(get(), activeTabOf(get(), w).path);
@@ -932,7 +940,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   /** Meldung, mit der ein Transfer in dieses Ziel abgelehnt wird; null, wenn er geöffnet werden kann. */
   function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
-    return availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination) ?? copyBlock(get(), from);
+    return (kind === "move" ? hitWriteBlock(get(), from) : null) ?? availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination) ?? copyBlock(get(), from);
   }
   function openTransfer(kind: OperationKind, from: WinIdx = get().active, target?: string, force = false): void {
     if (target === undefined) showBoth();
@@ -954,6 +962,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function transferError(error: unknown, plan: OperationPlan) {
     if (plan.search && error instanceof CoreError && error.kind === "changedSincePlan") {
+      void reconcile(plan.sources);
       toast(tr("plan.conflict.sourceChanged"), "error");
     } else fail(error, { path: plan.destination });
   }
@@ -1092,6 +1101,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     await flushExclusions();
     if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
     const id = await api.runTransfer(token, indices);
+    trackSources(id, indices.map(i => plan.sources[i]!));
     dispatch({ type: "jobKind", id, kind: plan.kind, destination: plan.destination });
     return id;
   }
@@ -1118,7 +1128,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         await flushExclusions();
         if (get().dialog !== checking || !confirmTargets(checking)) return;
         const review = final.search
-          ? await api.planTransfer(final.sources, final.destination, false, final.search)
+          ? await api.planTransfer(final.sources, final.destination, final.kind === "move", final.search)
           : await api.planTransfer(final.sources, final.destination, final.kind === "move");
         await flushExclusions();
         if (get().dialog !== checking || !confirmTargets(checking)) return;
@@ -1128,6 +1138,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         }
         dispatch({ type: "dialog", dialog: null });
         const id = await api.runTransfer(review.token, review.rows.map((_, i) => i));
+        trackSources(id, final.sources);
         dispatch({ type: "jobKind", id, kind: final.kind, destination: final.destination });
       } catch (error) {
         if (get().dialog === checking) dispatch({ type: "dialog", dialog: null });
@@ -1141,6 +1152,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         ? api.copy(final.sources, final.destination, newFolder || undefined, final.search)
         : final.kind === "move" ? api.move(final.sources, final.destination)
         : newFolder ? api.copy(final.sources, final.destination, newFolder) : api.copy(final.sources, final.destination));
+      trackSources(id, final.sources);
       dispatch({ type: "jobKind", id, kind: final.extract ? "extract" : final.kind, destination: final.destination });
     } catch (error) {
       transferError(error, final);
@@ -1156,16 +1168,26 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
+  function trackSources(id: number, sources: string[]) {
+    void waitForJob(id).then(job => {
+      if (!job) return;
+      void reconcile(sources);
+      if (job.warnings.some(w => w.message === "sourceChanged")) toast(tr("plan.conflict.sourceChanged"), "error");
+    });
+  }
+
   async function trashSelection(): Promise<void> {
     const w = get().active;
-    if (refuseWrite(w)) return;
+    if (refuseTargetWrite(w)) return;
     const paths = targetPaths(w);
     if (paths.length === 0) return;
     // Immer nachfragen (nicht abschaltbar); trashPaths läuft erst nach confirmTrash.
-    openTargetConfirmation({ kind: "trashConfirm", paths }, captureTargets(w, paths));
+    const captured = captureTargets(w, paths);
+    if (captured.search && !await checkTargets(captured)) return;
+    openTargetConfirmation({ kind: "trashConfirm", paths, ...(captured.search && { search: true }) }, captured);
   }
 
-  type PaneTargets = { w: WinIdx; path: string; tabIdentity: symbol; marked: boolean; focused: boolean; paths: string[] };
+  type PaneTargets = { search?: import("../ipc/types").SearchSources; w: WinIdx; path: string; tabIdentity: symbol; marked: boolean; focused: boolean; paths: string[] };
   type TargetDialog = Extract<Dialog, { kind: "trashConfirm" | "delete" | "transfer" | "rename" | "multiRename" | "pack" | "sort" }>;
   const capturedTargets = new WeakMap<TargetDialog, PaneTargets | null>();
 
@@ -1174,7 +1196,23 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const marked = focused
       ? paths.some(path => tab.selection.selected.has(isSearchPath(tab.path) ? path : baseName(path)))
       : tab.selection.selected.size > 0;
-    return { w, path: tab.path, tabIdentity: tab.identity, marked, focused, paths };
+    const session = get().searches[tab.path];
+    const ids = session && new Map(session.entries.map(e => [e.name, e.hit!.identity]));
+    const search = session && { root: session.root, identities: paths.map(p => ids!.get(p) ?? "") };
+    return { w, path: tab.path, tabIdentity: tab.identity, marked, focused, paths, search };
+  }
+
+  async function checkTargets(captured: PaneTargets): Promise<boolean> {
+    try {
+      if (!captured.search) return false;
+      await api.checkSearchSources(captured.paths, captured.search);
+      return !get().dialog && stillTargets(captured);
+    } catch (error) {
+      void reconcile(captured.paths);
+      if (error instanceof CoreError && error.kind === "changedSincePlan") toast(tr("plan.conflict.sourceChanged"), "error");
+      else fail(error, { path: captured.paths[0] });
+      return false;
+    }
   }
 
   function openTargetConfirmation(dialog: TargetDialog, captured: PaneTargets | null): void {
@@ -1186,6 +1224,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const { w, path, tabIdentity, marked, focused, paths } = captured;
     const tab = activeTabOf(get(), w);
     if (tab.identity !== tabIdentity || tab.path !== path) return false;
+    if (captured.search) {
+      const current = captureTargets(w, paths).search;
+      if (!current || current.root !== captured.search.root || captured.search.identities.some((id, i) => id !== current.identities[i])) return false;
+    }
     if (exact) {
       const current = new Set(targetPaths(w));
       return current.size === paths.length && paths.every(target => current.has(target));
@@ -1224,17 +1266,22 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   async function trashPaths(paths: string[], captured: PaneTargets): Promise<void> {
     let id: number;
     try {
-      id = await api.trash(paths);
+      id = await (captured.search ? api.trash(paths, captured.search) : api.trash(paths));
       dispatch({ type: "jobKind", id, kind: "trash" });
     } catch (error) {
-      if (error instanceof CoreError && NO_FALLBACK_KINDS.has(error.kind)) return fail(error, { path: paths[0] });
+      if (error instanceof CoreError && NO_FALLBACK_KINDS.has(error.kind)) {
+        void reconcile(paths);
+        return fail(error, { path: paths[0] });
+      }
       // Papierkorb nicht möglich: nur mit ausdrücklicher Rückfrage endgültig löschen.
       return planPermanentDelete(captured, "trashFailed");
     }
     const job = await waitForJob(id);
     if (!job) return;
+    await reconcile(paths);
     if (job.panicChanges) return toast(tr("jobs.interrupted"), "error");
     if (job.state === "cancelled") return toast(tr("error.cancelled"));
+    if (job.warnings.some(w => w.message === "sourceChanged")) return toast(tr("plan.conflict.sourceChanged"), "error");
     if (job.state === "done" && job.failed.length === 0) {
       const undo = job.warnings.some(warning => warning.message === "undoRecorded");
       return toast(tr(undo ? "toast.trashed" : "toast.trashedNoUndo", { count: paths.length, name: baseName(paths[0] ?? "") }));
@@ -1247,10 +1294,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const { paths } = captured;
     if (paths.length === 0) return;
     try {
-      const plan = await api.planDelete(paths);
-      if (!stillTargets(captured)) return void toast(tr("filters.selectionChanged"), "error");
-      openTargetConfirmation({ kind: "delete", model: deleteDialogModel(plan), plan, reason }, captured);
+      const plan = await (captured.search ? api.planDelete(paths, captured.search) : api.planDelete(paths));
+      if (get().dialog || !stillTargets(captured)) return void toast(tr("filters.selectionChanged"), "error");
+      openTargetConfirmation({ kind: "delete", model: deleteDialogModel(plan, paths), plan, reason }, captured);
     } catch (error) {
+      void reconcile(paths);
       fail(error, { path: paths[0] });
     }
   }
@@ -1260,12 +1308,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const dialog = get().dialog;
     if (dialog?.kind !== "delete") return false;
     const valid = confirmDeleteToken(dialog.model, token);
-    if (valid === null || !confirmTargets(dialog)) return false;
+    const captured = capturedTargets.get(dialog);
+    if (!captured || valid === null || !confirmTargets(dialog)) return false;
     dispatch({ type: "dialog", dialog: null });
     try {
       const id = await api.deletePermanent(dialog.plan, valid);
+      trackSources(id, captured.paths);
       dispatch({ type: "jobKind", id, kind: "delete" });
     } catch (error) {
+      void reconcile(captured.paths);
       fail(error);
     }
     return true;
@@ -1313,13 +1364,24 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         toast(tr("undoError.io"), "error");
       }
     } finally {
+      if (!disposed) await reconcile(undefined, undefined, true);
       if (!disposed) dispatch({ type: "undoState", patch: { undoBusy: false, undoJob: null } });
     }
   }
 
   function openRename(): void {
     const w = get().active;
-    if (refuseWrite(w)) return;
+    if (refuseTargetWrite(w)) return;
+    if (inSearch(w)) {
+      const chosen = sel.selectedSources(snapshot(w));
+      if (chosen.length !== 1) return toast(tr("menu.reason.single"));
+      const entry = chosen[0]!;
+      const captured = captureTargets(w, [entry.name]);
+      void checkTargets(captured).then(ok => {
+        if (ok) openTargetConfirmation({ kind: "rename", w, dir: parentPath(entry.name), name: baseName(entry.name), existing: [] }, captured);
+      });
+      return;
+    }
     const entry = entriesOf(w)[selectionOf(w).focus];
     if (!entry || entry.name === "..") return;
     const raw = get().listings[w].entries;
@@ -1340,12 +1402,20 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     const oldPath = joinPath(dialog.dir, dialog.name);
     try {
-      await api.rename(oldPath, name);
+      const search = capturedTargets.get(dialog)?.search;
+      const result = await (search ? api.rename(oldPath, name, search) : api.rename(oldPath, name));
+      await reconcile([result.oldPath], result);
       toast(tr("toast.renamed", { oldName: dialog.name, newName: name }));
       dispatch({ type: "dialog", dialog: null });
-      void reload(dialog.w, { focusName: name });
+      void reload(dialog.w, { focusName: search ? result.newPath : name });
       return null;
     } catch (error) {
+      void reconcile([oldPath]);
+      if (error instanceof CoreError && error.kind === "changedSincePlan") {
+        dispatch({ type: "dialog", dialog: null });
+        toast(tr("plan.conflict.sourceChanged"), "error");
+        return null;
+      }
       return describeError(error, { name });
     }
   }
@@ -1677,7 +1747,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     api, get, dispatch, tr, toast, fail, selectTab: (w, index) => selectTab(w, index), refreshPlaces, navigateTo,
   });
 
-  const { startSearch, searchAgain, cancelSearch, openSearch, dropClosedSearches } = createSearchFeature({
+  const { startSearch, searchAgain, cancelSearch, openSearch, dropClosedSearches, reconcile } = createSearchFeature({
     api, get, dispatch, waitForJob, describeError, tr, toast, reload,
   });
 
@@ -1821,7 +1891,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "trash":
         return void trashSelection();
       case "deletePermanent": {
-        if (refuseWrite(w)) return;
+        if (refuseTargetWrite(w)) return;
         const paths = targetPaths(w);
         if (paths.length === 0) return toast(tr("ui.dialog.delete.nothing"));
         return void planPermanentDelete(captureTargets(w, paths), "permanent");
@@ -1942,7 +2012,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   // Vorschau-Abfrage, deren Ergebnis beim nächsten dragover zur Verfügung steht.
   function dragShift(): boolean {
     const session = internal;
-    if (!session || session.search || session.handled || session.ended) return false;
+    if (!session || session.handled || session.ended) return false;
     if (!session.pending) {
       const shift = readDragShift();
       if (typeof shift === "boolean") session.shift = shift;
@@ -1973,7 +2043,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (block) toast(tr(block), "error");
       else openTransfer(kind, from, target);
     };
-    const shift = !drag.external && session && !session.search ? readDragShift() : false;
+    const shift = !drag.external && session ? readDragShift() : false;
     if (typeof shift === "boolean") return apply(shift);
     const sources = captureTargets(from, targetPaths(from));
     void shift.then(value => {
@@ -2092,11 +2162,27 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (!selectionOf(w).selected.has(entry.name)) select(w, (s, entries) => sel.click(s, entries, index));
     dispatch({ type: "drag", drag: { from: w, over: null, mode: "copy", x: 0, y: 0, names: targetNames(w) } });
     const dir = activeTabOf(get(), w).path;
-    const paths = lockedFolder(w) || parseRemotePath(dir) ? [] : targetPaths(w);
+    const paths = inSearch(w) ? (inArchive(w) ? [] : targetPaths(w)) : lockedFolder(w) || parseRemotePath(dir) ? [] : targetPaths(w);
     internal = { handled: false, shift: false, paths, search: inSearch(w) ? captureTargets(w, targetPaths(w)) : undefined };
     dragShift();
     // Rust liefert die vollständige uri-list und den Portal-Schlüssel.
-    if (paths.length > 0) void api.dragOutSet(paths).catch(() => {});
+    if (paths.length && internal.search?.search) {
+      const session = internal;
+      const search = internal.search.search;
+      const prepare = async () => {
+        if (persistedExclusions !== get().settings.exclusions) {
+          await api.dragOutSet([]);
+          await flushExclusions();
+          if (internal !== session || session.ended || session.handled) return;
+        }
+        await api.dragOutSet(paths, search);
+      };
+      void prepare().catch(error => {
+        if (internal !== session) return;
+        void reconcile(paths);
+        toast(tr(error instanceof CoreError && error.kind === "changedSincePlan" ? "plan.conflict.sourceChanged" : "plan.conflict.excluded"), "error");
+      });
+    } else if (paths.length > 0 && !internal.search) void api.dragOutSet(paths).catch(() => {});
     return paths;
   }
   function dragOver(w: WinIdx, shift: boolean, x: number, y: number): void {
@@ -2114,7 +2200,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     cancelSpring();
     const drag = get().drag;
     if (drag && !drag.external) {
-      if (!internal?.ended && !internal?.search) void api.dragOutSet([]).catch(() => {});
+      if (!internal?.ended) void api.dragOutSet([]).catch(() => {});
       if (internal && !internal.handled) {
         const session = internal;
         session.ended = drag;
@@ -2273,6 +2359,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         const status = event.status;
         if (["done", "failed", "cancelled"].includes(status.state)) rememberedErrors.delete(status.id);
         if (status.state === "done") { void refreshPlaces(); trashChanged(); }
+        // These jobs can also originate in a tool dialog without a pane selection.
+        if (isFinished(status.state)) {
+          const kind = status.title?.kind;
+          if (kind === "sort" || kind === "sync" || kind === "rename") void reconcile();
+          if (kind === "trash" || kind === "dupesTrash") {
+            const paths = [...(status.donePaths ?? []), ...status.skipped, ...status.failed.map(e => e.path), ...(status.panicChanges ?? [])];
+            if (paths.length) void reconcile(paths);
+          }
+        }
         if (isFinished(status.state) && status.warnings.some(w => w.message === "webdavFoldersKept")) toast(tr("toast.webdavFoldersKept"));
         // What lies in both places has to stay readable until the user closes the job.
         if (status.state === "done" && status.failed.length === 0 && !status.warnings.some(w => w.message === "partlyMoved")) {

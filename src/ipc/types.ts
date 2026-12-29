@@ -18,7 +18,7 @@ export type LogLevel = "error" | "warn" | "info";
 
 export interface Entry {
   /** Nur im Suchergebnis: `name` ist dort der volle Pfad (eindeutig über Ordner hinweg), `label` der Dateiname. */
-  hit?: { identity: string; label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
+  hit?: { changed?: boolean; identity: string; label: string; dir: string; line: number | null; excerpt: string | null; matchStart: number; matchLen: number };
   name: string;
   kind: EntryKind;
   /** Optional target metadata; absent when the backend only knows the link itself. */
@@ -297,6 +297,9 @@ export interface SearchOptions {
   /** Server und Plugin-Dateisysteme nur bei ausdrücklicher Wahl, dann mit kleinem Budget. Standard `false`. */
   includeRemote?: boolean;
 }
+
+/** In request order. True keeps the current row, null removes it. */
+export type HitUpdate = true | null | Pick<SearchHit, "identity" | "size" | "kind" | "modified">;
 
 export interface SearchSources {
   root: string;

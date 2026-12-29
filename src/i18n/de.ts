@@ -1094,6 +1094,7 @@ const de = {
   "search.mixed": "Bitte nur Treffer aus demselben Archiv oder nur lokale Treffer auswählen.",
   "search.archiveNames": "Gleichnamige Archivtreffer bitte einzeln entpacken.",
   "search.noTarget": "Suchergebnisse sind kein Zielordner.",
+  "search.changed": "Geändert",
   "search.reasonReadonly": "Im Suchergebnis nicht möglich",
   "search.line": "Zeile {line}",
   "search.quoted": "„{text}“",

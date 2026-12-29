@@ -2,6 +2,7 @@ import { useRef, type KeyboardEvent } from "react";
 import { useController, useLanguage, useT } from "../../app/context";
 import { formatBytes } from "../../i18n";
 import type { DeleteDialogModel } from "../../state/operations";
+import { baseName } from "../../state/paths";
 import { Modal } from "../Modal";
 import { selectText } from "./selectText";
 
@@ -68,9 +69,9 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
       </p>
       <p className="muted">{tr("dialog.delete.total", { size: formatBytes(model.bytes, language) })}</p>
       <ul className="names">
-        {model.firstNames.map((name) => (
-          <li key={name}>{name}</li>
-        ))}
+        {model.sources ? model.sources.map(path => (
+          <li key={path}><bdi>{path.slice(0, -baseName(path).length)}<strong>{baseName(path)}</strong></bdi></li>
+        )) : model.firstNames.map(name => <li key={name}>{name}</li>)}
         {model.moreCount > 0 ? <li>{tr("dialog.delete.more", { count: model.moreCount })}</li> : null}
       </ul>
       <p className="field-error">{tr(model.warningKey)}</p>

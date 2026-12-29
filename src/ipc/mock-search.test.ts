@@ -335,7 +335,7 @@ test("Mehrere Quellordner erfordern passende Treffer, Umbenennen löst den Zielk
   const searchSources = { root: HOME, identities: page.hits.map(h => h.identity) };
   const out = HOME + "/Downloads";
   await rejects(s.api.planTransfer(paths, out, false), "invalidInput");
-  await rejects(s.api.planTransfer(paths, out, true, searchSources), "invalidInput");
+  expect((await s.api.planTransfer(paths, out, true, searchSources)).rows).toHaveLength(paths.length);
   await rejects(s.api.planTransfer(paths, out, false, { ...searchSources, root: out }), "invalidInput");
   await rejects(s.api.planTransfer(paths, out, false, { ...searchSources, identities: [...searchSources.identities].reverse() }), "changedSincePlan");
   const preview = await s.api.planTransfer(paths, out, false, searchSources);

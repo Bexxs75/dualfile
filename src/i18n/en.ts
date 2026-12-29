@@ -1098,6 +1098,7 @@ const en: Record<keyof typeof de, string> = {
   "search.mixed": "Select results from a single archive or local results only.",
   "search.archiveNames": "Extract archive results with identical names separately.",
   "search.noTarget": "Search results are not a destination folder.",
+  "search.changed": "Changed",
   "search.reasonReadonly": "Not available in search results",
   "search.line": "Line {line}",
   "search.quoted": "“{text}”",

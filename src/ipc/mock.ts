@@ -1073,7 +1073,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const sortPlans = new Map<string, { plan: SortPlan; identities: Map<string, Node> }>();
   let nextSortToken = 1;
   const trashed = new Map<string, { originalPath: string; node: Node }>();
-  const deletePlans = new Map<string, { paths: string[]; connectionId: string | null; profileId: string | null }>();
+  const deletePlans = new Map<string, { search?: SearchSources; paths: string[]; connectionId: string | null; profileId: string | null }>();
   let settings: Settings | null = options.initialSettings ? structuredClone(options.initialSettings) : null;
   let nextJobId = 1;
   let nextPlan = 1;
@@ -2663,17 +2663,21 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   let folderEnabled = false;
   let startMenuExists = true;
   let autostart: import("./system").AutostartMode = "off";
-  async function trashItems(items: string[], reviewed: boolean): Promise<number> {
+  async function trashItems(items: string[], reviewed: boolean, search?: SearchSources): Promise<number> {
     refuseServerTrash(items);
     const paths = items.map(resolvePath);
     refuseArchiveWrite(...paths);
     for (const path of paths) {
       if (isRootPath(path)) throw new CoreError("Die Wurzel kann nicht entfernt werden", "invalidPath");
-      need(path);
+      if (!search) need(path);
     }
     const job = newJob(describe("Papierkorb", paths), 0, null, titleOf(reviewed ? "dupesTrash" : "trash", paths));
     const pairs: [string, string][] = [];
-    for (const path of paths) {
+    for (const [i, path] of paths.entries()) {
+      if (search && (!search.identities[i] || hitIdentity(path) !== search.identities[i])) {
+        skipTransfer(job, path, "sourceChanged");
+        continue;
+      }
       const node = need(path);
       need(parentOf(path)).children?.delete(basename(path));
       let key = `trash://${job.id}/${basename(path)}`;
@@ -2683,9 +2687,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       changed(parentOf(path));
     }
     const previous = nextUndo;
-    recordUndo("trash", pairs);
+    if (pairs.length) recordUndo("trash", pairs);
     const warnings = !reviewed && nextUndo !== previous ? [{ path: paths[0]!, message: "undoRecorded" }] : [];
-    publish(job.id, { state: "done", filesDone: paths.length, warnings, ...(reviewed ? { donePaths: paths } : {}) });
+    publish(job.id, { state: "done", filesDone: pairs.length, warnings: [...statusOf(job.id).warnings, ...warnings], donePaths: pairs.map(([path]) => path) });
     return job.id;
   }
 
@@ -2983,12 +2987,21 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!parent || new TextEncoder().encode(parent).length > 4096 || parent.includes("\0") || parent.split("/").includes("..")) throw new CoreError("Ungültiger Pfad", "invalidPath");
       return mockCheckBatch(names, nameProfile(resolvePath(parent)));
     },
+    async refreshSearchHits(hits) {
+      return hits.map(([path, id]) => {
+        const node = find(path);
+        if (!node) return null;
+        const identity = hitIdentity(path);
+        const { kind, size, modified } = node.entry;
+        return identity === id ? true : { identity, kind, size, modified };
+      });
+    },
     async checkSearchSources(sources, search) { validateHits(sources.map(resolvePath), search); },
     async planTransfer(sources, destination, moving, search) {
       destination = resolvePath(destination);
       sources = sources.slice(0, search ? sources.length : PLAN_ROW_LIMIT).map(resolvePath);
       refuseArchiveWrite(destination, ...sources);
-      if (!sources.length || sources.some(isRootPath) || (search ? moving || isRemotePath(search.root) : sources.some(p => parentOf(p) !== parentOf(sources[0]!))))
+      if (!sources.length || sources.some(isRootPath) || (search ? isRemotePath(search.root) : sources.some(p => parentOf(p) !== parentOf(sources[0]!))))
         throw new CoreError("Ungültige Auswahl", "invalidInput");
       if (search) validateHits(sources, search);
       const items = sources.map(path => {
@@ -3164,7 +3177,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return job.id;
     },
 
-    trash: items => trashItems(items, false),
+    trash: (items, search) => trashItems(items, false, search),
 
     // Wiederherstellen per Papierkorb-Schlüssel (`trash://<Auftrag>/<Name>`) oder Originalpfad.
     async restoreFromTrash(items): Promise<void> {
@@ -3186,8 +3199,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       }
     },
 
-    async planDelete(items): Promise<DeletePlan> {
+    async planDelete(items, search): Promise<DeletePlan> {
       const paths = items.map(resolvePath);
+      if (search) validateHits(paths, search);
       refuseArchiveWrite(...paths);
       refusePluginWrite(...paths);
       const nodes = paths.map((path) => {
@@ -3204,7 +3218,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const connectionId =
         paths[0] !== undefined && isRemotePath(paths[0]) && !paths[0].startsWith("plugin:") ? splitRemote(paths[0]).id : null;
       const profileId = connectionId === null ? null : (live.get(connectionId)?.profileId ?? null);
-      deletePlans.set(token, { paths, connectionId, profileId });
+      deletePlans.set(token, { search, paths, connectionId, profileId });
       return {
         token,
         files: totals.files,
@@ -3223,6 +3237,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       }
       deletePlans.delete(plan.token); // jeder Plan gilt nur einmal
       const { paths } = planned;
+
       if (planned.connectionId !== null && !live.has(planned.connectionId)) {
         // Neu verbunden: die Bestätigung gehört zur alten Verbindung. Sonst einfach getrennt.
         if (planned.profileId !== null && byProfile.has(planned.profileId)) {
@@ -3243,17 +3258,25 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         throw new CoreError("Der Umfang hat sich geändert, nichts wurde gelöscht", "planChanged");
       }
       const job = newJob(describe("Löschen", paths), totals.bytes, null, titleOf("delete", paths));
-      for (const path of paths) {
+      const deleted: Node[] = [];
+      for (const [i, path] of paths.entries()) {
+        if (planned.search && hitIdentity(path) !== planned.search.identities[i]) {
+          addFailure(job.id, path, "sourceChanged", "changedSincePlan");
+          continue;
+        }
+        deleted.push(need(path));
         need(parentOf(path)).children?.delete(basename(path));
         changed(parentOf(path));
       }
       if (planned.connectionId) recordUndo("delete", paths.map(path => [path,path]));
-      publish(job.id, { state: "done", filesDone: totals.files + totals.links, bytesDone: totals.bytes });
+      const done = countByKind(deleted);
+      publish(job.id, { state: deleted.length === paths.length ? "done" : "failed", filesDone: done.files + done.links, bytesDone: done.bytes });
       return job.id;
     },
 
-    async rename(path, newName): Promise<{ oldPath: string; newPath: string }> {
+    async rename(path, newName, search): Promise<{ oldPath: string; newPath: string }> {
       const oldPath = resolvePath(path);
+      if (search) validateHits([oldPath], search);
       refuseArchiveWrite(oldPath);
       refusePluginWrite(oldPath);
       validateName(newName, parentOf(oldPath));
@@ -3417,7 +3440,15 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
     async logFrontend(): Promise<void> {},
     dragShift: () => false,
-    async dragOutSet(): Promise<void> {},
+    async dragOutSet(paths, search): Promise<void> {
+      if (!search) return;
+      validateHits(paths, search);
+      for (const path of paths) {
+        const node = need(path);
+        if (!path.startsWith("/") || excludedTree({ root: search.root, path, node, stamp: stamp(node), row: observe(path, parentOf(path), basename(path), node) }, parentOf(path)))
+          throw new CoreError(path, "unsupported");
+      }
+    },
 
     async openExternal(path): Promise<void> {
       if (isRemotePath(path)) {

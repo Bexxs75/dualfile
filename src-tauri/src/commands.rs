@@ -211,8 +211,12 @@ pub async fn move_items(
 }
 
 #[tauri::command]
-pub async fn trash(state: Shared<'_>, items: Vec<String>) -> Result<u64, UiError> {
-    run(state, move |s| s.trash(&items)).await
+pub async fn trash(
+    state: Shared<'_>,
+    items: Vec<String>,
+    search: Option<SearchSources>,
+) -> Result<u64, UiError> {
+    run(state, move |s| s.trash_checked(&items, search.as_ref())).await
 }
 
 #[tauri::command]
@@ -238,8 +242,15 @@ pub async fn restore_from_trash(state: Shared<'_>, items: Vec<String>) -> Result
 }
 
 #[tauri::command]
-pub async fn plan_delete(state: Shared<'_>, items: Vec<String>) -> Result<DeletePlanDto, UiError> {
-    run(state, move |s| s.plan_delete(&items)).await
+pub async fn plan_delete(
+    state: Shared<'_>,
+    items: Vec<String>,
+    search: Option<SearchSources>,
+) -> Result<DeletePlanDto, UiError> {
+    run(state, move |s| {
+        s.plan_delete_checked(&items, search.as_ref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -256,8 +267,12 @@ pub async fn rename(
     state: Shared<'_>,
     path: String,
     new_name: String,
+    search: Option<SearchSources>,
 ) -> Result<RenameDto, UiError> {
-    run(state, move |s| s.rename(&path, &new_name)).await
+    run(state, move |s| {
+        s.rename_checked(&path, &new_name, search.as_ref())
+    })
+    .await
 }
 
 /// Starts a job (like copy/move) and returns its number; the result arrives as job events.
@@ -1376,6 +1391,14 @@ pub async fn sort_run(
     names: Vec<String>,
 ) -> Result<u64, UiError> {
     run(state, move |s| s.sort_run(&token, names)).await
+}
+
+#[tauri::command]
+pub async fn refresh_search_hits(
+    state: Shared<'_>,
+    hits: Vec<(String, String)>,
+) -> Result<Vec<serde_json::Value>, UiError> {
+    run(state, move |s| Ok(s.refresh_search_hits(hits))).await
 }
 
 #[tauri::command]

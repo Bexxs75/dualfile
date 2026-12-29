@@ -262,7 +262,7 @@ describe("Suchauswahl", () => {
       sources: ["/d/sub", "/d/sub2/b"], sourceNames: ["sub", "b"], count: 2, folderCount: 1,
       search: { root: "/d", identities: ["id:/d/sub", "id:/d/sub2/b"] },
     });
-    expect(planMove(source, other)).toBeNull();
+    expect(planMove(source, other)).toEqual({ ...planCopy(source, other), kind: "move" });
   });
   it("entpackt nur aus demselben Archiv mit eindeutigen Zielnamen", () => {
     const a = hit("archive:/d/a.zip!/sub/x");

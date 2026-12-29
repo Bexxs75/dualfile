@@ -52,6 +52,7 @@ export function NameDialog({ parent, title, label, initial, existing, current, s
       }
     >
       <form id="name-form" className="form" onSubmit={(event) => void onSubmit(event)}>
+        {current && <p className="muted">{parent}</p>}
         <label className="fld">
           <span>{label}</span>
           <input
