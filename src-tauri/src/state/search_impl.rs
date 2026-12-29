@@ -258,6 +258,48 @@ mod tests {
     }
 
     #[test]
+    fn search_jobs_accept_their_own_hard_link_ctime_changes() {
+        for action in ["delete", "move", "trash"] {
+            let f = fixture();
+            f.put("d/one", "content");
+            fs::hard_link(f.p("d/one"), f.p("d/two")).unwrap();
+            let hits = f
+                .state
+                .search_page(f.search("d", &name("*")), 0, 2)
+                .unwrap()
+                .hits;
+            let paths: Vec<_> = hits.iter().map(|h| h.path.clone()).collect();
+            let search = crate::state::SearchSources {
+                root: f.p("d"),
+                identities: hits.into_iter().map(|h| h.identity).collect(),
+            };
+            let id = match action {
+                "delete" => {
+                    let plan = f.state.plan_delete_checked(&paths, Some(&search)).unwrap();
+                    let input = crate::convert::DeletePlanInput { token: plan.token };
+                    f.state.delete_permanent(&input, &input.token).unwrap()
+                }
+                "move" => {
+                    fs::create_dir(f.p("out")).unwrap();
+                    let plan = f
+                        .state
+                        .plan_transfer(&paths, &f.p("out"), true, Some(&search))
+                        .unwrap();
+                    f.state
+                        .run_transfer(plan["token"].as_str().unwrap(), &[0, 1])
+                        .unwrap()
+                }
+                _ => f.state.trash_checked(&paths, Some(&search)).unwrap(),
+            };
+            let report = f.finish(id).report.unwrap();
+            assert_eq!(report.done.len(), 2, "{action}");
+            if action == "trash" {
+                f.state.restore_from_trash(&paths).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn search_writes_refuse_replacements_before_and_after_confirmation() {
         let f = fixture();
         f.put("d/a/b/hit", "old");
@@ -375,7 +417,10 @@ mod tests {
             f.put("d/a/.git", "x");
             let paths = [hit.path];
             f.state.check_search_sources(&paths, &search).unwrap();
-            assert!(f.state.check_drag(&paths, &search).is_err());
+            assert_eq!(
+                f.state.check_drag(&paths, &search).unwrap_err().kind,
+                "excluded"
+            );
         }
     }
 

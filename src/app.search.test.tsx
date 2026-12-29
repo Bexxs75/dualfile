@@ -445,18 +445,12 @@ describe("Such-Tab verlassen und verschieben", () => {
 describe("Befunde der Prüfung", () => {
   const history = [{ id: 7, time: Date.UTC(2026, 10, 12), kind: "copy", undone: false, blocked: null, count: 1, first: "notizen.txt", more: 0 }];
 
-  test("Rückgängig über Verlauf und Meldung ist im Such-Tab gesperrt, im normalen Fenster frei", async () => {
+  test("Rückgängig über die Meldung funktioniert im aktiven Such-Tab", async () => {
     const undone: number[] = [];
     const app = await results("notizen*", "", { wrap: api => ({ ...api, undoRun: async id => { undone.push(id); return { jobId: 1, ok: true, done: 1, remaining: 0, cancelled: false, errors: [], items: [], more: 0, removedDirs: 0, keptCopies: 0 }; } }) });
-    const seed = () => act(() => app.runtime.store.dispatch({ type: "undoState", patch: { history: history as never } }));
-    seed();
-    await act(() => app.runtime.controller.undo(7));
-    await act(() => app.runtime.controller.undo());
-    expect(undone).toEqual([]);
-    expect(state(app).toasts.at(-1)?.text).toBe("Im Suchergebnis nicht möglich");
-    act(() => app.runtime.controller.setActive(1));
-    seed();
-    await act(() => app.runtime.controller.undo(7));
+    act(() => app.runtime.store.dispatch({ type: "undoState", patch: { history: history as never, undoToast: history[0] as never } }));
+    await app.user.click(screen.getByRole("button", { name: /^Rückgängig:/ }));
+    expect(tabPath(app)).toMatch(/^search:/);
     expect(undone).toEqual([7]);
   });
 
@@ -876,10 +870,26 @@ describe("Lokale Treffer ändern", () => {
     await app.user.keyboard("{F6}{Enter}");
     await app.runJobs();
     await waitFor(() => expect(visibleEntries(state(app), 0)).toHaveLength(0));
-    act(() => app.runtime.controller.setActive(1));
     act(() => { void app.runtime.controller.undo(); });
     await app.runJobs();
     await waitFor(() => expect(visibleEntries(state(app), 0).some(e => e.name === DOCS + "/notizen.txt")).toBe(true));
+    expect(visibleEntries(state(app), 0).some(e => e.hit?.changed)).toBe(false);
+  });
+
+  test("Umbenennen aktualisiert den direkten Elternordner ohne Änderungsmarke", async () => {
+    const app = await results("Dokumente;notizen.txt", "", { wrap: api => ({
+      ...api, refreshSearchHits: async hits => {
+        const updates = await api.refreshSearchHits(hits);
+        return updates.map((update, i) => hits[i]![0] === DOCS
+          ? { identity: "new-parent", kind: "dir" as const, size: 0, modified: 123 } : update);
+      },
+    }) });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{F2}");
+    await act(async () => { expect(await app.runtime.controller.submitRename("neu.txt")).toBeNull(); });
+    const parent = visibleEntries(state(app), 0).find(e => e.name === DOCS)!;
+    expect(parent.hit!.identity).toBe("new-parent");
+    expect(parent.hit!.changed).toBeFalsy();
   });
 
   test("Papierkorb-Ausfall behält beide gleichnamigen Quellen und die ursprünglichen Kennungen", async () => {
@@ -990,4 +1000,40 @@ test("Eine verspätete Suchseite bringt keinen inzwischen gelöschten Treffer zu
   await waitFor(() => expect(visibleEntries(state(app), 0)).toHaveLength(0));
   await act(async () => { release(); await gate; });
   await waitFor(() => expect(state(app).searches[tabPath(app)]).toMatchObject({ phase: "done", entries: [] }));
+});
+
+test("Normales Löschen zeigt nur Plannamen, die Suche höchstens fünf Pfade", async () => {
+  const app = await setupApp({ left: HOME });
+  await app.user.click(app.row(0, "Dokumente"));
+  await app.user.keyboard("{Shift>}{F8}{/Shift}");
+  expect(app.alertDialog()).not.toHaveTextContent(HOME);
+  await app.user.keyboard("{Escape}");
+  for (let i = 0; i < 7; i++) await app.base.makeFile(HOME, "hit" + i);
+  await startSearch(app, "hit*");
+  await app.runJobs();
+  await app.user.keyboard("{Control>}a{/Control}{Shift>}{F8}{/Shift}");
+  const items = within(app.alertDialog()).getAllByRole("listitem");
+  expect(items.filter(li => li.textContent?.startsWith(HOME))).toHaveLength(5);
+  expect(items.at(-1)).toHaveTextContent("2");
+});
+
+test.each([
+  ["pending", "wird noch geprüft"], ["excluded", "Ausschlussregel"], ["io", "konnte nicht geprüft werden"],
+])("Drag nach außen meldet %s, interner Drop bleibt still", async (kind, message) => {
+  const app = await results("Dokumente", "", { wrap: api => ({
+    ...api, dragOutSet: async paths => {
+      if (!paths.length) return;
+      if (kind === "pending") return new Promise<void>(() => {});
+      throw new CoreError("check", kind);
+    },
+  }) });
+  const c = app.runtime.controller;
+  await act(async () => { c.dragStart(0, 0); });
+  expect(state(app).toasts.some(t => t.text.includes(message))).toBe(false);
+  act(() => c.drop(1));
+  expect(state(app).toasts.some(t => t.text.includes(message))).toBe(false);
+  act(() => c.closeDialog());
+  await act(async () => { c.dragStart(0, 0); });
+  act(() => c.dragEnd());
+  await waitFor(() => expect(state(app).toasts.at(-1)?.text).toContain(message), { timeout: 2000 });
 });

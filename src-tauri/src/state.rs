@@ -1706,14 +1706,13 @@ impl AppState {
         let recorder = self.undo_recorder(dirs.clone());
         self.submit_job_titled(name, title, dirs, move |_| {
             Box::new(move |job| {
-                let mut ids = expected.as_ref().map(|(_, ids)| ids.iter());
-                let mut report = ops::trash_items_checked(&LocalVfs, &items, job, &mut |path| {
-                    let (root, _) = expected.as_ref()?;
-                    let id = ids.as_mut().and_then(Iterator::next);
-                    (!ops::transfer::below(root, path)
-                        || !id.is_some_and(|id| ops::transfer::matches_search(&LocalVfs, path, id)))
-                    .then(|| "sourceChanged".into())
-                });
+                let mut report = ops::trash_with_search(
+                    &LocalVfs,
+                    &items,
+                    job,
+                    &mut |_| None,
+                    expected.as_ref(),
+                );
                 let recorded = recorder.journal.record_trash(&report);
                 if matches!(recorded, Ok(Some(_))) {
                     report

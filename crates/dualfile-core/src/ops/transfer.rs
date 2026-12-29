@@ -6,8 +6,10 @@ use std::path::Path;
 
 pub const LIMIT: usize = 20_000;
 
-#[derive(Clone, PartialEq, Eq)]
-struct Stamp {
+pub(super) type Touched = std::collections::HashSet<(u64, u64)>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
     kind: EntryKind,
     size: u64,
     modified: Option<std::time::SystemTime>,
@@ -40,6 +42,23 @@ impl Stamp {
         })
     }
 
+    pub(super) fn inode(&self) -> Option<(u64, u64)> {
+        self.local.map(|(dev, ino, ..)| (dev, ino))
+    }
+
+    // Only successful operations in this job can account for a new ctime.
+    pub(super) fn matches(&self, vfs: &dyn Vfs, path: &VPath, touched: &Touched) -> bool {
+        let Some(mut now) = stamp(vfs, path) else {
+            return false;
+        };
+        if let Some(inode) = self.inode() {
+            if touched.contains(&inode) && now.inode() == Some(inode) {
+                now.local = self.local;
+            }
+        }
+        now == *self
+    }
+
     fn identity(&self, path: &VPath) -> String {
         let data = format!(
             "{path:?}/{:?}/{}/{:?}/{:?}/{:?}",
@@ -58,7 +77,11 @@ pub fn search_identity(path: &VPath, entry: &Entry) -> String {
 }
 
 pub fn matches_search(vfs: &dyn Vfs, path: &VPath, expected: &str) -> bool {
-    stamp(vfs, path).is_some_and(|s| s.identity(path) == expected)
+    search_stamp(vfs, path, expected).is_some()
+}
+
+pub(super) fn search_stamp(vfs: &dyn Vfs, path: &VPath, expected: &str) -> Option<Stamp> {
+    stamp(vfs, path).filter(|s| s.identity(path) == expected)
 }
 
 fn stamp(vfs: &dyn Vfs, path: &VPath) -> Option<Stamp> {
@@ -137,7 +160,7 @@ pub fn check_drag(
         let dir = sv.stat(path)?.kind == EntryKind::Dir;
         let mut blocked =
             |p: &VPath, d| search_blocked(root, p, d, scope, sv, &set, settings, &job, &mut cache);
-        if blocked(path, dir) {
+        if blocked(path, dir)? {
             return Err(Error::Unsupported("excluded"));
         }
         if dir {
@@ -150,14 +173,14 @@ pub fn check_drag(
                 false,
             );
             if scan.rejected(&job) {
-                return Err(Error::Unsupported("excluded"));
+                return Err(Error::IncompletePlan);
             }
             for (folder, children) in scan.dirs {
                 for child in children {
                     if blocked(
                         &folder.join(&child.name)?,
                         child.kind == Some(EntryKind::Dir),
-                    ) {
+                    )? {
                         return Err(Error::Unsupported("excluded"));
                     }
                 }
@@ -178,9 +201,9 @@ fn search_blocked(
     settings: &ExclusionSettings,
     job: &JobHandle,
     cache: &mut Ancestors,
-) -> bool {
+) -> Result<bool> {
     if !below(root, source) {
-        return true;
+        return Err(Error::IncompletePlan);
     }
     let base = root.path();
     let mut dir = root.clone();
@@ -194,38 +217,43 @@ fn search_blocked(
             } else {
                 rel
             };
-            set.entry(scope, name, true).is_some()
-                || sv
-                    .list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
-                    .map_or(true, |entries| {
-                        set.marker(&scope.join(rel), entries.iter().map(|e| e.name.as_str()))
-                            .is_some()
-                    })
+            if set.entry(scope, name, true).is_some() {
+                return Some(true);
+            }
+            sv.list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
+                .ok()
+                .map(|entries| {
+                    set.marker(&scope.join(rel), entries.iter().map(|e| e.name.as_str()))
+                        .is_some()
+                })
         });
-        if *blocked || (settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files)) {
-            return true;
+        if blocked.ok_or(Error::IncompletePlan)? {
+            return Ok(true);
+        }
+        if settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files) {
+            return Err(Error::IncompletePlan);
         }
         let Some(name) = parts.next() else {
-            return false;
+            return Ok(false);
         };
         let Some(child) = name.to_str().and_then(|n| dir.join(n).ok()) else {
-            return true;
+            return Err(Error::IncompletePlan);
         };
         let folder = parts.peek().is_some() || is_dir;
         if set.entry(scope, &rel.join(name), folder).is_some()
             || IgnoreFile::matching(files.iter().map(AsRef::as_ref), child.path(), folder).is_some()
         {
-            return true;
+            return Ok(true);
         }
         if !folder {
-            return false;
+            return Ok(false);
         }
         dir = child;
     }
 }
 
 struct Ancestors {
-    blocked: HashMap<VPath, bool>,
+    blocked: HashMap<VPath, Option<bool>>,
     files: HashMap<std::path::PathBuf, Option<Arc<IgnoreFile>>>,
     tally: ExclusionTally,
 }
@@ -424,6 +452,7 @@ impl Plan {
             job,
             cache,
         )
+        .unwrap_or(true)
     }
 
     pub fn edit(
@@ -564,6 +593,7 @@ impl Plan {
         settings: &ExclusionSettings,
         job: &JobHandle,
     ) -> OpReport {
+        let mut touched = Touched::new();
         let verify = self.verify;
         let mut report = OpReport {
             reviewed_transfer: true,
@@ -626,7 +656,12 @@ impl Plan {
                 skip(&mut report, "excluded");
                 continue;
             }
-            if stamp(sv, src) != row.original {
+            let unchanged = || {
+                row.original
+                    .as_ref()
+                    .is_some_and(|s| s.matches(sv, src, &touched))
+            };
+            if !unchanged() {
                 skip(&mut report, "sourceChanged");
                 continue;
             }
@@ -665,7 +700,7 @@ impl Plan {
                 skip(&mut report, "excluded");
                 continue;
             }
-            if stamp(sv, src) != row.original {
+            if !unchanged() {
                 skip(&mut report, "sourceChanged");
                 continue;
             }
@@ -682,6 +717,7 @@ impl Plan {
             {
                 match dv.rename(src, &dst, ReplaceMode::NoReplace) {
                     Ok(()) => {
+                        touched.extend(row.original.as_ref().and_then(Stamp::inode));
                         job.record_done(src);
                         job.record_change(&dst);
                         report.renamed_in_place = true;
@@ -736,6 +772,11 @@ impl Plan {
                     proofs: &proofs,
                 };
                 remove_successful_parts(sv, dv, &parts, &checked, &mut part);
+                for path in &part.done {
+                    if let Some(Seen::Local(id)) = proofs.get(path).map(|p| &p.source) {
+                        touched.insert(id.inode());
+                    }
+                }
                 removing = true;
             }
             if self.moving {
@@ -953,6 +994,41 @@ mod tests {
             &JobHandle::silent(),
         )
     }
+    #[test]
+    fn touched_links_still_require_the_original_metadata_and_inode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, "data").unwrap();
+        let path = VPath::local(&file).unwrap();
+        let mut original = stamp(&LocalVfs, &path).unwrap();
+        let touched = Touched::from([original.inode().unwrap()]);
+        original.local.as_mut().unwrap().2 -= 1;
+        assert!(!original.matches(&LocalVfs, &path, &Touched::new()));
+        assert!(original.matches(&LocalVfs, &path, &touched));
+        for change in [
+            |s: &mut Stamp| s.size += 1,
+            |s: &mut Stamp| s.modified = None,
+            |s: &mut Stamp| s.kind = EntryKind::Dir,
+            |s: &mut Stamp| s.local.as_mut().unwrap().1 += 1,
+        ] {
+            let mut other = original.clone();
+            change(&mut other);
+            assert!(!other.matches(&LocalVfs, &path, &touched));
+        }
+    }
+
+    #[test]
+    fn verified_move_removes_both_hard_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "data").unwrap();
+        fs::hard_link(root.join("a"), root.join("b")).unwrap();
+        let mut p = plan(root, &["a", "b"], "out", true);
+        p.verify = VerifyMode::Sha256;
+        assert_eq!(run(&p).done.len(), 2);
+    }
+
     #[test]
     fn search_checks_ancestors_again_at_execution() {
         use crate::exclude::{ExclusionRule, ExclusionScope, RuleKind, Target};

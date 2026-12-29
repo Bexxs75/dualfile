@@ -200,12 +200,13 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
 
   // Serialize rechecks so a slow response cannot undo a later rename or undo.
   let pending = Promise.resolve();
-  function reconcile(sources?: readonly string[], rename?: { oldPath: string; newPath: string }, undo = false, onlyTab?: string) {
+  function reconcile(sources?: readonly string[], rename?: { oldPath: string; newPath: string }, cause: "check" | "job" | "undo" = rename ? "job" : "check", onlyTab?: string) {
     if (!Object.keys(get().searches).length) return Promise.resolve();
     if (!onlyTab) {
-      for (const [tab, run] of runs) run.afterLoad.push(() => void reconcile(sources, rename, undo, tab));
+      for (const [tab, run] of runs) run.afterLoad.push(() => void reconcile(sources, rename, cause, tab));
     }
     const roots = sources && new Set(sources);
+    const parents = new Set(sources?.map(p => parentPath(p)));
     function affected(path: string): boolean {
       if (!roots) return true;
       const archive = parseArchivePath(path);
@@ -223,7 +224,7 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
       for (const [path, session] of Object.entries(get().searches)) {
         if (onlyTab && path !== onlyTab) continue;
         const removed = new Map(session.removed);
-        const rows = [...session.entries.filter(e => affected(e.name)), ...(undo ? removed.values() : [])];
+        const rows = [...session.entries.filter(e => affected(e.name) || parents.has(e.name)), ...(cause === "undo" ? removed.values() : [])];
         if (!rows.length) continue;
         const updates = await api.refreshSearchHits(rows.map(e => [renamed(e.name), e.hit!.identity]));
         if (get().searches[path] !== session) continue;
@@ -243,7 +244,7 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
           const hit = { ...entry.hit!, label: baseName(name), dir: parentPath(name) };
           if (update !== true) {
             hit.identity = update.identity;
-            if (name === entry.name) Object.assign(hit, { changed: true, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+            if (cause === "check" && affected(entry.name)) Object.assign(hit, { changed: true, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
           }
           entries.set(name, { ...entry, ...(update === true ? {} : { kind: update.kind, size: update.size, modified: update.modified }), name, hit });
           changed = true;

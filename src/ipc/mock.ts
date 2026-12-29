@@ -3446,7 +3446,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       for (const path of paths) {
         const node = need(path);
         if (!path.startsWith("/") || excludedTree({ root: search.root, path, node, stamp: stamp(node), row: observe(path, parentOf(path), basename(path), node) }, parentOf(path)))
-          throw new CoreError(path, "unsupported");
+          throw new CoreError(path, "excluded");
       }
     },
 

@@ -1043,7 +1043,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
    * uri-list im eigenen Fenster dann als „native Drops“ fest, und das HTML5-drop-Ereignis bleibt aus. Es wird
    * deshalb aus dem nativen Drop nachgereicht: auf das Element unter dem Zeiger. Wie beim HTML-Drop wird Umschalt dort neu abgefragt.
    */
-  let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState; shift: boolean; pending?: boolean } | null = null;
+  let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState; shift: boolean; pending?: boolean; dragNotice?: TranslationKey } | null = null;
   const resetDrop = () => { internal = null; };
   // Capture sees both real and replayed drops before React can end the drag.
   const captureDrop = (event: globalThis.DragEvent) => {
@@ -1168,10 +1168,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
+  function reconcileJob(paths: string[], job: JobStatus) {
+    const done = new Set(job.donePaths);
+    const complete = job.state === "done" && !job.failed.length && !job.skipped.length && !job.warnings.some(w => w.message === "sourceChanged");
+    if (complete) return reconcile(paths, undefined, "job");
+    return Promise.all([reconcile([...done], undefined, "job"), reconcile(paths.filter(p => !done.has(p)))]);
+  }
+
   function trackSources(id: number, sources: string[]) {
     void waitForJob(id).then(job => {
       if (!job) return;
-      void reconcile(sources);
+      void reconcileJob(sources, job);
       if (job.warnings.some(w => w.message === "sourceChanged")) toast(tr("plan.conflict.sourceChanged"), "error");
     });
   }
@@ -1278,7 +1285,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     const job = await waitForJob(id);
     if (!job) return;
-    await reconcile(paths);
+    await reconcileJob(paths, job);
     if (job.panicChanges) return toast(tr("jobs.interrupted"), "error");
     if (job.state === "cancelled") return toast(tr("error.cancelled"));
     if (job.warnings.some(w => w.message === "sourceChanged")) return toast(tr("plan.conflict.sourceChanged"), "error");
@@ -1296,7 +1303,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     try {
       const plan = await (captured.search ? api.planDelete(paths, captured.search) : api.planDelete(paths));
       if (get().dialog || !stillTargets(captured)) return void toast(tr("filters.selectionChanged"), "error");
-      openTargetConfirmation({ kind: "delete", model: deleteDialogModel(plan, paths), plan, reason }, captured);
+      openTargetConfirmation({ kind: "delete", model: deleteDialogModel(plan, captured.search ? paths : undefined), plan, reason }, captured);
     } catch (error) {
       void reconcile(paths);
       fail(error, { path: paths[0] });
@@ -1342,8 +1349,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
 
   async function undo(id?: number): Promise<void> {
-    // Gilt für jeden Auslöser (Taste, Verlauf, Meldung): Rückgängig kann Treffer ändern.
-    if (get().undoBusy || refuseInSearch(get().active)) return;
+    if (get().undoBusy) return;
     const entry = id === undefined ? get().history.find((item) => !item.undone) : get().history.find((item) => item.id === id);
     if (!entry) return toast(tr("toast.nothingToUndo"));
     if (entry.undone) return;
@@ -1364,7 +1370,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         toast(tr("undoError.io"), "error");
       }
     } finally {
-      if (!disposed) await reconcile(undefined, undefined, true);
+      if (!disposed) await reconcile(undefined, undefined, "undo");
       if (!disposed) dispatch({ type: "undoState", patch: { undoBusy: false, undoJob: null } });
     }
   }
@@ -2177,10 +2183,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         }
         await api.dragOutSet(paths, search);
       };
-      void prepare().catch(error => {
-        if (internal !== session) return;
-        void reconcile(paths);
-        toast(tr(error instanceof CoreError && error.kind === "changedSincePlan" ? "plan.conflict.sourceChanged" : "plan.conflict.excluded"), "error");
+      session.dragNotice = "search.dragChecking";
+      void prepare().then(() => { session.dragNotice = undefined; }, error => {
+        if (internal !== session || session.handled || session.ended) return;
+        const kind = error instanceof CoreError ? error.kind : undefined;
+        session.dragNotice = kind === "changedSincePlan" ? "plan.conflict.sourceChanged"
+          : kind === "excluded" ? "plan.conflict.excluded" : "search.dragCheckFailed";
       });
     } else if (paths.length > 0 && !internal.search) void api.dragOutSet(paths).catch(() => {});
     return paths;
@@ -2204,7 +2212,14 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       if (internal && !internal.handled) {
         const session = internal;
         session.ended = drag;
-        later(() => { if (internal === session && !session.handled) resetDrop(); }, 500);
+        // Snapshot readiness at drop time, then allow a late native pane drop to claim it.
+        const notice = session.dragNotice;
+        later(() => {
+          if (internal !== session || session.handled) return;
+          resetDrop();
+          if (notice === "plan.conflict.sourceChanged") void reconcile(session.paths);
+          if (notice) toast(tr(notice), "error");
+        }, 500);
       }
     }
     if (get().drag) dispatch({ type: "drag", drag: null });
@@ -2362,10 +2377,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         // These jobs can also originate in a tool dialog without a pane selection.
         if (isFinished(status.state)) {
           const kind = status.title?.kind;
-          if (kind === "sort" || kind === "sync" || kind === "rename") void reconcile();
+          if (kind === "sort" || kind === "sync" || kind === "rename") void reconcile(undefined, undefined, "job");
           if (kind === "trash" || kind === "dupesTrash") {
             const paths = [...(status.donePaths ?? []), ...status.skipped, ...status.failed.map(e => e.path), ...(status.panicChanges ?? [])];
-            if (paths.length) void reconcile(paths);
+            if (paths.length) void reconcileJob(paths, status);
           }
         }
         if (isFinished(status.state) && status.warnings.some(w => w.message === "webdavFoldersKept")) toast(tr("toast.webdavFoldersKept"));
