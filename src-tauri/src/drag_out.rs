@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct DragOut {
     paths: Mutex<Vec<String>>,
+    generation: Mutex<u64>,
     transfer: Mutex<Transfer>,
 }
 
@@ -72,8 +73,32 @@ fn existing_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
 }
 
 #[tauri::command]
-pub fn drag_out_set(state: tauri::State<'_, Arc<DragOut>>, paths: Vec<String>) {
-    state.set(paths);
+pub async fn drag_out_set(
+    state: tauri::State<'_, Arc<DragOut>>,
+    app: tauri::State<'_, Arc<crate::state::AppState>>,
+    paths: Vec<String>,
+    search: Option<crate::state::SearchSources>,
+) -> Result<(), crate::convert::UiError> {
+    // Clear the previous payload before doing I/O. A late check cannot arm a later drag.
+    let generation = {
+        let mut current = state.generation.lock().unwrap_or_else(|e| e.into_inner());
+        *current += 1;
+        state.set(Vec::new());
+        *current
+    };
+    let paths = if let Some(search) = search {
+        let app = app.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || app.check_drag(&paths, &search).map(|_| paths))
+            .await
+            .map_err(|_| crate::convert::UiError::internal())??
+    } else {
+        paths
+    };
+    let current = state.generation.lock().unwrap_or_else(|e| e.into_inner());
+    if *current == generation {
+        state.set(paths);
+    }
+    Ok(())
 }
 
 /// WebKitGTK can retain the Shift mask from before key release. Query the pointer
@@ -266,6 +291,9 @@ mod linux {
         }
         let _ = window.with_webview(move |webview| {
             let widget: gtk::Widget = webview.inner().clone().upcast();
+            // Wayland: the first motion after an own drop can list no targets; WebKit would latch onto
+            // that and drop nothing. Swallow only this motion (runs before WebKit's handler).
+            widget.connect_drag_motion(|_, context, _, _, _| context.list_targets().is_empty());
             let user = Box::into_raw(Box::new(state)) as gtk::glib::ffi::gpointer;
             // SAFETY: data_get matches the GTK drag-data-get C signature, including the user data argument.
             // The Box<Arc<DragOut>> is intentionally leaked so user data stays valid for the webview's lifetime.

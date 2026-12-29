@@ -32,8 +32,10 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
       const paths = controller.dragStart(w, index);
       if (event.dataTransfer) {
         if (entry.hit) {
-          event.dataTransfer.effectAllowed = "copy";
-          event.dataTransfer.setData("application/x-dualfile-search", "copy");
+          event.dataTransfer.effectAllowed = paths.length ? "copyMove" : "copy";
+          event.dataTransfer.setData("application/x-dualfile-search", "internal");
+          // Only GTK may supply real URIs, after validation.
+          if (paths.length) event.dataTransfer.setData("text/uri-list", DRAG_OUT_PLACEHOLDER);
           return;
         }
         event.dataTransfer.effectAllowed = "copyMove";

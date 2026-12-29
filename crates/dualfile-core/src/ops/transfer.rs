@@ -6,8 +6,10 @@ use std::path::Path;
 
 pub const LIMIT: usize = 20_000;
 
-#[derive(Clone, PartialEq, Eq)]
-struct Stamp {
+pub(super) type Touched = std::collections::HashSet<(u64, u64)>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
     kind: EntryKind,
     size: u64,
     modified: Option<std::time::SystemTime>,
@@ -40,6 +42,23 @@ impl Stamp {
         })
     }
 
+    pub(super) fn inode(&self) -> Option<(u64, u64)> {
+        self.local.map(|(dev, ino, ..)| (dev, ino))
+    }
+
+    // Only successful operations in this job can account for a new ctime.
+    pub(super) fn matches(&self, vfs: &dyn Vfs, path: &VPath, touched: &Touched) -> bool {
+        let Some(mut now) = stamp(vfs, path) else {
+            return false;
+        };
+        if let Some(inode) = self.inode() {
+            if touched.contains(&inode) && now.inode() == Some(inode) {
+                now.local = self.local;
+            }
+        }
+        now == *self
+    }
+
     fn identity(&self, path: &VPath) -> String {
         let data = format!(
             "{path:?}/{:?}/{}/{:?}/{:?}/{:?}",
@@ -58,7 +77,11 @@ pub fn search_identity(path: &VPath, entry: &Entry) -> String {
 }
 
 pub fn matches_search(vfs: &dyn Vfs, path: &VPath, expected: &str) -> bool {
-    stamp(vfs, path).is_some_and(|s| s.identity(path) == expected)
+    search_stamp(vfs, path, expected).is_some()
+}
+
+pub(super) fn search_stamp(vfs: &dyn Vfs, path: &VPath, expected: &str) -> Option<Stamp> {
+    stamp(vfs, path).filter(|s| s.identity(path) == expected)
 }
 
 fn stamp(vfs: &dyn Vfs, path: &VPath) -> Option<Stamp> {
@@ -121,8 +144,116 @@ pub fn below(root: &VPath, source: &VPath) -> bool {
             .all(|p| std::fs::symlink_metadata(root.path().join(p)).is_ok_and(|m| m.is_dir()))
 }
 
+/// External targets have no destination rules. Check the complete selection before
+/// handing any URI to GTK, including descendants an external client could move.
+pub fn check_drag(
+    sv: &dyn Vfs,
+    root: &VPath,
+    paths: &[VPath],
+    scope: &ScanRoot,
+    settings: &ExclusionSettings,
+) -> Result<()> {
+    let set = ExclusionSet::compile(settings, std::slice::from_ref(scope)).0;
+    let mut cache = Ancestors::new(&set);
+    let job = JobHandle::silent();
+    for path in paths {
+        let dir = sv.stat(path)?.kind == EntryKind::Dir;
+        let mut blocked =
+            |p: &VPath, d| search_blocked(root, p, d, scope, sv, &set, settings, &job, &mut cache);
+        if blocked(path, dir)? {
+            return Err(Error::Unsupported("excluded"));
+        }
+        if dir {
+            let scan = scan_names_inner(
+                sv,
+                std::slice::from_ref(path),
+                NameProfile::Standard,
+                NAME_SCAN_LIMITS,
+                &job,
+                false,
+            );
+            if scan.rejected(&job) {
+                return Err(Error::IncompletePlan);
+            }
+            for (folder, children) in scan.dirs {
+                for child in children {
+                    if blocked(
+                        &folder.join(&child.name)?,
+                        child.kind == Some(EntryKind::Dir),
+                    )? {
+                        return Err(Error::Unsupported("excluded"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_blocked(
+    root: &VPath,
+    source: &VPath,
+    is_dir: bool,
+    scope: &ScanRoot,
+    sv: &dyn Vfs,
+    set: &ExclusionSet,
+    settings: &ExclusionSettings,
+    job: &JobHandle,
+    cache: &mut Ancestors,
+) -> Result<bool> {
+    if !below(root, source) {
+        return Err(Error::IncompletePlan);
+    }
+    let base = root.path();
+    let mut dir = root.clone();
+    let mut files = Vec::new();
+    let mut parts = source.path().strip_prefix(base).unwrap().iter().peekable();
+    loop {
+        let rel = dir.path().strip_prefix(base).unwrap();
+        let blocked = cache.blocked.entry(dir.clone()).or_insert_with(|| {
+            let name = if rel.as_os_str().is_empty() {
+                base.file_name().map(Path::new).unwrap_or(rel)
+            } else {
+                rel
+            };
+            if set.entry(scope, name, true).is_some() {
+                return Some(true);
+            }
+            sv.list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
+                .ok()
+                .map(|entries| {
+                    set.marker(&scope.join(rel), entries.iter().map(|e| e.name.as_str()))
+                        .is_some()
+                })
+        });
+        if blocked.ok_or(Error::IncompletePlan)? {
+            return Ok(true);
+        }
+        if settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files) {
+            return Err(Error::IncompletePlan);
+        }
+        let Some(name) = parts.next() else {
+            return Ok(false);
+        };
+        let Some(child) = name.to_str().and_then(|n| dir.join(n).ok()) else {
+            return Err(Error::IncompletePlan);
+        };
+        let folder = parts.peek().is_some() || is_dir;
+        if set.entry(scope, &rel.join(name), folder).is_some()
+            || IgnoreFile::matching(files.iter().map(AsRef::as_ref), child.path(), folder).is_some()
+        {
+            return Ok(true);
+        }
+        if !folder {
+            return Ok(false);
+        }
+        dir = child;
+    }
+}
+
 struct Ancestors {
-    blocked: HashMap<VPath, bool>,
+    blocked: HashMap<VPath, Option<bool>>,
     files: HashMap<std::path::PathBuf, Option<Arc<IgnoreFile>>>,
     tally: ExclusionTally,
 }
@@ -198,9 +329,8 @@ impl Plan {
         let renames = moving && verify == VerifyMode::Off && sv.is_local() && dv.is_local();
         let mounts = renames.then(|| {
             // Links above the entries are legitimate; the mount lookup itself follows none.
-            let parent = std::fs::canonicalize(sources.first()?.parent()?.path()).ok()?;
             let target = std::fs::canonicalize(plan.destination.path()).ok()?;
-            Some((parent, crate::sort::mount_id(&target)?))
+            crate::sort::mount_id(&target)
         });
         let mounts = mounts.flatten();
         let set = ExclusionSet::compile(settings, &plan.roots).0;
@@ -232,14 +362,14 @@ impl Plan {
                 .filter(|s| s.kind != EntryKind::Dir)
                 .map(|s| s.size);
             let same_drive = kind != "dir"
-                && mounts.as_ref().is_some_and(|(parent, mount)| {
+                && mounts.as_ref().is_some_and(|mount| {
                     let device = |s: &Option<Stamp>| s.as_ref()?.local.map(|l| l.0);
                     device(&original).is_some()
                         && device(&original) == device(&plan.parent)
                         && source
-                            .path()
-                            .file_name()
-                            .and_then(|name| crate::sort::entry_mount_id(&parent.join(name)))
+                            .parent()
+                            .and_then(|p| std::fs::canonicalize(p.path()).ok())
+                            .and_then(|parent| crate::sort::entry_mount_id(&parent.join(&name)))
                             == Some(*mount)
                 });
             let mut row = Row {
@@ -270,17 +400,28 @@ impl Plan {
         dv: &dyn Vfs,
         settings: &ExclusionSettings,
     ) -> bool {
-        if self.moving
-            || root.scheme() != Scheme::Local
-            || self.rows.len() != expected.len()
+        if self.rows.len() != expected.len()
             || self.rows.iter().zip(expected).any(|(row, id)| {
-                row.source.scheme() != Scheme::Local
-                    || !below(&root, &row.source)
-                    || row
-                        .original
-                        .as_ref()
-                        .is_none_or(|s| s.identity(&row.source) != *id)
+                row.original
+                    .as_ref()
+                    .is_none_or(|s| s.identity(&row.source) != *id)
             })
+        {
+            return false;
+        }
+        // Server clipboard selections come from one ordinary folder. Keep the
+        // normal parent exclusion checks, with the original stamps bound above.
+        if root.scheme().is_remote() {
+            return self
+                .rows
+                .iter()
+                .all(|row| row.source.parent().as_ref() == Some(&root));
+        }
+        if root.scheme() != Scheme::Local
+            || self
+                .rows
+                .iter()
+                .any(|row| row.source.scheme() != Scheme::Local || !below(&root, &row.source))
         {
             return false;
         }
@@ -312,60 +453,18 @@ impl Plan {
         let Some(root) = &self.search_root else {
             return false;
         };
-        if !below(root, &row.source) {
-            return true;
-        }
-        let base = root.path();
-        let mut dir = root.clone();
-        let mut files = Vec::new();
-        let mut parts = row
-            .source
-            .path()
-            .strip_prefix(base)
-            .unwrap()
-            .iter()
-            .peekable();
-        loop {
-            let rel = dir.path().strip_prefix(base).unwrap();
-            let blocked = cache.blocked.entry(dir.clone()).or_insert_with(|| {
-                let name = if rel.as_os_str().is_empty() {
-                    base.file_name().map(Path::new).unwrap_or(rel)
-                } else {
-                    rel
-                };
-                set.entry(&self.roots[0], name, true).is_some()
-                    || sv
-                        .list_for_name_check(&dir, NAME_SCAN_LIMITS.0, job)
-                        .map_or(true, |entries| {
-                            set.marker(
-                                &self.roots[0].join(rel),
-                                entries.iter().map(|e| e.name.as_str()),
-                            )
-                            .is_some()
-                        })
-            });
-            if *blocked || (settings.use_gitignore && !cache.append_ignore(dir.path(), &mut files))
-            {
-                return true;
-            }
-            let Some(name) = parts.next() else {
-                return false;
-            };
-            let Some(child) = name.to_str().and_then(|n| dir.join(n).ok()) else {
-                return true;
-            };
-            let folder = parts.peek().is_some() || row.kind == "dir";
-            if set.entry(&self.roots[0], &rel.join(name), folder).is_some()
-                || IgnoreFile::matching(files.iter().map(AsRef::as_ref), child.path(), folder)
-                    .is_some()
-            {
-                return true;
-            }
-            if !folder {
-                return false;
-            }
-            dir = child;
-        }
+        search_blocked(
+            root,
+            &row.source,
+            row.kind == "dir",
+            &self.roots[0],
+            sv,
+            set,
+            settings,
+            job,
+            cache,
+        )
+        .unwrap_or(true)
     }
 
     pub fn edit(
@@ -506,6 +605,7 @@ impl Plan {
         settings: &ExclusionSettings,
         job: &JobHandle,
     ) -> OpReport {
+        let mut touched = Touched::new();
         let verify = self.verify;
         let mut report = OpReport {
             reviewed_transfer: true,
@@ -568,7 +668,12 @@ impl Plan {
                 skip(&mut report, "excluded");
                 continue;
             }
-            if stamp(sv, src) != row.original {
+            let unchanged = || {
+                row.original
+                    .as_ref()
+                    .is_some_and(|s| s.matches(sv, src, &touched))
+            };
+            if !unchanged() {
                 skip(&mut report, "sourceChanged");
                 continue;
             }
@@ -607,7 +712,7 @@ impl Plan {
                 skip(&mut report, "excluded");
                 continue;
             }
-            if stamp(sv, src) != row.original {
+            if !unchanged() {
                 skip(&mut report, "sourceChanged");
                 continue;
             }
@@ -624,6 +729,7 @@ impl Plan {
             {
                 match dv.rename(src, &dst, ReplaceMode::NoReplace) {
                     Ok(()) => {
+                        touched.extend(row.original.as_ref().and_then(Stamp::inode));
                         job.record_done(src);
                         job.record_change(&dst);
                         report.renamed_in_place = true;
@@ -678,6 +784,11 @@ impl Plan {
                     proofs: &proofs,
                 };
                 remove_successful_parts(sv, dv, &parts, &checked, &mut part);
+                for path in &part.done {
+                    if let Some(Seen::Local(id)) = proofs.get(path).map(|p| &p.source) {
+                        touched.insert(id.inode());
+                    }
+                }
                 removing = true;
             }
             if self.moving {
@@ -896,6 +1007,41 @@ mod tests {
         )
     }
     #[test]
+    fn touched_links_still_require_the_original_metadata_and_inode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, "data").unwrap();
+        let path = VPath::local(&file).unwrap();
+        let mut original = stamp(&LocalVfs, &path).unwrap();
+        let touched = Touched::from([original.inode().unwrap()]);
+        original.local.as_mut().unwrap().2 -= 1;
+        assert!(!original.matches(&LocalVfs, &path, &Touched::new()));
+        assert!(original.matches(&LocalVfs, &path, &touched));
+        for change in [
+            |s: &mut Stamp| s.size += 1,
+            |s: &mut Stamp| s.modified = None,
+            |s: &mut Stamp| s.kind = EntryKind::Dir,
+            |s: &mut Stamp| s.local.as_mut().unwrap().1 += 1,
+        ] {
+            let mut other = original.clone();
+            change(&mut other);
+            assert!(!other.matches(&LocalVfs, &path, &touched));
+        }
+    }
+
+    #[test]
+    fn verified_move_removes_both_hard_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "data").unwrap();
+        fs::hard_link(root.join("a"), root.join("b")).unwrap();
+        let mut p = plan(root, &["a", "b"], "out", true);
+        p.verify = VerifyMode::Sha256;
+        assert_eq!(run(&p).done.len(), 2);
+    }
+
+    #[test]
     fn search_checks_ancestors_again_at_execution() {
         use crate::exclude::{ExclusionRule, ExclusionScope, RuleKind, Target};
         let tmp = tempfile::tempdir().unwrap();
@@ -1030,16 +1176,30 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = VPath::local(temp.path()).unwrap();
         let roots = [ScanRoot::Other, ScanRoot::local(temp.path())];
-        let p = Plan::new(
+        let source = server.vp("/remote");
+        let ids = [search_identity(&source, &server.stat(&source).unwrap())];
+        let mut p = Plan::new(
             &*server,
             &LocalVfs,
-            &[server.vp("/remote")],
+            &[source],
             root.clone(),
             false,
             VerifyMode::Off,
             NameProfile::Standard,
             (&Default::default(), roots.clone()),
         );
+        let bind = |p: &mut Plan, dir, ids: &[String]| {
+            p.bind_search(
+                server.vp(dir),
+                ids,
+                &*server,
+                &LocalVfs,
+                &Default::default(),
+            )
+        };
+        assert!(!bind(&mut p, "/other", &ids));
+        assert!(!bind(&mut p, "/", &[String::new()]));
+        assert!(bind(&mut p, "/", &ids));
         server.put("/remote", b"new", 2);
         let r = p.run(
             &*server,

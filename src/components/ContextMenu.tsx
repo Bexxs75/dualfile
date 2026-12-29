@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useId, useRef, type KeyboardEvent } from "react";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { formatBytes, type TranslationKey } from "../i18n";
-import { copyBlock, SEARCH_COMMANDS } from "../app/search";
+import { hitWriteBlock, copyBlock, SEARCH_COMMANDS } from "../app/search";
 import { entryLabel } from "../state/fileGroup";
 import { isArchiveName, isArchivePath, isSearchPath, parseRemotePath } from "../state/paths";
 import { activeTabOf, focusedEntry, otherWindow, visibleEntries } from "../app/state";
 
-import { menuShortcut, viewShortcut, type Command } from "../state/keymap";
+import { CLIPBOARD_KEYS, menuShortcut, viewShortcut, type Command } from "../state/keymap";
 
 export function ContextMenu() {
   const state = useAppState(state => state);
@@ -61,10 +61,16 @@ export function ContextMenu() {
   const count = visibleEntries(state, menu.w).filter(e => e.name !== ".." && activeTabOf(state, menu.w).selection.selected.has(e.name)).length;
   const inSearch = isSearchPath(path);
   const archiveReason = readOnly || (entry?.hit && isArchivePath(entry.name)) ? "menu.reason.archive" : undefined;
+  const writeReason = hitWriteBlock(state, menu.w) ?? archiveReason;
   const singleReason = multiple ? "menu.reason.single" : undefined;
   const destinationReason: TranslationKey | undefined = isSearchPath(activeTabOf(state, otherWindow(menu.w)).path) ? "search.noTarget" : !packable ? "menu.reason.destination" : undefined;
   type Item = { text: TranslationKey; action: () => void; reason?: TranslationKey; command?: Command | "pin"; shortcut?: string; danger?: boolean; checked?: boolean; radio?: boolean; search?: boolean };
   const cmd = (text: TranslationKey, command: Command, reason?: TranslationKey): Item => ({ text, command, reason, action: () => controller.command(command) });
+  const clipboardItem = (text: TranslationKey, command: keyof typeof CLIPBOARD_KEYS, reason?: TranslationKey): Item => ({
+    ...cmd(text, command, reason),
+    shortcut: state.settings.externalTools?.some(t => t.shortcut === CLIPBOARD_KEYS[command]) ? "" : undefined,
+  });
+  const paste = clipboardItem("clipboard.paste", "clipboardPaste", inSearch ? "search.noTarget" : readOnly ? "menu.reason.archive" : controller.hasClipboard() ? undefined : "clipboard.empty");
   const sortItem: Item[] = controller.canSort(menu.w)
     ? [{ text: "action.sortRules", command: "sortRules", action: () => controller.openSort(menu.w) }]
     : [];
@@ -79,22 +85,25 @@ export function ContextMenu() {
     [cmd("keys.cmd.selectAll", "selectAll")],
     [cmd("search.again", "refresh"), cmd("search.change", "search")],
   ] : menu.background ? [
+    [paste],
     [{ text: "view.showDetails", radio: true, checked: state.view[menu.w].mode === "details", shortcut: viewShortcut("details", state.settings.language), action: () => controller.setViewMode(menu.w, "details") },
       { text: "view.showThumbs", radio: true, checked: state.view[menu.w].mode === "thumbs", shortcut: viewShortcut("thumbs", state.settings.language), action: () => controller.setViewMode(menu.w, "thumbs") }],
     [cmd("action.newFolder", "makeDir", archiveReason), cmd("action.newFile", "makeFile", archiveReason)],
     [cmd("action.refresh", "refresh"), { ...cmd("menu.view.hidden", "toggleHidden"), checked: state.showHidden }],
     [cmd("keys.cmd.selectAll", "selectAll"), ...sortItem, cmd("action.compareDirs", "compareDirs")],
     [{ text: "space.button", action: () => controller.openTool("usage", path) }, { text: "dupes.title", action: () => controller.openTool("dupes", path) }],
-  ] : parent ? [[cmd("context.open", "open")]] : [
+  ] : parent ? [[cmd("context.open", "open")], ...(controller.hasClipboard() ? [[paste]] : [])] : [
     [cmd("context.open", "open", singleReason), ...(inSearch ? [{ ...cmd("search.showInFolder", "goUp", singleReason), shortcut: tr("search.backspace") }] : [])],
     !multiple && entry?.kind !== "dir" ? [cmd("fkey.f3", "view"), cmd("fkey.f4", "edit", archiveReason)] : [],
-    [cmd(inSearch && archiveReason ? "context.extract" : "action.copy", "copy", copyBlock(state, menu.w) ?? destinationReason), cmd("action.move", "move", archiveReason ?? destinationReason),
+    [clipboardItem("action.copy", "clipboardCopy", copyBlock(state, menu.w) ?? undefined),
+      clipboardItem("clipboard.cut", "clipboardCut", writeReason), paste],
+    [cmd(inSearch && archiveReason ? "context.extract" : "context.copyTo", "copy", copyBlock(state, menu.w) ?? destinationReason), cmd("action.move", "move", writeReason ?? destinationReason),
       ...(packable ? [{ text: "context.pack" as const, command: "pack" as const, action: () => controller.openPack(menu.w) }] : []),
       ...(!readOnly ? [{ text: "context.duplicate" as const, action: () => void controller.duplicate(menu.w) }] : []),
       ...(readOnly ? [{ text: "context.extract" as const, action: () => controller.openTransfer("copy", menu.w), reason: destinationReason }] : []),
       ...(!readOnly && !multiple && entry?.kind === "file" && isArchiveName(entryLabel(entry)) ? [{ text: "context.extract" as const, action: () => void controller.extractArchiveFile(menu.w), reason: destinationReason },
         { text: "context.extractHere" as const, action: () => void controller.extractArchiveFile(menu.w, true) }] : [])],
-    [cmd("action.rename", "rename", archiveReason ?? (multiple ? "menu.reason.multiRename" : undefined)),
+    [cmd("action.rename", "rename", writeReason ?? (multiple ? "menu.reason.multiRename" : undefined)),
       ...sortItem,
       ...(controller.canMultiRename(menu.w) ? [cmd("action.multiRename", "multiRename")] : []),
       ...(controller.diffTargets() ? [cmd("context.compareFiles", "compareFiles")] : [])],
@@ -102,8 +111,8 @@ export function ContextMenu() {
       ...(pinTarget ? [{ text: bookmarks.some(b => b.path === pinTarget) ? "context.unpinPlace" as const : "context.pinPlace" as const, command: "pin" as const,
         action: () => { if (bookmarks.some(b => b.path === pinTarget)) controller.unpinBookmark(pinTarget); else controller.pinBookmarkPath(pinTarget); } }] : []),
       { text: "context.properties", action: () => controller.openProperties(menu.w), reason: singleReason, search: true }],
-    [cmd("action.trash", "trash", archiveReason ?? (parseRemotePath(path) ? "menu.reason.serverTrash" : undefined))],
-    [{ ...cmd("action.deletePermanent", "deletePermanent", archiveReason), danger: true }],
+    [cmd("action.trash", "trash", writeReason ?? (parseRemotePath(path) ? "menu.reason.serverTrash" : undefined))],
+    [{ ...cmd("action.deletePermanent", "deletePermanent", writeReason), danger: true }],
   ];
   const groups = !inSearch || menu.tab !== undefined ? items
     : items.map(group => group.map((item): Item => item.search || SEARCH_COMMANDS.has(item.command ?? "") ? item : { ...item, reason: "search.reasonReadonly" }));

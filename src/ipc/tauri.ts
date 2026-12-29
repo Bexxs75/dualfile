@@ -152,7 +152,7 @@ export function createTauriApi(): DualfileApi {
     dupesSuggest: (id, rule, folder) => call("dupes_suggest", { id, rule, folder }),
     dupesTrash: (id, choices) => call("dupes_trash", { id, choices }),
     dragShift: () => invoke<boolean>("drag_shift"),
-    dragOutSet: (paths) => call("drag_out_set", { paths }),
+    dragOutSet: (paths, search) => call("drag_out_set", { paths, ...(search && { search }) }),
     appCloseNow: () => call("app_close_now"),
     appConfirmClose: () => call("app_confirm_close"),
     answerItemError: (jobId, decision) => call("answer_item_error", { jobId, decision }),
@@ -199,6 +199,8 @@ export function createTauriApi(): DualfileApi {
     cancelFileContent: request => call("cancel_file_content", { request }),
     detectFileKinds: (dir, names) => call("detect_file_kinds", { dir, names }),
     checkNames: (parent, names) => call("check_names", { parent, names }),
+    refreshSearchHits: hits => call("refresh_search_hits", { hits }),
+    clipboardIdentities: sources => call("clipboard_identities", { sources }),
     checkSearchSources: (sources, search) => call("check_search_sources", { sources, search }),
     planTransfer: (sources, destination, moving, search) => call("plan_transfer", { sources, destination, moving, ...(search && { search }) }),
     editTransfer: (token, index, name) => call("edit_transfer", { token, index, name }),
@@ -208,11 +210,11 @@ export function createTauriApi(): DualfileApi {
     // „move“ ist in Rust ein Schlüsselwort.
     move: (sources, destination) => call("move_items", { sources, destination }),
     packArchive: (sources, destination, name, format) => call("pack_archive", { sources, destination, name, format }),
-    trash: (items) => call("trash", { items }),
+    trash: (items, search) => call("trash", { items, ...(search && { search }) }),
     restoreFromTrash: (items) => call("restore_from_trash", { items }),
-    planDelete: (items) => call("plan_delete", { items }),
+    planDelete: (items, search) => call("plan_delete", { items, ...(search && { search }) }),
     deletePermanent: (plan, confirmedToken) => call("delete_permanent", { plan, confirmedToken }),
-    rename: (path, newName) => call("rename", { path, newName }),
+    rename: (path, newName, search) => call("rename", { path, newName, ...(search && { search }) }),
     renameMany: (folder, items) => {
       if (!items.some(item => item.expected)) return call("rename_many", { folder, items });
       return call("rename_many", {

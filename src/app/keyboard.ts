@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { eventToSpec, mapKey, viewKeyCommand, type KeyContext, type Command } from "../state/keymap";
+import { CLIPBOARD_KEYS, eventToSpec, mapKey, viewKeyCommand, type KeyContext, type Command } from "../state/keymap";
 import type { Controller } from "./controller";
 import type { AppStore } from "./controller";
 import { activeTabOf } from "./state";
@@ -38,9 +38,10 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       if (state.closeRequested !== null || state.itemErrors.length > 0 || state.dialog !== null || state.conflicts.length > 0 || state.menu !== null || state.lister !== null || state.compare !== null || state.diff !== null) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const typing = target !== null && (INPUT_TAGS.has(target.tagName) || target.isContentEditable);
-      /** Eigene Werkzeuge kommen nach den festen Tasten; Gedrückthalten startet nicht mehrfach. */
+      const spec = eventToSpec(event);
+      // Eigene Werkzeugtasten gehen der Datei-Zwischenablage vor.
       const runTool = (): boolean => {
-        const spec = typing ? null : eventToSpec(event);
+        if (typing) return false;
         const tool = spec && state.settings.externalTools?.find(t => t.shortcut === spec);
         if (!tool) return false;
         event.preventDefault();
@@ -49,6 +50,11 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       };
       if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       if (target?.closest(".terminal-panel")) return;
+      const command = mapKey(event, typing ? "input" : "list", state.settings.keybindings);
+      if (command && command in CLIPBOARD_KEYS) {
+        if (typing || target?.closest(".quick, .lister, [contenteditable=true]") || window.getSelection()?.toString()) return;
+        if (runTool()) return;
+      }
       if (target?.closest(".sidebar")) {
         const command = mapKey(event, "list", state.settings.keybindings);
         const plainCtrl = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
@@ -124,11 +130,10 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
 
       // Outside the file lists, Tab follows the native order (toolbar and toast buttons).
       if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey && target?.closest("button")) return;
-      const command = mapKey(event, context, state.settings.keybindings);
       if (command) {
         event.preventDefault();
         // Gehaltenes Enter öffnet nur einmal: Es soll kein Programm mehrfach oder im nächsten Ordner starten.
-        if (command === "open" && event.repeat) return;
+        if (event.repeat && (command === "open" || command in CLIPBOARD_KEYS)) return;
         controller.command(command, event.key);
         return;
       }

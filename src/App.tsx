@@ -60,7 +60,7 @@ function Dialogs({ api }: { api: DualfileApi }) {
   const diff = useAppState((state) => state.diff);
   return (
     <>
-      {dialog?.kind === "trashConfirm" ? <Confirmation count={dialog.paths.length} size={0} names={dialog.paths} confirmDefault confirm={() => void controller.confirmTrash()} cancel={() => controller.closeDialog()} /> : null}
+      {dialog?.kind === "trashConfirm" ? <Confirmation count={dialog.paths.length} size={0} names={dialog.paths} showAll={dialog.search} confirmDefault confirm={() => void controller.confirmTrash()} cancel={() => controller.closeDialog()} /> : null}
       {dialog?.kind === "trashPurge" ? <TrashPurgeDialog names={dialog.items.map(item => item.name)} /> : null}
       {dialog?.kind === "thumbCacheClear" ? <ThumbCacheDialog busy={dialog.busy === true} /> : null}
       {dialog?.kind === "placeConfirm" ? <PlaceConfirmDialog dialog={dialog} /> : null}

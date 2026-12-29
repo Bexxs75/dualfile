@@ -13,6 +13,53 @@ fn not_found_search() -> UiError {
 }
 
 impl AppState {
+    /// Null means gone. Keep a row on transient I/O errors, with its old identity.
+    pub fn refresh_search_hits(&self, hits: Vec<(String, String)>) -> Vec<serde_json::Value> {
+        use serde_json::json;
+        hits.into_iter()
+            .map(|(raw, id)| {
+                let Ok(path) = self.path(&raw) else {
+                    return json!(true);
+                };
+                let mut host = &path;
+                while let Some(outer) = host.outer() {
+                    host = outer;
+                }
+                if host.scheme() != super::Scheme::Local {
+                    return json!(true);
+                }
+                if std::fs::symlink_metadata(host.path()).is_err_and(|e| {
+                    matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    )
+                }) {
+                    return json!(null);
+                }
+                let Ok(vfs) = self.vfs(&path) else {
+                    return json!(true);
+                };
+                match vfs.stat(&path) {
+                    Ok(entry) if entry.error.is_none() => {
+                        let identity = dualfile_core::ops::transfer::search_identity(&path, &entry);
+                        if identity == id {
+                            json!(true)
+                        } else {
+                            json!({
+                                "identity": identity,
+                                "kind": crate::convert::kind_name(entry.kind),
+                                "size": entry.size,
+                                "modified": entry.modified.map(crate::convert::millis)
+                            })
+                        }
+                    }
+                    Err(dualfile_core::Error::NotFound(_)) => json!(null),
+                    _ => json!(true),
+                }
+            })
+            .collect()
+    }
+
     /// Starts a search below `root` as a job. The job number is the id of the result:
     /// `search_page` reads it (also while the job still runs it answers `notFound`; the
     /// result appears when the job ends), `search_close` frees it. A cancelled search keeps
@@ -211,6 +258,193 @@ mod tests {
     }
 
     #[test]
+    fn search_jobs_accept_their_own_hard_link_ctime_changes() {
+        for action in ["delete", "move", "trash"] {
+            let f = fixture();
+            f.put("d/one", "content");
+            fs::hard_link(f.p("d/one"), f.p("d/two")).unwrap();
+            let hits = f
+                .state
+                .search_page(f.search("d", &name("*")), 0, 2)
+                .unwrap()
+                .hits;
+            let paths: Vec<_> = hits.iter().map(|h| h.path.clone()).collect();
+            let search = crate::state::SearchSources {
+                root: f.p("d"),
+                identities: hits.into_iter().map(|h| h.identity).collect(),
+            };
+            let id = match action {
+                "delete" => {
+                    let plan = f.state.plan_delete_checked(&paths, Some(&search)).unwrap();
+                    let input = crate::convert::DeletePlanInput { token: plan.token };
+                    f.state.delete_permanent(&input, &input.token).unwrap()
+                }
+                "move" => {
+                    fs::create_dir(f.p("out")).unwrap();
+                    let plan = f
+                        .state
+                        .plan_transfer(&paths, &f.p("out"), true, Some(&search))
+                        .unwrap();
+                    f.state
+                        .run_transfer(plan["token"].as_str().unwrap(), &[0, 1])
+                        .unwrap()
+                }
+                _ => f.state.trash_checked(&paths, Some(&search)).unwrap(),
+            };
+            let report = f.finish(id).report.unwrap();
+            assert_eq!(report.done.len(), 2, "{action}");
+            if action == "trash" {
+                f.state.restore_from_trash(&paths).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn search_writes_refuse_replacements_before_and_after_confirmation() {
+        let f = fixture();
+        f.put("d/a/b/hit", "old");
+        fs::create_dir(f.p("out")).unwrap();
+        let hit = f
+            .state
+            .search_page(f.search("d", &name("hit")), 0, 1)
+            .unwrap()
+            .hits
+            .remove(0);
+        let paths = [hit.path.clone()];
+        let search = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: vec![hit.identity.clone()],
+        };
+        let check = || {
+            f.state
+                .refresh_search_hits(vec![(hit.path.clone(), hit.identity.clone())])
+                .remove(0)
+        };
+        assert_eq!(check(), true);
+        f.state.check_search_sources(&paths, &search).unwrap();
+        f.state.check_drag(&paths, &search).unwrap();
+        let planned = f.state.plan_delete_checked(&paths, Some(&search)).unwrap();
+        let preview = f
+            .state
+            .plan_transfer(&paths, &f.p("out"), true, Some(&search))
+            .unwrap();
+        f.put("replacement", "new");
+        fs::rename(f.p("replacement"), &hit.path).unwrap();
+        assert_ne!(check()["identity"], hit.identity);
+        assert!(f.state.check_search_sources(&paths, &search).is_err());
+        assert!(f.state.check_drag(&paths, &search).is_err());
+        assert!(f.state.plan_delete_checked(&paths, Some(&search)).is_err());
+        assert!(f
+            .state
+            .plan_transfer(&paths, &f.p("out"), true, Some(&search))
+            .is_err());
+        assert!(f
+            .state
+            .rename_checked(&hit.path, "renamed", Some(&search))
+            .is_err());
+        let trash = f
+            .finish(f.state.trash_checked(&paths, Some(&search)).unwrap())
+            .report
+            .unwrap();
+        assert_eq!(trash.warnings[0].1, "sourceChanged");
+        let moved = f
+            .finish(
+                f.state
+                    .run_transfer(preview["token"].as_str().unwrap(), &[0])
+                    .unwrap(),
+            )
+            .report
+            .unwrap();
+        assert_eq!(moved.warnings[0].1, "sourceChanged");
+        let input = crate::convert::DeletePlanInput {
+            token: planned.token,
+        };
+        let deleted = f
+            .finish(f.state.delete_permanent(&input, &input.token).unwrap())
+            .report
+            .unwrap();
+        assert_eq!(deleted.failed.len(), 1);
+        assert_eq!(fs::read_to_string(&hit.path).unwrap(), "new");
+        fs::remove_file(&hit.path).unwrap();
+        assert!(check().is_null());
+    }
+
+    #[test]
+    fn search_delete_checks_the_whole_folder_before_the_first_unlink() {
+        let f = fixture();
+        f.put("d/hit-folder/child", "keep");
+        f.put("d/hit-file", "delete");
+        let page = f
+            .state
+            .search_page(f.search("d", &name("hit-*")), 0, 10)
+            .unwrap();
+        let paths: Vec<_> = page.hits.iter().map(|h| h.path.clone()).collect();
+        let search = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: page.hits.into_iter().map(|h| h.identity).collect(),
+        };
+        let plan = f.state.plan_delete_checked(&paths, Some(&search)).unwrap();
+        f.put("d/hit-folder/new", "new");
+        let input = crate::convert::DeletePlanInput { token: plan.token };
+        let report = f
+            .finish(f.state.delete_permanent(&input, &input.token).unwrap())
+            .report
+            .unwrap();
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(
+            fs::read_to_string(f.p("d/hit-folder/child")).unwrap(),
+            "keep"
+        );
+        assert!(!std::path::Path::new(&f.p("d/hit-file")).exists());
+    }
+
+    #[test]
+    fn drag_checks_ancestors_and_the_contents_of_selected_folders() {
+        let f = fixture();
+        f.put("d/a/b/hit", "x");
+        f.put("d/tree/sub/.git", "x");
+        for name_pattern in ["hit", "tree"] {
+            let hit = f
+                .state
+                .search_page(f.search("d", &name(name_pattern)), 0, 1)
+                .unwrap()
+                .hits
+                .remove(0);
+            let search = crate::state::SearchSources {
+                root: f.p("d"),
+                identities: vec![hit.identity],
+            };
+            f.put("d/a/.git", "x");
+            let paths = [hit.path];
+            f.state.check_search_sources(&paths, &search).unwrap();
+            assert_eq!(
+                f.state.check_drag(&paths, &search).unwrap_err().kind,
+                "excluded"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_stamps_reject_a_replacement_before_paste_and_at_planning() {
+        let f = fixture();
+        f.put("d/item", "old");
+        fs::create_dir(f.p("out")).unwrap();
+        let paths = [f.p("d/item")];
+        let saved = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: f.state.clipboard_identities(&paths).unwrap(),
+        };
+        f.state.check_search_sources(&paths, &saved).unwrap();
+        f.put("replacement", "new");
+        fs::rename(f.p("replacement"), &paths[0]).unwrap();
+        assert!(f.state.check_search_sources(&paths, &saved).is_err());
+        assert!(f
+            .state
+            .plan_transfer(&paths, &f.p("out"), true, Some(&saved))
+            .is_err());
+    }
+
+    #[test]
     fn search_transfer_checks_each_source_and_preserves_same_path_rows() {
         let f = fixture();
         f.put("d/out/a.txt", "a");
@@ -229,7 +463,7 @@ mod tests {
         assert!(f
             .state
             .plan_transfer(&paths, &dest, true, Some(&search))
-            .is_err());
+            .is_ok());
         for _ in 0..2 {
             f.state.check_search_sources(&paths, &search).unwrap();
             let dto = f

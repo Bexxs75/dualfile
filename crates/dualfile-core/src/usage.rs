@@ -27,6 +27,8 @@ pub struct UsageOptions {
     pub max_identities: usize,
     pub max_depth: usize,
     pub one_file_system: bool,
+    /// Known mount points to omit before even reading their metadata.
+    pub skip_mounts: HashSet<PathBuf>,
 }
 impl Default for UsageOptions {
     fn default() -> Self {
@@ -38,6 +40,7 @@ impl Default for UsageOptions {
             max_identities: 1_000_000,
             max_depth: 128,
             one_file_system: true,
+            skip_mounts: HashSet::new(),
         }
     }
 }
@@ -160,6 +163,11 @@ impl Walker<'_> {
         }
         if self.stopped {
             return Some(node);
+        }
+        // The device check below requires stat, which can hang on a dead mount.
+        if depth > 0 && self.opts.skip_mounts.contains(&node.path) {
+            self.note(&node.path, ScanIssue::FileSystemBoundary);
+            return None;
         }
         let meta = match scan_fs::metadata(&node.path) {
             Ok(m) => m,

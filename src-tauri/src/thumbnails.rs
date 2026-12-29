@@ -142,6 +142,8 @@ pub struct ThumbService {
     timeout: Duration,
     #[cfg(test)]
     generated: Option<GeneratedHook>,
+    #[cfg(test)]
+    before_deadline: Option<Mutex<mpsc::Receiver<()>>>,
     gate: ThumbnailGate,
     batches: Mutex<Batches>,
 }
@@ -161,6 +163,8 @@ impl ThumbService {
             timeout: Duration::from_secs(30),
             #[cfg(test)]
             generated: None,
+            #[cfg(test)]
+            before_deadline: None,
             gate: ThumbnailGate::with_limit(limit),
             batches: Mutex::new(Batches::default()),
         }
@@ -323,6 +327,13 @@ impl ThumbService {
             });
         if spawned.is_err() {
             return ThumbResult::status(ThumbStatus::Unreadable);
+        }
+        #[cfg(test)]
+        if let Some(ready) = &self.before_deadline {
+            ready
+                .lock_unpoisoned()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
         }
         let deadline = Instant::now() + self.timeout;
         loop {
@@ -665,11 +676,6 @@ pub(crate) mod tests {
         for cancel in [false, true] {
             let (dir, _) = service();
             let mut s = ThumbService::with_limit(dir.path().join("svg-cache"), 1);
-            s.timeout = if cancel {
-                Duration::from_secs(30)
-            } else {
-                Duration::from_millis(200)
-            };
             let source = dir.path().join("late.svg");
             std::fs::write(&source, br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap();
             let path = VPath::local(source).unwrap();
@@ -681,25 +687,29 @@ pub(crate) mod tests {
                 entered.send(()).unwrap();
                 blocked.lock_unpoisoned().recv().unwrap();
             }));
-            std::thread::scope(|scope| {
-                let request = scope.spawn(|| get(&s, 1, Arc::new(LocalVfs), &path, false));
-                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-                if cancel {
+            let result = if cancel {
+                std::thread::scope(|scope| {
+                    let request = scope.spawn(|| get(&s, 1, Arc::new(LocalVfs), &path, false));
+                    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
                     s.cancel_batch(1);
+                    request.join().unwrap()
+                })
+            } else {
+                s.before_deadline = Some(Mutex::new(waiting));
+                s.timeout = Duration::ZERO;
+                get(&s, 1, Arc::new(LocalVfs), &path, false)
+            };
+            assert_eq!(
+                result.status,
+                if cancel {
+                    ThumbStatus::Cancelled
+                } else {
+                    ThumbStatus::Unreadable
                 }
-                let result = request.join().unwrap();
-                assert_eq!(
-                    result.status,
-                    if cancel {
-                        ThumbStatus::Cancelled
-                    } else {
-                        ThumbStatus::Unreadable
-                    }
-                );
-                assert_eq!(s.cache_info().files, 0);
-                assert_eq!(s.svg_workers.load(Ordering::SeqCst), 1);
-                release.send(()).unwrap();
-            });
+            );
+            assert_eq!(s.cache_info().files, 0);
+            assert_eq!(s.svg_workers.load(Ordering::SeqCst), 1);
+            release.send(()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(2);
             while s.svg_workers.load(Ordering::SeqCst) != 0 {
                 assert!(Instant::now() < deadline);
@@ -707,6 +717,7 @@ pub(crate) mod tests {
             }
             assert_eq!(s.cache_info().files, 0);
             s.generated = None;
+            s.before_deadline = None;
             s.timeout = Duration::from_secs(30);
             assert_eq!(
                 get(&s, 2, Arc::new(LocalVfs), &path, false).status,
@@ -723,7 +734,10 @@ pub(crate) mod tests {
     fn expired_svg_revisions_do_not_restart_and_svg_workers_leave_remote_capacity() {
         let (dir, _) = service();
         let mut s = ThumbService::with_limit(dir.path().join("svg-workers"), 1);
-        s.timeout = Duration::from_millis(100);
+        // Expire only after the worker registered its revision and reached the hook.
+        let (entered, waiting) = mpsc::channel();
+        s.before_deadline = Some(Mutex::new(waiting));
+        s.timeout = Duration::ZERO;
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
         let (release, blocked) = mpsc::channel::<()>();
@@ -731,6 +745,7 @@ pub(crate) mod tests {
         s.generated = Some(Arc::new(move |result| {
             if result.status == ThumbStatus::Ok {
                 observed.fetch_add(1, Ordering::SeqCst);
+                entered.send(()).unwrap();
                 let _ = blocked.lock_unpoisoned().recv();
             }
         }));
@@ -758,6 +773,8 @@ pub(crate) mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), MAX_SVG_WORKERS);
         assert_eq!(s.svg_workers.load(Ordering::SeqCst), MAX_SVG_WORKERS);
         assert_eq!(s.workers.load(Ordering::SeqCst), 0);
+        s.before_deadline = None;
+        s.timeout = Duration::from_secs(30);
         let server = Arc::new(Silent::default());
         let remote = parse_ipc_path("sftp:c1!/other.png").unwrap();
         assert_eq!(

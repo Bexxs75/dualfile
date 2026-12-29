@@ -109,8 +109,8 @@ test("ein Suchergebnis im anderen Fenster liefert einem Werkzeug keine Dateien",
   expect(expand({ program: "make", args: ["%fl"] }, context)).toEqual({ kind: "toolNotLocal", side: "l" });
 });
 
-test("Packen und endgültiges Löschen sind als Knopf im Such-Tab grau, Ansehen, Bearbeiten und Öffnen nicht", async () => {
-  const blocked = ["pack", "deletePermanent", "trash", "move", "rename", "makeDir", "multiRename"], free = ["copy", "view", "edit", "open", "goUp", "selectAll", "search"];
+test("Knöpfe für lokale Treffer sind frei, Packen und Mehrfach-Umbenennen bleiben gesperrt", async () => {
+  const blocked = ["pack", "makeDir", "multiRename"], free = ["deletePermanent", "trash", "move", "rename", "copy", "view", "edit", "open", "goUp", "selectAll", "search"];
   const app = await setup({ settings: { toolbarButtons: [...blocked, ...free].map(id => button(id, `K ${id}`)) } });
   await app.search("notizen*");
   await app.user.click(app.row(0, "notizen.txt"));
@@ -192,18 +192,18 @@ test("gehaltenes Enter im Suchformular öffnet nicht den ersten Treffer; ein neu
   await waitFor(() => expect(app.launched).toHaveBeenCalledTimes(1));
 });
 
-test("Verschieben erreicht aus dem Such-Tab weder Dialog noch Übertragungsplan", async () => {
-  const planned = vi.fn();
-  const app = await setup();
-  vi.spyOn(app.api, "planTransfer").mockImplementation(planned);
+test("F6 und Umschalt+F6 prüfen auch bei gleichem Ordner über den Plan", async () => {
+  const app = await setup({ settings: { transferReview: "never" } });
+  const planned = vi.spyOn(app.api, "planTransfer");
+  const duplicate = vi.spyOn(app.api, "duplicate");
   await app.search("notizen*");
-  await app.user.click(await waitFor(() => app.row(0, "notizen.txt")));
-  for (const key of ["{F6}", "{Shift>}{F6}{/Shift}"]) {
-    const before = app.state().toasts.length;
+  await app.user.click(app.row(0, "notizen.txt"));
+  for (const key of ["{F6}{Enter}", "{Shift>}{F6}{/Shift}"]) {
     await app.user.keyboard(key);
-    expect(app.state().dialog).toBeNull();
-    expect(app.state().toasts).toHaveLength(before + 1);
-    expect(app.lastToast()).toBe(REASON);
+    await waitFor(() => expect(app.state().dialog).toMatchObject({ kind: "transfer", review: { rows: [{ conflict: "samePath" }] } }));
+    await app.user.keyboard("{Escape}");
   }
-  expect(planned).not.toHaveBeenCalled();
+  expect(planned).toHaveBeenCalledTimes(2);
+  expect(planned).toHaveBeenCalledWith([DOCS + "/notizen.txt"], DOCS, true, expect.objectContaining({ root: HOME }));
+  expect(duplicate).not.toHaveBeenCalled();
 });

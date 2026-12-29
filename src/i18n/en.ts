@@ -1043,6 +1043,11 @@ const en: Record<keyof typeof de, string> = {
   "context.properties": "Properties",
 
   // Actions and buttons
+  "context.copyTo": "Copy to …",
+  "clipboard.cut": "Cut",
+  "clipboard.paste": "Paste",
+  "clipboard.limit": "The Dualfile clipboard holds at most 20,000 entries.",
+  "clipboard.empty": "No files on the Dualfile clipboard.",
   "action.copy": "Copy",
   "action.move": "Move",
   "action.rename": "Rename",
@@ -1098,6 +1103,9 @@ const en: Record<keyof typeof de, string> = {
   "search.mixed": "Select results from a single archive or local results only.",
   "search.archiveNames": "Extract archive results with identical names separately.",
   "search.noTarget": "Search results are not a destination folder.",
+  "search.dragChecking": "Still checking the selection. Please drag again.",
+  "search.dragCheckFailed": "Could not check the selection.",
+  "search.changed": "Changed",
   "search.reasonReadonly": "Not available in search results",
   "search.line": "Line {line}",
   "search.quoted": "“{text}”",

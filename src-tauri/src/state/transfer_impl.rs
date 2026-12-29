@@ -47,6 +47,25 @@ pub struct SearchSources {
 }
 
 impl AppState {
+    pub fn clipboard_identities(&self, sources: &[String]) -> Result<Vec<String>, UiError> {
+        if sources.len() > LIMIT {
+            return Err(invalid());
+        }
+        let paths = self.paths(sources)?;
+        let sv = self.source_vfs(&paths)?;
+        paths
+            .iter()
+            .map(|path| {
+                let entry = sv.stat(path)?;
+                let id = ops::transfer::search_identity(path, &entry);
+                if entry.error.is_some() || id.is_empty() {
+                    return Err(invalid());
+                }
+                Ok(id)
+            })
+            .collect()
+    }
+
     pub fn check_search_sources(
         &self,
         sources: &[String],
@@ -79,6 +98,23 @@ impl AppState {
         Ok(())
     }
 
+    pub fn check_drag(&self, sources: &[String], search: &SearchSources) -> Result<(), UiError> {
+        let paths = self.paths(sources)?;
+        let root = self.path(&search.root)?;
+        if root.scheme() != Scheme::Local || paths.iter().any(|p| p.scheme() != Scheme::Local) {
+            return Err(invalid());
+        }
+        self.validate_hits(&paths, search, &LocalVfs)?;
+        ops::transfer::check_drag(
+            &LocalVfs,
+            &root,
+            &paths,
+            &self.exclusion_root(&root),
+            &self.load_core_settings().0.exclusions,
+        )?;
+        self.validate_hits(&paths, search, &LocalVfs)
+    }
+
     pub fn extract_hits(
         &self,
         sources: &[String],
@@ -100,7 +136,7 @@ impl AppState {
         reject_roots(&paths)?;
         reject_archive_writes(&paths)?;
         let parent = if let Some(search) = search {
-            if moving || search.identities.len() != sources.len() || sources.len() > LIMIT {
+            if search.identities.len() != sources.len() || sources.len() > LIMIT {
                 return Err(invalid());
             }
             self.path(&search.root)?

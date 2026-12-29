@@ -75,8 +75,14 @@ describe("Strg-Kombinationen", () => {
     expect(mapKey(k("P", { ctrlKey: true, shiftKey: true }), "input")).toBeNull();
     expect(mapKey(k("P", { ctrlKey: true, shiftKey: true }), "dialog")).toBeNull();
   });
+  it.each([["c", "clipboardCopy"], ["x", "clipboardCut"], ["v", "clipboardPaste"]])("Strg+%s lässt eigene Tasten und Eingaben frei", (key, command) => {
+    const event = k(key, { ctrlKey: true });
+    expect(mapKey(event)).toBe(command);
+    expect(mapKey(event, "input")).toBeNull();
+    expect(mapKey(event, "list", { refresh: `Ctrl+${key.toUpperCase()}` })).toBe("refresh");
+  });
   it("ordnet unbelegte Strg-Kombinationen nicht zu", () => {
-    expect(list("x", { ctrlKey: true })).toBeNull();
+    expect(list("j", { ctrlKey: true })).toBeNull();
     expect(list("F5", { ctrlKey: true })).toBeNull();
     expect(list("Delete", { ctrlKey: true })).toBeNull();
     expect(list("a", { ctrlKey: true, shiftKey: true })).toBeNull();

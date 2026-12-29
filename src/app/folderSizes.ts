@@ -58,6 +58,18 @@ export function createFolderSizes(api: DualfileApi, get: () => AppState, dispatc
     void pump();
   }
 
+  function invalidate(changed: string) {
+    for (const win of get().windows) for (const tab of win.tabs) {
+      if (!tab.folderSizes?.size) continue;
+      for (const name of tab.folderSizes.keys()) {
+        const path = joinPath(tab.path, name);
+        if (changed === path || changed.startsWith(path + "/")) {
+          dispatch({ type: "folderSize", tab: tab.identity, name, value: null });
+        }
+      }
+    }
+  }
+
   function prune() {
     if (queue.length) queue = queue.filter(current);
     if (running && !current(running) && !running.cancelled) {
@@ -65,5 +77,5 @@ export function createFolderSizes(api: DualfileApi, get: () => AppState, dispatc
       void api.cancelFolderSize(running.id).catch(() => {});
     }
   }
-  return { mark, prune, dispose() { disposed = true; prune(); } };
+  return { mark, invalidate, prune, dispose() { disposed = true; prune(); } };
 }

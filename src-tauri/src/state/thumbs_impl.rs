@@ -15,7 +15,7 @@ impl AppState {
         let network = if allow_remote {
             !path.scheme().is_remote() && self.on_network_mount(&path)
         } else {
-            if let Err(status) = local_preview_allowed(&path, || self.preview_mount_table()) {
+            if let Err(status) = local_preview_allowed(&path, || self.preview_mount_table(false)) {
                 return ThumbResult::status(status);
             }
             false
@@ -62,12 +62,12 @@ impl AppState {
             .is_some_and(|table| dualfile_core::thumbs::is_network_location(path, &table))
     }
 
-    pub(super) fn preview_mount_table(&self) -> Option<Arc<str>> {
+    pub(super) fn preview_mount_table(&self, fresh: bool) -> Option<Arc<str>> {
         #[cfg(test)]
         if let Some(table) = self.mount_override.as_ref() {
             return crate::places::complete_mount_table(table).then(|| table.clone());
         }
-        crate::places::thumbnail_mount_table()
+        crate::places::thumbnail_mount_table(fresh)
     }
 
     fn thumb_limits(&self) -> BatchLimits {
@@ -101,6 +101,9 @@ mod tests {
 
     #[test]
     fn thumbnail_mount_check_isolated_from_control_pool() {
+        let _read = crate::mount_guard::CONTROL_READ
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         std::thread::scope(|scope| {
             let mut releases = Vec::new();
             for _ in 0..2 {

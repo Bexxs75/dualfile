@@ -27,7 +27,7 @@ export function ConfirmTransferDialog({ plan, checking }: { plan: OperationPlan;
   // Kopieren in den eigenen Ordner legt eine Kopie mit freiem Namen an (#46); Verschieben dorthin ist sinnlos.
   const duplicates = copy && !plan.search && !plan.extract && current?.sameFolder === true;
   const blocked = checking || current === null || (current.sameFolder && !plan.search && !duplicates) || intoArchive || pending || Boolean(issue);
-  const preview = plan.sources.slice(0, 100);
+  const preview = plan.search ? plan.sources : plan.sources.slice(0, 100);
 
   function submit(event: FormEvent): void {
     event.preventDefault();

@@ -7,6 +7,7 @@ import { formatBytes, formatDate } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { displayPath, oneLine } from "../state/paths";
 import { menuShortcut } from "../state/keymap";
+import { useRightButton } from "./useRightButton";
 import { summary } from "../state/selection";
 import { visibleSort, type SortKey } from "../state/sort";
 import { rowHeights } from "../themes/tokens";
@@ -84,13 +85,14 @@ function Row({ w, index, entry, root, content, selected, current }: { w: WinIdx;
   const language = useLanguage();
   const connections = useAppState(state => state.remoteConnections);
   const interaction = useEntryInteraction(w, index, entry);
+  const tr = useT();
   const hit = entry.hit!;
   const dir = displayPath(hit.dir, connections);
   const date = formatDate(entry.modified, language);
   return <div id={rowId(w, index)} role="row" aria-rowindex={index + 2} aria-selected={selected}
     className={`row tv${entry.kind === "dir" ? " d" : ""}${selected ? " sel" : ""}${current ? " cur" : ""}`} {...interaction}>
     <span role="gridcell" className="fo" title={dir}><bdi>{oneLine(relativeDir(displayPath(root, connections), dir))}</bdi></span>
-    <span role="gridcell" className="n"><EntryIcon entry={{ ...entry, name: hit.label }} /><span className="nm" title={hit.label}><span className="nm-start">{oneLine(hit.label)}</span></span></span>
+    <span role="gridcell" className="n"><EntryIcon entry={{ ...entry, name: hit.label }} /><span className="nm" title={hit.label}><span className="nm-start">{hit.changed && <mark>{tr("search.changed")} </mark>}{oneLine(hit.label)}</span></span></span>
     <span role="gridcell" className="num c-size">{entry.kind === "dir" ? "" : formatBytes(entry.size, language)}</span>
     <span role="gridcell" className="dt c-date" title={date}><span className="long">{date}</span><span className="short">{date.split(/[ ,]/)[0]}</span></span>
     {content ? <span role="gridcell" className="mt" title={hit.excerpt?.trim()}><Match hit={hit} /></span> : null}
@@ -107,6 +109,7 @@ export function SearchList({ w }: { w: WinIdx }) {
   const settings = useAppState(state => state.settings);
   const active = useAppState(state => state.active === w);
   const ref = useRef<HTMLDivElement>(null);
+  const rightButton = useRightButton(w, settings.rightButton === "mark", entries, tab.selection.selected);
   const rowHeight = rowHeights[settings.density] ?? rowHeights.normal;
   const [view, setView] = useState({ top: 0, height: 0 });
   const measure = () => {
@@ -152,7 +155,7 @@ export function SearchList({ w }: { w: WinIdx }) {
   const found = session.entries.length;
   return <>
     {session.note ? <div className="search-note" role="status"><span><strong>{tr("search.incomplete")}.</strong> {tr(session.note)}</span></div> : null}
-    <div ref={ref} className={`list hits${content ? " content" : ""}`} role="grid" tabIndex={0} aria-label={tr("search.results")} aria-multiselectable="true" aria-rowcount={entries.length + 1}
+    <div ref={ref} {...rightButton} className={`list hits${content ? " content" : ""}`} role="grid" tabIndex={0} aria-label={tr("search.results")} aria-multiselectable="true" aria-rowcount={entries.length + 1}
       aria-activedescendant={entries.length ? rowId(w, focus) : undefined} onFocus={() => controller.setActive(w)} onScroll={measure}
       onContextMenu={event => { event.preventDefault(); controller.openContextMenu(w, null, event.clientX, event.clientY); }}>
       <div role="row" className="head tv">{columns.map(column => {

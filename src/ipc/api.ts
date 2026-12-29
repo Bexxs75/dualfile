@@ -163,6 +163,8 @@ export interface DualfileApi extends SystemApi {
   cancelFileContent(request: number): Promise<void>;
   detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
+  refreshSearchHits(hits: [string, string][]): Promise<import("./types").HitUpdate[]>;
+  clipboardIdentities(sources: string[]): Promise<string[]>;
   checkSearchSources(sources: string[], search: import("./types").SearchSources): Promise<void>;
   planTransfer(sources: string[], destination: string, moving: boolean, search?: import("./types").SearchSources): Promise<import("./types").TransferPreview>;
   editTransfer(token: string, index: number, name: string): Promise<import("./types").TransferPreview>;
@@ -178,12 +180,12 @@ export interface DualfileApi extends SystemApi {
    * innerhalb einer Quelle scheitert im Auftrag; Abbruch hinterlässt nichts.
    */
   packArchive(sources: string[], destination: string, name: string, format: PackFormat): Promise<number>;
-  trash(items: string[]): Promise<number>;
+  trash(items: string[], search?: import("./types").SearchSources): Promise<number>;
   restoreFromTrash(items: string[]): Promise<void>;
   /** Endgültiges Löschen ist zweistufig: erst planen, dann mit dem Token bestätigen. */
-  planDelete(items: string[]): Promise<DeletePlan>;
+  planDelete(items: string[], search?: import("./types").SearchSources): Promise<DeletePlan>;
   deletePermanent(plan: DeletePlan, confirmedToken: string): Promise<number>;
-  rename(path: string, newName: string): Promise<{ oldPath: string; newPath: string }>;
+  rename(path: string, newName: string, search?: import("./types").SearchSources): Promise<{ oldPath: string; newPath: string }>;
   /**
    * Benennt mehrere Einträge EINES Ordners um (Auftrag, Auftragsnummer). Der Kern prüft alles
    * erneut: Namen, doppelte Ziele und Kollisionen mit nicht umbenannten Einträgen lehnen den
@@ -228,7 +230,7 @@ export interface DualfileApi extends SystemApi {
   /** Aktueller Umschalt-Zustand am Zeiger, unabhängig von WebKit. */
   dragShift(): boolean | Promise<boolean>;
   /** Meldet die lokalen Pfade des laufenden Drags (leer = keiner) für den Drag in andere Programme. */
-  dragOutSet(paths: string[]): Promise<void>;
+  dragOutSet(paths: string[], search?: import("./types").SearchSources): Promise<void>;
   appCloseNow(): Promise<void>;
   appConfirmClose(): Promise<void>;
   answerItemError(jobId: number, decision: import("./types").ItemErrorDecision): Promise<void>;

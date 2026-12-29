@@ -2767,16 +2767,46 @@ pub fn trash_items_checked(
     job: &JobHandle,
     check: &mut dyn FnMut(&VPath) -> Option<String>,
 ) -> OpReport {
+    trash_with_search(v, items, job, check, None)
+}
+
+pub fn trash_with_search(
+    v: &dyn Vfs,
+    items: &[VPath],
+    job: &JobHandle,
+    check: &mut dyn FnMut(&VPath) -> Option<String>,
+    search: Option<&(VPath, Vec<String>)>,
+) -> OpReport {
     if v.is_read_only() {
         return reject_read_only(items, job);
     }
     let mut r = OpReport::default();
-    for p in items {
+    // Bind opaque identities before the first trash operation changes link counts.
+    let mut originals = Vec::new();
+    if let Some((root, ids)) = search {
+        for (path, id) in items.iter().zip(ids) {
+            if job.checkpoint() {
+                r.cancelled = true;
+                return r;
+            }
+            originals.push(if transfer::below(root, path) {
+                transfer::search_stamp(v, path, id)
+            } else {
+                None
+            });
+        }
+    }
+    let mut touched = transfer::Touched::new();
+    for (i, p) in items.iter().enumerate() {
         if job.checkpoint() {
             r.cancelled = true;
             break;
         }
-        if let Some(reason) = check(p) {
+        let original = originals.get(i).and_then(Option::as_ref);
+        let changed = search.is_some_and(|(root, _)| {
+            !transfer::below(root, p) || !original.is_some_and(|s| s.matches(v, p, &touched))
+        });
+        if let Some(reason) = changed.then(|| "sourceChanged".into()).or_else(|| check(p)) {
             r.skipped.push(p.clone());
             r.warnings.push((p.clone(), reason));
             continue;
@@ -2787,6 +2817,7 @@ pub fn trash_items_checked(
                 break;
             }
             Ok(identity) => {
+                touched.extend(original.and_then(transfer::Stamp::inode));
                 job.record_done(p);
                 if let Some(id) = identity {
                     r.trashed.insert(p.clone(), id);
@@ -2965,6 +2996,10 @@ pub struct DeletePlan {
     /// is never executed.
     pub incomplete: bool,
     entries: Vec<PlannedEntry>,
+    // Preorder ranges let us check a selected directory before removing its
+    // first child. Our own unlinks then change the directory timestamp.
+    sources: Vec<(usize, Option<transfer::Stamp>)>,
+    search_root: Option<VPath>,
 }
 pub fn plan_delete(v: &dyn Vfs, items: &[VPath]) -> DeletePlan {
     plan_delete_cancellable(v, items, &JobHandle::silent())
@@ -2996,6 +3031,8 @@ fn plan_delete_limited(
             .map(|(scheme, id)| (scheme, id.to_owned())),
         incomplete: false,
         entries: Vec::new(),
+        sources: Vec::new(),
+        search_root: None,
     };
     // Own stack instead of recursion. Parents are recorded before their children, so the
     // reversed list removes children first.
@@ -3032,6 +3069,9 @@ fn plan_delete_limited(
         if p.first_names.len() < 5 {
             p.first_names.push(e.name.clone());
         }
+        if depth == 0 {
+            p.sources.push((p.entries.len(), None));
+        }
         p.entries.push(PlannedEntry {
             path: path.clone(),
             id,
@@ -3065,6 +3105,31 @@ fn plan_delete_limited(
     }
     p
 }
+impl DeletePlan {
+    pub fn bind_search(
+        &mut self,
+        v: &dyn Vfs,
+        root: VPath,
+        paths: &[VPath],
+        ids: &[String],
+    ) -> Result<()> {
+        if self.sources.len() != ids.len() || paths.len() != ids.len() {
+            return Err(Error::IncompletePlan);
+        }
+        for (((start, expected), path), id) in self.sources.iter_mut().zip(paths).zip(ids) {
+            if self.entries[*start].path != *path || !transfer::below(&root, path) {
+                return Err(Error::ChangedSincePlan(path.path().into()));
+            }
+            *expected = Some(
+                transfer::search_stamp(v, path, id)
+                    .ok_or_else(|| Error::ChangedSincePlan(path.path().into()))?,
+            );
+        }
+        self.search_root = Some(root);
+        Ok(())
+    }
+}
+
 pub fn delete_permanent(
     v: &dyn Vfs,
     plan: &DeletePlan,
@@ -3111,41 +3176,67 @@ pub fn delete_permanent(
         r.failed.push((first(), Error::IncompletePlan));
         return r;
     }
-    for entry in plan.entries.iter().rev() {
-        if job.checkpoint() {
-            r.cancelled = true;
-            break;
-        }
-        let p = &entry.path;
-        // Only what was confirmed may go: same type, same inode, same parent folder.
-        // Folders are removed with rmdir semantics, so content that appeared after the
-        // plan makes the folder fail as "not empty" and stays; nothing is ever deleted
-        // recursively here. Remaining window: between this lstat and the unlink another
-        // process can still swap the entry (path-based Vfs API, no handle on the parent).
-        let unchanged = current_id(v, p, None).is_some_and(|now| now == entry.id)
-            && match entry.parent {
-                Some(parent) => p
-                    .path()
-                    .parent()
-                    .and_then(|d| file_id(d).ok())
-                    .is_some_and(|now| now == parent),
-                None => true,
-            };
-        if !unchanged {
-            failed(
-                &mut r,
-                p,
-                Error::ChangedSincePlan(p.path().to_path_buf()),
-                job,
-            );
-            continue;
-        }
-        match v.remove_permanent(p) {
-            Ok(()) => {
-                job.record_done(p);
-                r.done.push(p.clone());
+    let mut touched = transfer::Touched::new();
+    let mut end = plan.entries.len();
+    for (start, expected) in plan.sources.iter().rev() {
+        let group = &plan.entries[*start..end];
+        end = *start;
+        let source = &group[0].path;
+        for (index, entry) in group.iter().rev().enumerate() {
+            if job.checkpoint() {
+                r.cancelled = true;
+                return r;
             }
-            Err(e) => failed(&mut r, p, e, job),
+            if index == 0
+                && plan.search_root.as_ref().is_some_and(|root| {
+                    !transfer::below(root, source)
+                        || !expected
+                            .as_ref()
+                            .is_some_and(|id| id.matches(v, source, &touched))
+                })
+            {
+                failed(
+                    &mut r,
+                    source,
+                    Error::ChangedSincePlan(source.path().into()),
+                    job,
+                );
+                break;
+            }
+            let p = &entry.path;
+            // Only what was confirmed may go: same type, same inode, same parent folder.
+            // Folders are removed with rmdir semantics, so content that appeared after the
+            // plan makes the folder fail as "not empty" and stays; nothing is ever deleted
+            // recursively here. Remaining window: between this lstat and the unlink another
+            // process can still swap the entry (path-based Vfs API, no handle on the parent).
+            let unchanged = current_id(v, p, None).is_some_and(|now| now == entry.id)
+                && match entry.parent {
+                    Some(parent) => p
+                        .path()
+                        .parent()
+                        .and_then(|d| file_id(d).ok())
+                        .is_some_and(|now| now == parent),
+                    None => true,
+                };
+            if !unchanged {
+                failed(
+                    &mut r,
+                    p,
+                    Error::ChangedSincePlan(p.path().to_path_buf()),
+                    job,
+                );
+                continue;
+            }
+            match v.remove_permanent(p) {
+                Ok(()) => {
+                    if plan.search_root.is_some() && v.is_local() {
+                        touched.insert(entry.id.inode);
+                    }
+                    job.record_done(p);
+                    r.done.push(p.clone());
+                }
+                Err(e) => failed(&mut r, p, e, job),
+            }
         }
     }
     r

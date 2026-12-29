@@ -1,7 +1,8 @@
 import { useRef, type KeyboardEvent } from "react";
-import { useController, useLanguage, useT } from "../../app/context";
+import { useAppState, useController, useLanguage, useT } from "../../app/context";
 import { formatBytes } from "../../i18n";
 import type { DeleteDialogModel } from "../../state/operations";
+import { baseName, displayPath } from "../../state/paths";
 import { Modal } from "../Modal";
 import { selectText } from "./selectText";
 
@@ -13,6 +14,7 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
   const textRegion = useRef<HTMLDivElement>(null);
   const confirmedToken = useRef<string | null>(null);
   const controller = useController();
+  const connections = useAppState(state => state.remoteConnections);
   const tr = useT();
   const language = useLanguage();
   const counts = [
@@ -68,9 +70,9 @@ export function DeleteDialog({ model, reason }: { model: DeleteDialogModel; reas
       </p>
       <p className="muted">{tr("dialog.delete.total", { size: formatBytes(model.bytes, language) })}</p>
       <ul className="names">
-        {model.firstNames.map((name) => (
-          <li key={name}>{name}</li>
-        ))}
+        {model.sources ? model.sources.map(path => (
+          <li key={path}><bdi>{displayPath(path, connections).slice(0, -baseName(path).length)}<strong>{baseName(path)}</strong></bdi></li>
+        )) : model.firstNames.map(name => <li key={name}>{name}</li>)}
         {model.moreCount > 0 ? <li>{tr("dialog.delete.more", { count: model.moreCount })}</li> : null}
       </ul>
       <p className="field-error">{tr(model.warningKey)}</p>

@@ -5,25 +5,40 @@ import { CoreError, type DualfileApi } from "../ipc/api";
 import { MAX_SEARCH_PAGE, type Entry, type JobStatus, type SearchHit, type SearchOptions, type SearchSummary } from "../ipc/types";
 import type { TranslationKey, TranslationParams } from "../i18n";
 import type { Command } from "../state/keymap";
-import { baseName, isSearchPath, isTrashPath, parentPath, parseRemotePath } from "../state/paths";
+import { formatArchivePath, parseArchivePath, baseName, isSearchPath, isTrashPath, parentPath, parseRemotePath } from "../state/paths";
 import * as tabs from "../state/tabs";
 import { selectedSources } from "../state/selection";
+import { writeBlock } from "../state/availability";
 import { searchCopyBlock } from "../state/operations";
 import { activeTabOf, visibleEntries, type Action, type AppState, type SearchSession, type WinIdx } from "./state";
 
 /**
- * Befehle, die in einem Such-Tab laufen: ansehen, markieren und alles, was die Treffer nicht
- * berührt. Alles Übrige ist gesperrt, neue Befehle also von selbst, bis sie hier stehen.
+ * Nur freigegebene Befehle laufen im Such-Tab. Bei Schreibzugriffen entscheidet
+ * zusätzlich die konkrete Auswahl und der Kern prüft die Kennungen.
  */
 export const SEARCH_COMMANDS: ReadonlySet<string> = new Set<Command>([
   "moveUp", "moveDown", "moveLeft", "moveRight", "extendLeft", "extendRight", "home", "end", "pageUp", "pageDown",
   "extendUp", "extendDown", "extendHome", "extendEnd", "extendPageUp", "extendPageDown",
   "toggleSelection", "selectByPattern", "deselectByPattern", "invertSelection", "selectAll", "escape",
-  "copy", "reviewCopy", "open", "goUp", "view", "edit", "quickView", "widePane", "compareFiles", "refresh", "search",
+  "clipboardCopy", "clipboardCut", "rename", "move", "reviewMove", "trash", "deletePermanent", "copy", "reviewCopy", "open", "goUp", "view", "edit", "quickView", "widePane", "compareFiles", "refresh", "search",
   "newTab", "closeTab", "nextTab", "prevTab", "switchPane", "swapPanes", "toggleHidden", "terminal",
   "toggleSidebar", "toggleSidebarIcons", "focusSidebar",
   "bookmark1", "bookmark2", "bookmark3", "bookmark4", "bookmark5", "bookmark6", "bookmark7", "bookmark8", "bookmark9",
 ]);
+
+export function hitWriteBlock(state: AppState, w: WinIdx): TranslationKey | null {
+  const { path, selection } = activeTabOf(state, w);
+  if (!isSearchPath(path)) return null;
+  const chosen = selectedSources({ path, ...selection, entries: visibleEntries(state, w) });
+  if (!state.searches[path] || chosen.some(e => !e.hit?.identity)) return "plan.conflict.sourceChanged";
+  const mixed = searchCopyBlock(chosen);
+  if (mixed) return mixed;
+  for (const entry of chosen) {
+    const reason = writeBlock(state, entry.name);
+    if (reason) return reason;
+  }
+  return null;
+}
 
 export function copyBlock(state: AppState, w: WinIdx): TranslationKey | null {
   const { path, selection } = activeTabOf(state, w);
@@ -56,6 +71,8 @@ const toEntry = ({ identity, path, kind, size, modified, line, excerpt, matchSta
 });
 
 interface SearchRun {
+  // A page may already contain old paths when another job finishes.
+  afterLoad: (() => void)[];
   /** Der Kern hat die Suche angenommen (Muster gültig, Platz frei). */
   started: Promise<number>;
   result: Promise<{ hits: SearchHit[]; summary: SearchSummary | null }>;
@@ -113,7 +130,7 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     };
     const result = load();
     result.catch(() => {}); // gemeldet wird in `follow` bzw. über `started`
-    return { started, result, cancel: () => { if (cancelled) return; cancelled = true; if (job !== null) stop(job); } };
+    return { started, result, afterLoad: [], cancel: () => { if (cancelled) return; cancelled = true; if (job !== null) stop(job); } };
   }
 
   function put(path: string, session: SearchSession): void {
@@ -137,6 +154,7 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     if (runs.get(path) !== mine) return;
     runs.delete(path);
     put(path, next);
+    for (const recheck of mine.afterLoad) recheck();
   }
 
   /** Startet aus dem offenen Dialog; Rückgabe: Meldung für den Dialog oder null. `from`: Ergebnis in diesem Tab ersetzen. */
@@ -180,5 +198,62 @@ export function createSearchFeature({ api, get, dispatch, waitForJob, describeEr
     }
   }
 
-  return { startSearch, searchAgain, cancelSearch, openSearch, dropClosedSearches };
+  // Serialize rechecks so a slow response cannot undo a later rename or undo.
+  let pending = Promise.resolve();
+  function reconcile(sources?: readonly string[], rename?: { oldPath: string; newPath: string }, cause: "check" | "job" | "undo" = rename ? "job" : "check", onlyTab?: string) {
+    if (!Object.keys(get().searches).length) return Promise.resolve();
+    if (!onlyTab) {
+      for (const [tab, run] of runs) run.afterLoad.push(() => void reconcile(sources, rename, cause, tab));
+    }
+    const roots = sources && new Set(sources);
+    const parents = new Set(sources?.map(p => parentPath(p)));
+    function affected(path: string): boolean {
+      if (!roots) return true;
+      const archive = parseArchivePath(path);
+      if (archive && affected(archive.outer)) return true;
+      for (let p = path; p; p = p.slice(0, Math.max(0, p.lastIndexOf("/")))) if (roots.has(p)) return true;
+      return false;
+    }
+    function renamed(path: string): string {
+      if (!rename) return path;
+      const archive = parseArchivePath(path);
+      if (archive) return formatArchivePath(renamed(archive.outer), archive.inner);
+      return path === rename.oldPath || path.startsWith(rename.oldPath + "/") ? rename.newPath + path.slice(rename.oldPath.length) : path;
+    }
+    pending = pending.then(async () => {
+      for (const [path, session] of Object.entries(get().searches)) {
+        if (onlyTab && path !== onlyTab) continue;
+        const removed = new Map(session.removed);
+        const rows = [...session.entries.filter(e => affected(e.name) || parents.has(e.name)), ...(cause === "undo" ? removed.values() : [])];
+        if (!rows.length) continue;
+        const updates = await api.refreshSearchHits(rows.map(e => [renamed(e.name), e.hit!.identity]));
+        if (get().searches[path] !== session) continue;
+        const entries = new Map(session.entries.map(e => [e.name, e]));
+        let changed = false;
+        rows.forEach((entry, i) => {
+          const update = updates[i];
+          const name = renamed(entry.name);
+          if (update === undefined || (update === true && name === entry.name && entries.has(name))) return;
+          if (update === null || name !== entry.name) {
+            entries.delete(entry.name);
+            removed.set(entry.name, entry);
+            changed = true;
+            if (update === null) return;
+          }
+          removed.delete(name);
+          const hit = { ...entry.hit!, label: baseName(name), dir: parentPath(name) };
+          if (update !== true) {
+            hit.identity = update.identity;
+            if (cause === "check" && affected(entry.name)) Object.assign(hit, { changed: true, line: null, excerpt: null, matchStart: 0, matchLen: 0 });
+          }
+          entries.set(name, { ...entry, ...(update === true ? {} : { kind: update.kind, size: update.size, modified: update.modified }), name, hit });
+          changed = true;
+        });
+        if (changed) put(path, { ...session, root: renamed(session.root), entries: [...entries.values()], removed });
+      }
+    }).catch(error => toast(describeError(error)));
+    return pending;
+  }
+
+  return { startSearch, searchAgain, cancelSearch, openSearch, dropClosedSearches, reconcile };
 }

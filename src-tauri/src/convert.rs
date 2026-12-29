@@ -187,6 +187,7 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::MaybeSameEntry => "maybeSameEntry",
         Error::Disconnected => "disconnected",
         Error::Cancelled => "cancelled",
+        Error::Unsupported("excluded") => "excluded",
         Error::Unsupported("trashPurgeFailed") => "trashPurgeFailed",
         Error::Unsupported(message)
             if *message == dualfile_core::archive::MSG_READ_ONLY

@@ -5,6 +5,20 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
+### Added
+
+- Copy, cut and paste files within Dualfile using Ctrl+C, Ctrl+X and Ctrl+V or the context menu. You can copy or cut search results and paste them into a writable folder.
+- You can rename, move, trash and permanently delete local search results, or drag them to another application. Dualfile checks for replacements and marks changed results.
+
+### Fixed
+
+- Search results now respect the right mouse button setting for selecting files.
+- On Wayland, every second drag and drop inside Dualfile had no effect.
+- Folder sizes measured with Space skip nested mounts and show a lower bound, so an unreachable share no longer blocks the measurement.
+- Dualfile clears a measured folder size when its own operations change a subfolder, even several levels down.
+
 ## [0.10.2] - 2026-12-29
 
 ### Changed

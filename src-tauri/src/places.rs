@@ -189,8 +189,26 @@ fn thumbnail_mount_cache() -> &'static Mutex<ThumbnailMountCache> {
     CACHE.get_or_init(Mutex::default)
 }
 
-/// Thumbnail reads without remote permission require a current classification.
-pub(crate) fn thumbnail_mount_table() -> Option<Arc<str>> {
+fn read_mountinfo() -> Option<String> {
+    let mut table = String::new();
+    std::fs::File::open("/proc/self/mountinfo")
+        .ok()?
+        .take(THUMB_MOUNT_LIMIT)
+        .read_to_string(&mut table)
+        .ok()?;
+    Some(table)
+}
+
+/// A folder walk needs a fresh snapshot even if previews recently populated the cache.
+pub(crate) fn thumbnail_mount_table(fresh: bool) -> Option<Arc<str>> {
+    static POOL: OnceLock<places_pool::Pool> = OnceLock::new();
+    let pool = POOL.get_or_init(|| places_pool::Pool::new(1));
+    if fresh {
+        return pool
+            .run(Duration::from_secs(1), read_mountinfo)?
+            .filter(|table| complete_mount_table(table))
+            .map(Arc::from);
+    }
     let cache = thumbnail_mount_cache();
     let cached = || {
         cache
@@ -202,29 +220,23 @@ pub(crate) fn thumbnail_mount_table() -> Option<Arc<str>> {
         return Some(table);
     }
 
-    static POOL: OnceLock<places_pool::Pool> = OnceLock::new();
-    POOL.get_or_init(|| places_pool::Pool::new(1))
-        .run_keyed_wait("thumbnail-mountinfo".into(), Duration::from_secs(1), || {
-            let cache = thumbnail_mount_cache();
-            let read_at = Instant::now();
-            let generation = {
-                let snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
-                if snapshot.get(read_at).is_some() {
-                    return;
-                }
-                snapshot.generation
-            };
-            let mut table = String::new();
-            if std::fs::File::open("/proc/self/mountinfo")
-                .and_then(|file| file.take(THUMB_MOUNT_LIMIT).read_to_string(&mut table))
-                .is_ok()
-            {
-                cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .store(generation, read_at, table);
+    pool.run_keyed_wait("thumbnail-mountinfo".into(), Duration::from_secs(1), || {
+        let cache = thumbnail_mount_cache();
+        let read_at = Instant::now();
+        let generation = {
+            let snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if snapshot.get(read_at).is_some() {
+                return;
             }
-        });
+            snapshot.generation
+        };
+        if let Some(table) = read_mountinfo() {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .store(generation, read_at, table);
+        }
+    });
     cached()
 }
 
