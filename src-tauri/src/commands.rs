@@ -10,8 +10,8 @@ use crate::connections::{
 };
 use crate::convert::{
     ConflictAnswerDto, DeletePlanDto, DeletePlanInput, DirectionDto, FileInfoDto, JobStatusDto,
-    ListingDto, LoadedSettingsDto, PackFormatDto, RenameDto, RenameExpectedDto, RenameItemDto,
-    SearchResultDto, SettingsDto, UiError,
+    ListingDto, LoadOutcomeDto, LoadedSettingsDto, PackFormatDto, RenameDto, RenameExpectedDto,
+    RenameItemDto, SearchResultDto, SettingsDto, UiError,
 };
 use crate::plugins::{PluginColumnValuesDto, PluginInfoDto, PluginPreviewDto};
 use crate::regex_tools::{self, RegexResultDto};
@@ -365,8 +365,22 @@ pub async fn discard_interrupted_move(
 }
 
 #[tauri::command]
-pub async fn load_settings(state: Shared<'_>) -> Result<LoadedSettingsDto, UiError> {
-    run(state, |s| Ok(s.load_settings())).await
+pub async fn load_settings(
+    window: tauri::Window,
+    state: Shared<'_>,
+) -> Result<LoadedSettingsDto, UiError> {
+    let mut loaded = run(state, |s| Ok(s.load_settings())).await?;
+    if loaded.outcome == LoadOutcomeDto::Fresh {
+        follow_system_on_first_start(&mut loaded, window.theme().ok());
+    }
+    Ok(loaded)
+}
+
+/// Only without a settings file: a stored theme is the user's choice and stays.
+fn follow_system_on_first_start(loaded: &mut LoadedSettingsDto, system: Option<tauri::Theme>) {
+    if loaded.outcome == LoadOutcomeDto::Fresh && system == Some(tauri::Theme::Light) {
+        loaded.settings.theme = "weiss".into();
+    }
 }
 
 #[tauri::command]
@@ -1404,4 +1418,29 @@ pub async fn run_transfer(
     indices: Vec<usize>,
 ) -> Result<u64, UiError> {
     run(state, move |s| s.run_transfer(&token, &indices)).await
+}
+
+#[cfg(test)]
+mod first_start_theme_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_first_start_on_a_light_system_changes_the_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let (defaults, _) = dualfile_core::settings::load(dir.path());
+        let theme = |outcome, system| {
+            let mut loaded = LoadedSettingsDto {
+                interrupted_moves: Vec::new(),
+                settings: SettingsDto::from(&defaults),
+                outcome,
+            };
+            follow_system_on_first_start(&mut loaded, system);
+            loaded.settings.theme
+        };
+        let (light, dark) = (Some(tauri::Theme::Light), Some(tauri::Theme::Dark));
+        assert_eq!(theme(LoadOutcomeDto::Fresh, light), "weiss");
+        assert_eq!(theme(LoadOutcomeDto::Fresh, dark), "schiefer");
+        assert_eq!(theme(LoadOutcomeDto::Fresh, None), "schiefer");
+        assert_eq!(theme(LoadOutcomeDto::Loaded, light), "schiefer");
+    }
 }

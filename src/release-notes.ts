@@ -4,6 +4,25 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.10.2": {
+    date: "2026-12-29",
+    de: {
+      new: [],
+      improved: [
+        "Beim ersten Start nimmt Dualfile das helle Design „Weiß“, wenn dein System nicht auf dunkel steht. Ein bereits genutztes Design bleibt.",
+        "Das AppImage enthält Update-Informationen, damit AppImageUpdate und ähnliche Werkzeuge es aktualisieren können.",
+      ],
+      fixed: [],
+    },
+    en: {
+      new: [],
+      improved: [
+        "On the first start, Dualfile uses the light theme \"White\" if your system is not set to dark. A theme you already use stays as it is.",
+        "The AppImage contains update information, so AppImageUpdate and similar tools can update it.",
+      ],
+      fixed: [],
+    },
+  },
   "0.10.1": {
     date: "2026-12-29",
     de: {

@@ -157,6 +157,7 @@ jobs:
           path: |
             ${{ env.OUTPUT_DIR }}/*.AppImage
             ${{ env.OUTPUT_DIR }}/*.AppImage.sig
+            ${{ env.OUTPUT_DIR }}/*.AppImage.zsync
             ${{ env.OUTPUT_DIR }}/*.tar.gz
 
   assemble:

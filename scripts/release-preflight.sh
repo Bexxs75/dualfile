@@ -91,7 +91,7 @@ if [ "$MODE" = draft ]; then
   release_run_ok
   names=$(gh release view "v$V" --repo "$REPO" --json assets -q '.assets[].name' 2>/dev/null)
   for a in x86_64 aarch64; do
-    for ext in AppImage AppImage.sig tar.gz; do
+    for ext in AppImage AppImage.sig AppImage.zsync tar.gz; do
       grep -qx "Dualfile-$V-$a.$ext" <<<"$names" && ok "Paket Dualfile-$V-$a.$ext" || bad "Paket Dualfile-$V-$a.$ext fehlt"
     done
   done

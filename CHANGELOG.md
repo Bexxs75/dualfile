@@ -5,6 +5,13 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-29
+
+### Changed
+
+- On the first start, Dualfile uses the light theme "White" if your system is not set to dark. A theme you already use stays as it is.
+- The AppImage contains update information, so AppImageUpdate and similar tools can update it.
+
 ## [0.10.1] - 2026-12-29
 
 ### Changed
