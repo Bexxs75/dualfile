@@ -1046,6 +1046,7 @@ const en: Record<keyof typeof de, string> = {
   "context.copyTo": "Copy to …",
   "clipboard.cut": "Cut",
   "clipboard.paste": "Paste",
+  "clipboard.limit": "The Dualfile clipboard holds at most 20,000 entries.",
   "clipboard.empty": "No files on the Dualfile clipboard.",
   "action.copy": "Copy",
   "action.move": "Move",

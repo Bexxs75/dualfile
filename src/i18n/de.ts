@@ -1042,6 +1042,7 @@ const de = {
   "context.copyTo": "Kopieren nach …",
   "clipboard.cut": "Ausschneiden",
   "clipboard.paste": "Einfügen",
+  "clipboard.limit": "Die Dualfile-Zwischenablage fasst höchstens 20.000 Einträge.",
   "clipboard.empty": "Keine Dateien in der Dualfile-Zwischenablage.",
   "action.copy": "Kopieren",
   "action.move": "Verschieben",

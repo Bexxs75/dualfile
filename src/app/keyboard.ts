@@ -50,7 +50,8 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
       };
       if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
       if (target?.closest(".terminal-panel")) return;
-      if (spec && Object.values(CLIPBOARD_KEYS).some(key => key === spec)) {
+      const command = mapKey(event, typing ? "input" : "list", state.settings.keybindings);
+      if (command && command in CLIPBOARD_KEYS) {
         if (typing || target?.closest(".quick, .lister, [contenteditable=true]") || window.getSelection()?.toString()) return;
         if (runTool()) return;
       }
@@ -129,7 +130,6 @@ export function useGlobalKeys(store: AppStore, controller: Controller): void {
 
       // Outside the file lists, Tab follows the native order (toolbar and toast buttons).
       if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey && target?.closest("button")) return;
-      const command = mapKey(event, context, state.settings.keybindings);
       if (command) {
         event.preventDefault();
         // Gehaltenes Enter öffnet nur einmal: Es soll kein Programm mehrfach oder im nächsten Ordner starten.

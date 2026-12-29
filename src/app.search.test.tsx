@@ -1040,6 +1040,90 @@ test.each([
 });
 
 describe("Datei-Zwischenablage", () => {
+  test("Strg+C/V im Quellordner prüft die Kennung vor dem Duplizieren", async () => {
+    const { wrap, calls, args } = recorder();
+    const app = await setupApp({ left: DOCS, wrap });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{Control>}cv{/Control}");
+    expect(calls.indexOf("checkSearchSources")).toBeGreaterThan(-1);
+    expect(calls.indexOf("duplicate")).toBeGreaterThan(calls.indexOf("checkSearchSources"));
+    expect(args[calls.indexOf("duplicate")]).toEqual([[DOCS + "/notizen.txt"]]);
+    await app.runJobs();
+    await app.base.rename(DOCS + "/notizen.txt", "alt.txt");
+    await app.user.keyboard("{Control>}v{/Control}");
+    expect(calls.filter(c => c === "duplicate")).toHaveLength(1);
+  });
+
+  test("fehlgeschlagene Übernahme erhält die bisherige Zwischenablage", async () => {
+    const app = await setupApp({ left: DOCS, wrap: api => ({ ...api,
+      clipboardIdentities: vi.fn(api.clipboardIdentities).mockImplementationOnce(api.clipboardIdentities)
+        .mockRejectedValueOnce(new CoreError("Fehler", "invalidInput")),
+    }) });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{Control>}c{/Control}");
+    await app.user.click(app.row(0, "Änderungen.txt"));
+    await app.user.keyboard("{Control>}c{/Control}{Tab}{Control>}v{/Control}");
+    expect(state(app).dialog).toMatchObject({ plan: { sources: [DOCS + "/notizen.txt"] } });
+  });
+
+  test("mehr als 20.000 Einträge melden die Grenze vor dem IPC-Aufruf", async () => {
+    const { wrap, calls } = recorder();
+    const app = await setupApp({ left: DOCS, wrap });
+    const file = visibleEntries(state(app), 0).find(e => e.name === "notizen.txt")!;
+    const entries = Array.from({ length: 20_001 }, (_, i) => ({ ...file, name: String(i) }));
+    act(() => {
+      app.runtime.store.dispatch({ type: "listing", w: 0, path: DOCS, entries });
+      app.runtime.controller.command("selectAll");
+      app.runtime.controller.command("clipboardCopy");
+    });
+    expect(screen.getByText(/höchstens 20.000 Einträge/)).toBeInTheDocument();
+    expect(calls).not.toContain("clipboardIdentities");
+  });
+
+  test("laufendes Verschieben sperrt erneutes Einfügen derselben Auswahl", async () => {
+    const { wrap, calls } = recorder();
+    const app = await setupApp({ left: DOCS, wrap });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{Control>}x{/Control}{Tab}{Control>}v{/Control}{Enter}");
+    expect(calls).toContain("runTransfer");
+    await app.user.keyboard("{Control>}v{/Control}");
+    expect(state(app).dialog).toBeNull();
+    expect(calls.filter(c => c === "checkSearchSources")).toHaveLength(1);
+    await app.runJobs();
+  });
+
+  test("geänderte Reste sperren unveränderte Dateien nicht und erhalten keine neue Kennung", async () => {
+    const { wrap, calls } = recorder();
+    const app = await setupApp({ left: DOCS, wrap, settings: { transferReview: "always" } });
+    await app.user.keyboard("{Control>}ax{/Control}{Tab}{Control>}v{/Control}");
+    const first = state(app).dialog;
+    if (first?.kind !== "transfer" || !first.review) throw Error("Plan fehlt");
+    expect(first.plan.sources.length).toBeGreaterThan(2);
+    await act(async () => {
+      await app.runtime.controller.runReviewedTransfer(first.plan, first.review!.token, [0]);
+      app.runtime.controller.closeDialog();
+    });
+    await app.runJobs();
+    await app.base.rename(first.plan.sources[1]!, "alt.txt");
+    await app.base.makeFile(DOCS, first.plan.sourceNames[1]!);
+    await app.user.keyboard("{Control>}v{/Control}");
+    expect(state(app).dialog).toMatchObject({ plan: { sources: first.plan.sources.slice(2),
+      search: { identities: first.plan.search!.identities.slice(2) } } });
+    expect(calls.filter(c => c === "clipboardIdentities")).toHaveLength(1);
+    expect(screen.getByText("Die Quelle hat sich geändert")).toBeInTheDocument();
+  });
+
+  test.each(["aaa.txt", "zzz.txt"])("neuer Suchtreffer %s unterbricht die rechte Maustaste nicht", async name => {
+    const app = await results("notizen.txt", "", { settings: { rightButton: "mark" } });
+    const row = app.row(0, "notizen.txt");
+    const hit = visibleEntries(state(app), 0)[0]!;
+    fireEvent.mouseDown(row, { button: 2, buttons: 2 });
+    act(() => app.runtime.store.dispatch({ type: "listing", w: 0, path: tabPath(app),
+      entries: [hit, { ...hit, name: DOCS + "/" + name }] }));
+    fireEvent.mouseUp(row, { button: 2 });
+    expect(app.selected(0)).toEqual(["notizen.txt"]);
+  });
+
   test("rechte Taste markiert Treffer und Kopieren behält die Suchwurzel nach dem Schließen", async () => {
     const { wrap, calls, args } = recorder();
     const app = await results("notizen.txt", "", { wrap, settings: { rightButton: "mark", transferReview: "never" } });
@@ -1098,7 +1182,7 @@ describe("Datei-Zwischenablage", () => {
     expect(app.runtime.controller.hasClipboard()).toBe(false);
   });
 
-  test("beim Ausführen ersetzte Datei bleibt allein in der Zwischenablage", async () => {
+  test("beim Ausführen ersetzte Datei wird beim nächsten Einfügen verworfen", async () => {
     const { wrap, calls, args } = recorder();
     const app = await setupApp({ left: DOCS, settings: { transferReview: "never" }, wrap });
     await app.user.keyboard("{Control>}ax{/Control}{Tab}{Control>}v{/Control}{Enter}");
@@ -1110,6 +1194,7 @@ describe("Datei-Zwischenablage", () => {
     expect(app.names(1)).toContain("Änderungen.txt");
     await app.user.keyboard("{Control>}v{/Control}");
     expect(args[calls.lastIndexOf("checkSearchSources")]?.[0]).toEqual([DOCS + "/notizen.txt"]);
+    expect(app.runtime.controller.hasClipboard()).toBe(false);
     expect(state(app).dialog).toBeNull();
   });
 
@@ -1123,13 +1208,15 @@ describe("Datei-Zwischenablage", () => {
     const selection = window.getSelection()!;
     selection.selectAllChildren(app.row(0, "notizen.txt"));
     expect(press(document.body, "c")).toBe(true);
+    expect(press(document.body, "x")).toBe(false);
     selection.removeAllRanges();
     expect(press(app.pane(0).querySelector("input")!, "v")).toBe(true);
     press(document.body, "c");
     await waitFor(() => expect(run).toHaveBeenCalledOnce());
     press(document.body, "x");
     act(() => app.runtime.controller.command("quickView"));
-    expect(press(document.querySelector(".quick")!, "x")).toBe(true);
+    expect(press(document.querySelector(".quick")!, "x")).toBe(false);
+    expect(press(document.querySelector(".quick")!, "v")).toBe(true);
     expect(app.runtime.controller.hasClipboard()).toBe(false);
   });
 });

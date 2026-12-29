@@ -2,7 +2,7 @@ import { createFolderSizes } from "./folderSizes";
 import * as availability from "../state/availability";
 import { isToolError, trimContext, usesSide } from "../state/tools";
 import { KindSniffer } from "./kindSniffer";
-import { transferSpace } from "../state/planReview";
+import { PLAN_ROW_LIMIT, transferSpace } from "../state/planReview";
 import { hasChips } from "../state/filter";
 import { buildPlaces, inside } from "../state/places";
 import { systemPlaceExists } from "../ipc/systemPlaces";
@@ -944,8 +944,10 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return (kind === "move" ? hitWriteBlock(get(), from) : null) ?? availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination) ?? copyBlock(get(), from);
   }
   // Keep the source snapshot independent of the lifetime and selection of its tab.
-  type Clipboard = { id: symbol; kind: OperationKind; pane: PaneSnapshot; identities: Promise<string[]> };
+  type Clipboard = { id: symbol; kind: OperationKind; pane: PaneSnapshot; identities: string[]; leftover?: boolean };
   let clipboard: Clipboard | null = null;
+  let pendingCopy: Promise<string[]> | null = null;
+  const moving = new Set<symbol>();
 
   function copyFiles(w: WinIdx, kind: OperationKind) {
     const pane = snapshot(w);
@@ -955,38 +957,88 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (block) return toast(tr(block), "error");
     const entries = sel.selectedSources(pane);
     if (!entries.length || isTrashPath(pane.path)) return;
+    if (entries.length > PLAN_ROW_LIMIT) return toast(tr("clipboard.limit"), "error");
     const paths = entries.map(e => sel.entryPath(pane.path, e));
-    const identities = isSearchPath(pane.path)
+    const request = pendingCopy = isSearchPath(pane.path)
       ? Promise.resolve(entries.map(e => e.hit?.identity ?? ""))
       : api.clipboardIdentities(paths);
-    const item = { id: Symbol(), kind, pane: { ...pane, entries, selected: new Set(entries.map(e => e.name)) }, identities };
-    clipboard = item;
-    void identities.catch(error => {
-      if (clipboard !== item) return;
-      clipboard = null;
+    void request.then(identities => {
+      if (pendingCopy !== request) return;
+      pendingCopy = null;
+      clipboard = { id: Symbol(), kind, pane: { ...pane, entries, selected: new Set(entries.map(e => e.name)) }, identities };
+    }, error => {
+      if (pendingCopy !== request) return;
+      pendingCopy = null;
       fail(error, { path: paths[0] });
     });
   }
 
+  function retainClipboard(item: Clipboard, keep: boolean[]): Clipboard | null {
+    const entries = item.pane.entries.filter((_, i) => keep[i]);
+    return entries.length ? { ...item, leftover: true, pane: { ...item.pane, entries },
+      identities: item.identities.filter((_, i) => keep[i]) } : null;
+  }
+
+  // Nur fehlerhafte Restmengen aufteilen. Die ursprünglichen Kennungen bleiben verbindlich.
+  async function checkClipboard(item: Clipboard, paths: string[]): Promise<boolean[]> {
+    const keep = paths.map(() => true);
+    async function check(start: number, end: number): Promise<void> {
+      try {
+        await api.checkSearchSources(paths.slice(start, end), {
+          root: item.pane.searchRoot ?? item.pane.path, identities: item.identities.slice(start, end),
+        });
+      } catch (error) {
+        if (!item.leftover || !(error instanceof CoreError) || error.kind !== "changedSincePlan") throw error;
+        if (end === start + 1) { keep[start] = false; return; }
+        const mid = Math.floor((start + end) / 2);
+        await check(start, mid);
+        await check(mid, end);
+      }
+    }
+    await check(0, paths.length);
+    return keep;
+  }
+
   async function pasteFiles(w: WinIdx) {
-    const item = clipboard;
-    if (!item) return toast(tr("clipboard.empty"), "error");
     const target = activeTabOf(get(), w);
+    const destination = snapshot(w);
+    const pending = pendingCopy;
+    if (pending && (!await pending.catch(() => null) || pendingCopy)) return;
+    let item = clipboard;
+    if (!item) return toast(tr("clipboard.empty"), "error");
+    if (moving.has(item.id)) return;
     const block = availability.transferBlock(get(), item.kind, item.pane.path, target.path);
     if (block) return toast(tr(block), "error");
-    const plan = planOperation(item.kind, item.pane, snapshot(w));
-    if (!plan) return;
-    const identities = await item.identities.catch(() => null);
-    if (!identities || clipboard !== item) return;
-    plan.clipboardId = item.id;
-    plan.search = { root: item.pane.searchRoot ?? item.pane.path, identities };
+    const { pane } = item;
+    const paths = pane.entries.map(e => sel.entryPath(pane.path, e));
+    let keep: boolean[];
     try {
-      await api.checkSearchSources(plan.sources, plan.search);
-      const current = activeTabOf(get(), w);
-      if (disposed || clipboard !== item || get().dialog || get().active !== w
-        || current.identity !== target.identity || current.path !== target.path) return;
-      showTransfer(plan, w, null, false);
-    } catch (error) { transferError(error, plan); }
+      keep = await checkClipboard(item, paths);
+    } catch (error) {
+      if (error instanceof CoreError && error.kind === "changedSincePlan") {
+        void reconcile(paths);
+        toast(tr("plan.conflict.sourceChanged"), "error");
+      } else fail(error, { path: target.path });
+      return;
+    }
+    const current = activeTabOf(get(), w);
+    if (disposed || clipboard !== item || pendingCopy || moving.has(item.id) || get().dialog || get().active !== w
+      || current.identity !== target.identity || current.path !== target.path) return;
+    if (keep.includes(false)) {
+      toast(tr("plan.conflict.sourceChanged"), "error");
+      void reconcile(paths.filter((_, i) => !keep[i]));
+      item = clipboard = retainClipboard(item, keep);
+      if (!item) return;
+    }
+    const plan = planOperation(item.kind, item.pane, destination);
+    if (!plan) return;
+    if (!plan.search && plan.kind === "copy" && plan.sameFolder && !plan.extract) {
+      void duplicatePaths(plan.sources);
+      return;
+    }
+    plan.clipboardId = item.id;
+    plan.search = { root: item.pane.searchRoot ?? item.pane.path, identities: item.identities };
+    showTransfer(plan, w, null, false);
   }
 
   function openTransfer(kind: OperationKind, from: WinIdx = get().active, target?: string, force = false): void {
@@ -1138,6 +1190,19 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: null });
     if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
+  async function startTransfer(plan: OperationPlan, token: string, indices: number[]) {
+    const id = plan.kind === "move" ? plan.clipboardId : undefined;
+    if (id) moving.add(id);
+    try {
+      const job = await api.runTransfer(token, indices);
+      trackSources(job, indices.map(i => plan.sources[i]!), id);
+      return job;
+    } catch (error) {
+      if (id) moving.delete(id);
+      throw error;
+    }
+  }
+
   async function runReviewedTransfer(plan: OperationPlan, token: string, indices: number[]): Promise<number | null> {
     const dialog = get().dialog;
     if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return null;
@@ -1147,8 +1212,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     await flushExclusions();
     if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
-    const id = await api.runTransfer(token, indices);
-    trackSources(id, indices.map(i => plan.sources[i]!), plan.clipboardId);
+    const id = await startTransfer(plan, token, indices);
     dispatch({ type: "jobKind", id, kind: plan.kind, destination: plan.destination });
     return id;
   }
@@ -1184,8 +1248,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
           return;
         }
         dispatch({ type: "dialog", dialog: null });
-        const id = await api.runTransfer(review.token, review.rows.map((_, i) => i));
-        trackSources(id, final.sources, final.clipboardId);
+        const id = await startTransfer(final, review.token, review.rows.map((_, i) => i));
         dispatch({ type: "jobKind", id, kind: final.kind, destination: final.destination });
       } catch (error) {
         if (get().dialog === checking) dispatch({ type: "dialog", dialog: null });
@@ -1224,16 +1287,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   function trackSources(id: number, sources: string[], clipboardId?: symbol) {
     void waitForJob(id).then(job => {
+      if (clipboardId) moving.delete(clipboardId);
       if (!job) return;
       if (clipboard?.kind === "move" && clipboard.id === clipboardId) {
-        const { pane, identities } = clipboard;
+        const { pane } = clipboard;
         const complete = job.state === "done" && !job.failed.length && !job.skipped.length
           && !job.warnings.some(w => ["sourceChanged", "partlyMoved", "sourceRetained"].includes(w.message));
         const done = new Set(complete ? sources : job.donePaths);
         const keep = pane.entries.map(e => !done.has(sel.entryPath(pane.path, e)));
-        const entries = pane.entries.filter((_, i) => keep[i]);
-        clipboard = entries.length ? { ...clipboard, pane: { ...pane, entries },
-          identities: identities.then(ids => ids.filter((_, i) => keep[i])) } : null;
+        clipboard = retainClipboard(clipboard, keep);
       }
       void reconcileJob(sources, job);
       if (job.warnings.some(w => w.message === "sourceChanged")) toast(tr("plan.conflict.sourceChanged"), "error");
@@ -2814,7 +2876,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     openTabMenu,
     selectTab,
     setPathEditing: (w: WinIdx | null): void => dispatch({ type: "pathEdit", w }),
-    hasClipboard: () => clipboard !== null,
+    hasClipboard: () => clipboard !== null || pendingCopy !== null,
     openTransfer,
     duplicate,
     confirmTransfer,
