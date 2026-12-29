@@ -49,7 +49,12 @@ if [[ "${SKIP_7ZZ:-0}" != 1 ]]; then
         || { echo '7zz ist nicht statisch gelinkt' >&2; exit 1; }
 fi
 cd -- "$WORK_DIR"
-ARCH="$ARCH" "$APPIMAGETOOL" AppDir "$OUTPUT_DIR/Dualfile-$VERSION-$ARCH.AppImage"
+# Update information for AppImageUpdate and similar tools (forgejo #179).
+ARCH="$ARCH" "$APPIMAGETOOL" \
+    -u "gh-releases-zsync|Bexxs75|dualfile|latest|Dualfile-*-$ARCH.AppImage.zsync" \
+    AppDir "$OUTPUT_DIR/Dualfile-$VERSION-$ARCH.AppImage"
+# appimagetool writes the .zsync into the current directory, which is removed on exit.
+mv -- "Dualfile-$VERSION-$ARCH.AppImage.zsync" "$OUTPUT_DIR/"
 
 # Also ship the same repacked AppDir (libraries already removed) as a tarball
 # with a single named top-level directory, runnable via ./Dualfile-*/AppRun.
