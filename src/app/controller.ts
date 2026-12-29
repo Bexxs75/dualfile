@@ -943,6 +943,52 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function transferBlock(kind: OperationKind, from: WinIdx, destination: string): TranslationKey | null {
     return (kind === "move" ? hitWriteBlock(get(), from) : null) ?? availability.transferBlock(get(), kind, activeTabOf(get(), from).path, destination) ?? copyBlock(get(), from);
   }
+  // Keep the source snapshot independent of the lifetime and selection of its tab.
+  type Clipboard = { id: symbol; kind: OperationKind; pane: PaneSnapshot; identities: Promise<string[]> };
+  let clipboard: Clipboard | null = null;
+
+  function copyFiles(w: WinIdx, kind: OperationKind) {
+    const pane = snapshot(w);
+    const block = copyBlock(get(), w) ?? (kind === "move"
+      ? isSearchPath(pane.path) ? hitWriteBlock(get(), w) : availability.writeBlock(get(), pane.path)
+      : null);
+    if (block) return toast(tr(block), "error");
+    const entries = sel.selectedSources(pane);
+    if (!entries.length || isTrashPath(pane.path)) return;
+    const paths = entries.map(e => sel.entryPath(pane.path, e));
+    const identities = isSearchPath(pane.path)
+      ? Promise.resolve(entries.map(e => e.hit?.identity ?? ""))
+      : api.clipboardIdentities(paths);
+    const item = { id: Symbol(), kind, pane: { ...pane, entries, selected: new Set(entries.map(e => e.name)) }, identities };
+    clipboard = item;
+    void identities.catch(error => {
+      if (clipboard !== item) return;
+      clipboard = null;
+      fail(error, { path: paths[0] });
+    });
+  }
+
+  async function pasteFiles(w: WinIdx) {
+    const item = clipboard;
+    if (!item) return toast(tr("clipboard.empty"), "error");
+    const target = activeTabOf(get(), w);
+    const block = availability.transferBlock(get(), item.kind, item.pane.path, target.path);
+    if (block) return toast(tr(block), "error");
+    const plan = planOperation(item.kind, item.pane, snapshot(w));
+    if (!plan) return;
+    const identities = await item.identities.catch(() => null);
+    if (!identities || clipboard !== item) return;
+    plan.clipboardId = item.id;
+    plan.search = { root: item.pane.searchRoot ?? item.pane.path, identities };
+    try {
+      await api.checkSearchSources(plan.sources, plan.search);
+      const current = activeTabOf(get(), w);
+      if (disposed || clipboard !== item || get().dialog || get().active !== w
+        || current.identity !== target.identity || current.path !== target.path) return;
+      showTransfer(plan, w, null, false);
+    } catch (error) { transferError(error, plan); }
+  }
+
   function openTransfer(kind: OperationKind, from: WinIdx = get().active, target?: string, force = false): void {
     if (target === undefined) showBoth();
     const destination = target ?? activeTabOf(get(), otherWindow(from)).path;
@@ -968,7 +1014,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     } else fail(error, { path: plan.destination });
   }
 
-  function showTransfer(plan: OperationPlan, from: WinIdx, captured: PaneTargets, force: boolean) {
+  function showTransfer(plan: OperationPlan, from: WinIdx, captured: PaneTargets | null, force: boolean) {
     if (!plan.extract && (force || get().settings.transferReview === "always")) {
       const dialog = { kind: "transfer", plan, from } as const;
       openTargetConfirmation(dialog, captured);
@@ -1102,7 +1148,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     await flushExclusions();
     if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
     const id = await api.runTransfer(token, indices);
-    trackSources(id, indices.map(i => plan.sources[i]!));
+    trackSources(id, indices.map(i => plan.sources[i]!), plan.clipboardId);
     dispatch({ type: "jobKind", id, kind: plan.kind, destination: plan.destination });
     return id;
   }
@@ -1139,7 +1185,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
         }
         dispatch({ type: "dialog", dialog: null });
         const id = await api.runTransfer(review.token, review.rows.map((_, i) => i));
-        trackSources(id, final.sources);
+        trackSources(id, final.sources, final.clipboardId);
         dispatch({ type: "jobKind", id, kind: final.kind, destination: final.destination });
       } catch (error) {
         if (get().dialog === checking) dispatch({ type: "dialog", dialog: null });
@@ -1176,9 +1222,19 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     return Promise.all([reconcile([...done], undefined, "job"), reconcile(paths.filter(p => !done.has(p)))]);
   }
 
-  function trackSources(id: number, sources: string[]) {
+  function trackSources(id: number, sources: string[], clipboardId?: symbol) {
     void waitForJob(id).then(job => {
       if (!job) return;
+      if (clipboard?.kind === "move" && clipboard.id === clipboardId) {
+        const { pane, identities } = clipboard;
+        const complete = job.state === "done" && !job.failed.length && !job.skipped.length
+          && !job.warnings.some(w => ["sourceChanged", "partlyMoved", "sourceRetained"].includes(w.message));
+        const done = new Set(complete ? sources : job.donePaths);
+        const keep = pane.entries.map(e => !done.has(sel.entryPath(pane.path, e)));
+        const entries = pane.entries.filter((_, i) => keep[i]);
+        clipboard = entries.length ? { ...clipboard, pane: { ...pane, entries },
+          identities: identities.then(ids => ids.filter((_, i) => keep[i])) } : null;
+      }
       void reconcileJob(sources, job);
       if (job.warnings.some(w => w.message === "sourceChanged")) toast(tr("plan.conflict.sourceChanged"), "error");
     });
@@ -1817,6 +1873,9 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     typeaheadState = createTypeahead();
     if (!SEARCH_COMMANDS.has(cmd) && refuseInSearch(w)) return;
     switch (cmd) {
+      case "clipboardCopy": return copyFiles(w, "copy");
+      case "clipboardCut": return copyFiles(w, "move");
+      case "clipboardPaste": void pasteFiles(w); return;
       case "toggleSidebar": return toggleSidebar();
       case "toggleSidebarIcons": return toggleSidebarIcons();
       case "focusSidebar": return focusSidebar();
@@ -2755,6 +2814,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     openTabMenu,
     selectTab,
     setPathEditing: (w: WinIdx | null): void => dispatch({ type: "pathEdit", w }),
+    hasClipboard: () => clipboard !== null,
     openTransfer,
     duplicate,
     confirmTransfer,

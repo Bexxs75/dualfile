@@ -36,6 +36,7 @@ export type Command =
   | "quickView"
   | "widePane"
   | "edit"
+  | "clipboardCopy" | "clipboardCut" | "clipboardPaste"
   | "copy"
   | "move"
   | "makeDir"
@@ -216,6 +217,8 @@ function structuralCommand(event: KeyboardEventLike): Command | null {
   }
 }
 
+export const CLIPBOARD_KEYS = { clipboardCopy: "Ctrl+C", clipboardCut: "Ctrl+X", clipboardPaste: "Ctrl+V" } as const;
+
 function resolveCommand(event: KeyboardEventLike, bindings?: Record<string, string>): Command | null {
   const spec = eventToSpec(event);
   if (spec === "Shift+F5" || spec === "Shift+F6") return structuralCommand(event);
@@ -225,6 +228,7 @@ function resolveCommand(event: KeyboardEventLike, bindings?: Record<string, stri
   // Umbelegbare Tasten werden ausschließlich hier aufgelöst: eine verschobene, von niemandem
   // übernommene Standardtaste ergibt null und fällt nicht an die strukturelle Logik.
   if (spec && (reverse.has(spec) || DEFAULT_SPECS.has(spec))) return reverse.get(spec) ?? null;
+  for (const [command, key] of Object.entries(CLIPBOARD_KEYS)) if (key === spec) return command as Command;
   return structuralCommand(event);
 }
 
@@ -281,7 +285,10 @@ export function dropKey(bindings: Record<string, string> | undefined, spec: stri
 /** Menu legends share the effective bindings; fixed aliases live beside the key resolver. */
 export function menuShortcut(command: Command | "pin", bindings?: Record<string, string>, language = "en"): string {
   const fixed: Partial<Record<Command | "pin", string>> = { goBack: "Alt+←", goForward: "Alt+→", open: "Enter", pin: "Ctrl+D", deletePermanent: "Shift+Delete" };
-  const spec = fixed[command] ?? effectiveBindings(bindings)[command as RebindableCommand] ?? "";
+  const effective = effectiveBindings(bindings);
+  const clipboard = CLIPBOARD_KEYS[command as keyof typeof CLIPBOARD_KEYS];
+  if (clipboard && Object.values(effective).includes(clipboard)) return "";
+  const spec = clipboard ?? fixed[command] ?? effective[command as RebindableCommand] ?? "";
   return localizeSpec(spec, language);
 }
 export const localizeSpec = (spec: string, language = "en"): string => language === "de" ? spec.replace("Ctrl", "Strg").replace("Shift", "Umsch").replace("Delete", "Entf") : spec;

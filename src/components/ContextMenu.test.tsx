@@ -12,10 +12,10 @@ test("file actions are grouped, use effective shortcuts and retain the delete co
   const app = await setupApp({ left: DOCS, settings: { keybindings: { copy: "Ctrl+J" } } });
   fireEvent.contextMenu(app.row(0, "notizen.txt"));
   expect(menu().getAllByRole("menuitem").map(e => e.getAttribute("aria-label"))).toEqual([
-    "Öffnen", "Ansehen", "Bearbeiten", "Kopieren", "Verschieben", "Packen …", "Hier duplizieren", "Umbenennen", "Einsortieren nach Regeln …", "Mehrfach-Umbenennen …", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen",
+    "Öffnen", "Ansehen", "Bearbeiten", "Kopieren", "Ausschneiden", "Einfügen", "Kopieren nach …", "Verschieben", "Packen …", "Hier duplizieren", "Umbenennen", "Einsortieren nach Regeln …", "Mehrfach-Umbenennen …", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen",
   ]);
-  expect(menu().getAllByRole("separator")).toHaveLength(6);
-  expect(menu().getByRole("menuitem", { name: "Kopieren" })).toHaveTextContent("Strg+J");
+  expect(menu().getAllByRole("separator")).toHaveLength(7);
+  expect(menu().getByRole("menuitem", { name: "Kopieren nach …" })).toHaveTextContent("Strg+J");
   expect(mapKey({ key: "j", ctrlKey: true }, "list", { copy: "Ctrl+J" })).toBe("copy");
   const permanent = menu().getByRole("menuitem", { name: "Endgültig löschen" });
   expect(permanent).toHaveClass("danger");
@@ -162,4 +162,19 @@ test("empty trash keeps its disabled background menu keyboard-accessible", async
   await app.user.keyboard("{Escape}");
   expect(screen.queryByRole("menu")).toBeNull();
   expect(grid).toHaveFocus();
+});
+
+test("clipboard menu extracts from an archive but never pastes into it", async () => {
+  const app = await setupApp({ left: archiveRootOf(`${DOWNLOADS}/rezept-paket.tar.gz`), right: DOCS });
+  fireEvent.contextMenu(app.row(0, "README.md"));
+  expect(menu().getByRole("menuitem", { name: "Ausschneiden" })).toBeDisabled();
+  await app.user.click(menu().getByRole("menuitem", { name: "Kopieren" }));
+  await app.user.keyboard("{Control>}v{/Control}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.contextMenu(within(app.pane(1)).getByRole("grid"));
+  await app.user.click(menu().getByRole("menuitem", { name: "Einfügen" }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("README.md");
+  await app.user.keyboard("{Enter}");
+  await app.runJobs();
+  expect(app.names(1)).toContain("README.md");
 });

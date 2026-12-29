@@ -425,6 +425,26 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_stamps_reject_a_replacement_before_paste_and_at_planning() {
+        let f = fixture();
+        f.put("d/item", "old");
+        fs::create_dir(f.p("out")).unwrap();
+        let paths = [f.p("d/item")];
+        let saved = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: f.state.clipboard_identities(&paths).unwrap(),
+        };
+        f.state.check_search_sources(&paths, &saved).unwrap();
+        f.put("replacement", "new");
+        fs::rename(f.p("replacement"), &paths[0]).unwrap();
+        assert!(f.state.check_search_sources(&paths, &saved).is_err());
+        assert!(f
+            .state
+            .plan_transfer(&paths, &f.p("out"), true, Some(&saved))
+            .is_err());
+    }
+
+    #[test]
     fn search_transfer_checks_each_source_and_preserves_same_path_rows() {
         let f = fixture();
         f.put("d/out/a.txt", "a");

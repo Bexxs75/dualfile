@@ -164,6 +164,7 @@ export interface DualfileApi extends SystemApi {
   detectFileKinds(dir: string, names: string[]): Promise<import("./types").FileKindsAnswer>;
   checkNames(parent: string, names: string[]): Promise<NameCheck>;
   refreshSearchHits(hits: [string, string][]): Promise<import("./types").HitUpdate[]>;
+  clipboardIdentities(sources: string[]): Promise<string[]>;
   checkSearchSources(sources: string[], search: import("./types").SearchSources): Promise<void>;
   planTransfer(sources: string[], destination: string, moving: boolean, search?: import("./types").SearchSources): Promise<import("./types").TransferPreview>;
   editTransfer(token: string, index: number, name: string): Promise<import("./types").TransferPreview>;

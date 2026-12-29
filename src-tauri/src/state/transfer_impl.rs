@@ -47,6 +47,25 @@ pub struct SearchSources {
 }
 
 impl AppState {
+    pub fn clipboard_identities(&self, sources: &[String]) -> Result<Vec<String>, UiError> {
+        if sources.len() > LIMIT {
+            return Err(invalid());
+        }
+        let paths = self.paths(sources)?;
+        let sv = self.source_vfs(&paths)?;
+        paths
+            .iter()
+            .map(|path| {
+                let entry = sv.stat(path)?;
+                let id = ops::transfer::search_identity(path, &entry);
+                if entry.error.is_some() || id.is_empty() {
+                    return Err(invalid());
+                }
+                Ok(id)
+            })
+            .collect()
+    }
+
     pub fn check_search_sources(
         &self,
         sources: &[String],

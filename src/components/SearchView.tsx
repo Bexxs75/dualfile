@@ -7,6 +7,7 @@ import { formatBytes, formatDate } from "../i18n";
 import type { Entry } from "../ipc/types";
 import { displayPath, oneLine } from "../state/paths";
 import { menuShortcut } from "../state/keymap";
+import { useRightButton } from "./useRightButton";
 import { summary } from "../state/selection";
 import { visibleSort, type SortKey } from "../state/sort";
 import { rowHeights } from "../themes/tokens";
@@ -108,6 +109,7 @@ export function SearchList({ w }: { w: WinIdx }) {
   const settings = useAppState(state => state.settings);
   const active = useAppState(state => state.active === w);
   const ref = useRef<HTMLDivElement>(null);
+  const rightButton = useRightButton(w, settings.rightButton === "mark", entries, tab.selection.selected);
   const rowHeight = rowHeights[settings.density] ?? rowHeights.normal;
   const [view, setView] = useState({ top: 0, height: 0 });
   const measure = () => {
@@ -153,7 +155,7 @@ export function SearchList({ w }: { w: WinIdx }) {
   const found = session.entries.length;
   return <>
     {session.note ? <div className="search-note" role="status"><span><strong>{tr("search.incomplete")}.</strong> {tr(session.note)}</span></div> : null}
-    <div ref={ref} className={`list hits${content ? " content" : ""}`} role="grid" tabIndex={0} aria-label={tr("search.results")} aria-multiselectable="true" aria-rowcount={entries.length + 1}
+    <div ref={ref} {...rightButton} className={`list hits${content ? " content" : ""}`} role="grid" tabIndex={0} aria-label={tr("search.results")} aria-multiselectable="true" aria-rowcount={entries.length + 1}
       aria-activedescendant={entries.length ? rowId(w, focus) : undefined} onFocus={() => controller.setActive(w)} onScroll={measure}
       onContextMenu={event => { event.preventDefault(); controller.openContextMenu(w, null, event.clientX, event.clientY); }}>
       <div role="row" className="head tv">{columns.map(column => {

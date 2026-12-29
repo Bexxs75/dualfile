@@ -1039,6 +1039,10 @@ const de = {
   "context.properties": "Eigenschaften",
 
   // Allgemeine Aktionen und Knöpfe
+  "context.copyTo": "Kopieren nach …",
+  "clipboard.cut": "Ausschneiden",
+  "clipboard.paste": "Einfügen",
+  "clipboard.empty": "Keine Dateien in der Dualfile-Zwischenablage.",
   "action.copy": "Kopieren",
   "action.move": "Verschieben",
   "action.rename": "Umbenennen",

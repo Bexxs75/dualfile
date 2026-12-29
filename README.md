@@ -143,6 +143,7 @@ Defaults from [`src/state/keymap.ts`](src/state/keymap.ts); most can be rebound 
 | F3 / Ctrl+Q | Viewer / quick view |
 | F4 | Edit |
 | F5 / F6 | Copy / move |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files within Dualfile. Search results and archives are source-only. Selected text takes priority. |
 | Shift+F5 / Shift+F6 | Copy / move, always with the review |
 | F7 / Shift+F7 | New folder / new empty file |
 | F8 / Delete | Move to trash |

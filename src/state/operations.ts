@@ -17,6 +17,7 @@ export type OperationKind = "copy" | "move";
 
 /** Beschreibung für den Bestätigungsdialog von F5/F6. */
 export interface OperationPlan {
+  clipboardId?: symbol;
   search?: import("../ipc/types").SearchSources;
   /** Dropped by another program: the sources may come from several folders, so the job asks about each conflict itself. */
   external?: true;

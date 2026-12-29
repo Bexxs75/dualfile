@@ -1043,6 +1043,10 @@ const en: Record<keyof typeof de, string> = {
   "context.properties": "Properties",
 
   // Actions and buttons
+  "context.copyTo": "Copy to …",
+  "clipboard.cut": "Cut",
+  "clipboard.paste": "Paste",
+  "clipboard.empty": "No files on the Dualfile clipboard.",
   "action.copy": "Copy",
   "action.move": "Move",
   "action.rename": "Rename",

@@ -42,6 +42,7 @@
     "allow-undo-run",
     "allow-list",
     "allow-home-dir",
+    "allow-clipboard-identities",
     "allow-check-search-sources",
     "allow-refresh-search-hits",
     "allow-plan-transfer",

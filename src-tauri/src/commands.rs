@@ -1402,6 +1402,14 @@ pub async fn refresh_search_hits(
 }
 
 #[tauri::command]
+pub async fn clipboard_identities(
+    state: Shared<'_>,
+    sources: Vec<String>,
+) -> Result<Vec<String>, UiError> {
+    run(state, move |s| s.clipboard_identities(&sources)).await
+}
+
+#[tauri::command]
 pub async fn check_search_sources(
     state: Shared<'_>,
     sources: Vec<String>,

@@ -400,16 +400,28 @@ impl Plan {
         dv: &dyn Vfs,
         settings: &ExclusionSettings,
     ) -> bool {
-        if root.scheme() != Scheme::Local
-            || self.rows.len() != expected.len()
+        if self.rows.len() != expected.len()
             || self.rows.iter().zip(expected).any(|(row, id)| {
-                row.source.scheme() != Scheme::Local
-                    || !below(&root, &row.source)
-                    || row
-                        .original
-                        .as_ref()
-                        .is_none_or(|s| s.identity(&row.source) != *id)
+                row.original
+                    .as_ref()
+                    .is_none_or(|s| s.identity(&row.source) != *id)
             })
+        {
+            return false;
+        }
+        // Server clipboard selections come from one ordinary folder. Keep the
+        // normal parent exclusion checks, with the original stamps bound above.
+        if root.scheme().is_remote() {
+            return self
+                .rows
+                .iter()
+                .all(|row| row.source.parent().as_ref() == Some(&root));
+        }
+        if root.scheme() != Scheme::Local
+            || self
+                .rows
+                .iter()
+                .any(|row| row.source.scheme() != Scheme::Local || !below(&root, &row.source))
         {
             return false;
         }
@@ -1164,16 +1176,30 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = VPath::local(temp.path()).unwrap();
         let roots = [ScanRoot::Other, ScanRoot::local(temp.path())];
-        let p = Plan::new(
+        let source = server.vp("/remote");
+        let ids = [search_identity(&source, &server.stat(&source).unwrap())];
+        let mut p = Plan::new(
             &*server,
             &LocalVfs,
-            &[server.vp("/remote")],
+            &[source],
             root.clone(),
             false,
             VerifyMode::Off,
             NameProfile::Standard,
             (&Default::default(), roots.clone()),
         );
+        let bind = |p: &mut Plan, dir, ids: &[String]| {
+            p.bind_search(
+                server.vp(dir),
+                ids,
+                &*server,
+                &LocalVfs,
+                &Default::default(),
+            )
+        };
+        assert!(!bind(&mut p, "/other", &ids));
+        assert!(!bind(&mut p, "/", &[String::new()]));
+        assert!(bind(&mut p, "/", &ids));
         server.put("/remote", b"new", 2);
         let r = p.run(
             &*server,

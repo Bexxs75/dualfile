@@ -2996,12 +2996,17 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         return identity === id ? true : { identity, kind, size, modified };
       });
     },
+    async clipboardIdentities(sources) {
+      const ids = sources.map(path => hitIdentity(resolvePath(path)));
+      if (ids.length > PLAN_ROW_LIMIT || ids.includes("")) throw new CoreError("Ungültige Auswahl", "invalidInput");
+      return ids;
+    },
     async checkSearchSources(sources, search) { validateHits(sources.map(resolvePath), search); },
     async planTransfer(sources, destination, moving, search) {
       destination = resolvePath(destination);
       sources = sources.slice(0, search ? sources.length : PLAN_ROW_LIMIT).map(resolvePath);
       refuseArchiveWrite(destination, ...sources);
-      if (!sources.length || sources.some(isRootPath) || (search ? isRemotePath(search.root) : sources.some(p => parentOf(p) !== parentOf(sources[0]!))))
+      if (!sources.length || sources.some(isRootPath) || (search ? isRemotePath(search.root) && sources.some(p => parentOf(p) !== resolvePath(search.root)) : sources.some(p => parentOf(p) !== parentOf(sources[0]!))))
         throw new CoreError("Ungültige Auswahl", "invalidInput");
       if (search) validateHits(sources, search);
       const items = sources.map(path => {

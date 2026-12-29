@@ -200,6 +200,7 @@ export function createTauriApi(): DualfileApi {
     detectFileKinds: (dir, names) => call("detect_file_kinds", { dir, names }),
     checkNames: (parent, names) => call("check_names", { parent, names }),
     refreshSearchHits: hits => call("refresh_search_hits", { hits }),
+    clipboardIdentities: sources => call("clipboard_identities", { sources }),
     checkSearchSources: (sources, search) => call("check_search_sources", { sources, search }),
     planTransfer: (sources, destination, moving, search) => call("plan_transfer", { sources, destination, moving, ...(search && { search }) }),
     editTransfer: (token, index, name) => call("edit_transfer", { token, index, name }),

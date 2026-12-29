@@ -531,6 +531,7 @@ describe("Befehle im Such-Tab", () => {
     newTab: "allowed", closeTab: "allowed", nextTab: "allowed", prevTab: "allowed", switchPane: "allowed", swapPanes: "allowed",
     refresh: "allowed", search: "allowed", toggleHidden: "allowed", terminal: "allowed",
     toggleSidebar: "allowed", toggleSidebarIcons: "allowed", focusSidebar: "allowed",
+    clipboardCopy: "allowed", clipboardCut: "allowed", clipboardPaste: "blocked",
     goBack: "blocked", goForward: "blocked", reviewCopy: "allowed", reviewMove: "allowed", copy: "allowed", move: "allowed",
     rename: "allowed", multiRename: "blocked", sortRules: "blocked", pack: "blocked", compareDirs: "blocked",
     makeDir: "blocked", makeFile: "blocked", trash: "allowed", deletePermanent: "allowed", pathInput: "blocked", undo: "blocked",
@@ -665,7 +666,7 @@ describe("Befehle im Such-Tab", () => {
       const items = within(screen.getByRole("menu")).getAllByRole("menuitem");
       const free = items.filter(i => !(i as HTMLButtonElement).disabled).map(i => i.getAttribute("aria-label"));
       // „Dateien vergleichen“ erscheint nur, wenn drüben auch eine Datei gewählt ist.
-      expect(free.filter(l => l !== "Dateien vergleichen …")).toEqual(["Öffnen", "Im Ordner zeigen", "Ansehen", "Bearbeiten", "Kopieren", "Verschieben", "Umbenennen", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen"]);
+      expect(free.filter(l => l !== "Dateien vergleichen …")).toEqual(["Öffnen", "Im Ordner zeigen", "Ansehen", "Bearbeiten", "Kopieren", "Ausschneiden", "Kopieren nach …", "Verschieben", "Umbenennen", "Pfad kopieren", "Eigenschaften", "In den Papierkorb", "Endgültig löschen"]);
       for (const item of items.filter(i => (i as HTMLButtonElement).disabled)) expect(item).toHaveTextContent(REASON);
       await app.user.keyboard("{Escape}");
     }
@@ -760,14 +761,14 @@ test("Umschalt+F5 und F5 zeigen samePath statt einer automatischen Kopie", async
   expect(calls).not.toContain("duplicate");
 });
 
-test.each(["F5", "F6"])("Nie: Ausschlussregeln gelten auch für %s", async key => {
+test.each(["F5", "F6", "c", "x"])("Nie: Ausschlussregeln gelten auch für %s", async key => {
   const { calls, wrap } = recorder();
   const app = await results("notizen.txt", "", { wrap, settings: { transferReview: "never", exclusions: {
     useGitignore: false, builtin: [], rules: [{ id: "test", enabled: true, note: "", scope: "everywhere",
       kind: { glob: { target: "folders", pattern: "Dokumente", ignoreCase: false } } }],
   } } });
   await app.user.click(app.row(0, "notizen.txt"));
-  await app.user.keyboard(`{${key}}{Enter}`);
+  await app.user.keyboard(key.startsWith("F") ? `{${key}}{Enter}` : `{Control>}${key}{/Control}{Tab}{Control>}v{/Control}{Enter}`);
   await waitFor(() => expect(state(app).dialog).toMatchObject({ review: { rows: [{ conflict: "excluded" }] } }));
   expect(calls.filter(c => ["duplicate", "copy", "move", "runTransfer"].includes(c))).toEqual([]);
 });
@@ -1036,4 +1037,99 @@ test.each([
   await act(async () => { c.dragStart(0, 0); });
   act(() => c.dragEnd());
   await waitFor(() => expect(state(app).toasts.at(-1)?.text).toContain(message), { timeout: 2000 });
+});
+
+describe("Datei-Zwischenablage", () => {
+  test("rechte Taste markiert Treffer und Kopieren behält die Suchwurzel nach dem Schließen", async () => {
+    const { wrap, calls, args } = recorder();
+    const app = await results("notizen.txt", "", { wrap, settings: { rightButton: "mark", transferReview: "never" } });
+    const row = app.row(0, "notizen.txt");
+    fireEvent.mouseDown(row, { button: 2, buttons: 2 });
+    fireEvent.contextMenu(row, { button: 2 });
+    fireEvent.mouseUp(row, { button: 2 });
+    expect(state(app).menu).toBeNull();
+    expect(app.selected(0)).toEqual(["notizen.txt"]);
+    const identity = visibleEntries(state(app), 0)[0]!.hit!.identity;
+    await app.user.keyboard("{Control>}cvw{/Control}{Tab}{Control>}v{/Control}");
+    expect(state(app).dialog).toMatchObject({ kind: "transfer", plan: { destination: DOWNLOADS } });
+    await app.user.keyboard("{Enter}");
+    await app.runJobs();
+    expect(args[calls.indexOf("planTransfer")]).toEqual([[DOCS + "/notizen.txt"], DOWNLOADS, false, { root: HOME, identities: [identity] }]);
+    expect(calls).toContain("runTransfer");
+    expect(calls).not.toContain("copy");
+    expect(app.names(1)).toContain("notizen.txt");
+  });
+
+  test.each([true, false])("Ersetzung vor dem Einfügen oder im Dialog (vorher %s)", async before => {
+    const { wrap, calls } = recorder();
+    const app = await setupApp({ left: DOCS, wrap, settings: { transferReview: "never" } });
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{Control>}x{/Control}{Tab}");
+    if (!before) await app.user.keyboard("{Control>}v{/Control}");
+    expect(!!state(app).dialog).toBe(!before);
+    await app.base.rename(DOCS + "/notizen.txt", "alt.txt");
+    await app.base.makeFile(DOCS, "notizen.txt");
+    await app.user.keyboard(before ? "{Control>}v{/Control}" : "{Enter}");
+    expect(state(app).dialog).toBeNull();
+    expect(calls.filter(c => ["move", "runTransfer"].includes(c))).toEqual([]);
+    expect(app.runtime.controller.hasClipboard()).toBe(true);
+  });
+
+  test("nach Teilerfolg bleiben nur nicht verschobene Dateien mit ihrer Kennung", async () => {
+    const app = await setupApp({ left: DOCS, settings: { transferReview: "always" } });
+    await app.user.keyboard("{Control>}ax{/Control}{Tab}{Control>}v{/Control}");
+    const first = state(app).dialog;
+    if (first?.kind !== "transfer" || !first.review) throw Error("Plan fehlt");
+    expect(first.plan.sources.length).toBeGreaterThan(1);
+    await act(async () => {
+      await app.runtime.controller.runReviewedTransfer(first.plan, first.review!.token, [0]);
+      app.runtime.controller.closeDialog();
+    });
+    await app.runJobs();
+    await app.user.keyboard("{Control>}v{/Control}");
+    const rest = state(app).dialog;
+    if (rest?.kind !== "transfer" || !rest.review) throw Error("Rest fehlt");
+    expect(rest.plan.sources).toEqual(first.plan.sources.slice(1));
+    expect(rest.plan.search!.identities).toEqual(first.plan.search!.identities.slice(1));
+    await act(async () => {
+      await app.runtime.controller.runReviewedTransfer(rest.plan, rest.review!.token, rest.plan.sources.map((_, i) => i));
+    });
+    await app.runJobs();
+    expect(app.runtime.controller.hasClipboard()).toBe(false);
+  });
+
+  test("beim Ausführen ersetzte Datei bleibt allein in der Zwischenablage", async () => {
+    const { wrap, calls, args } = recorder();
+    const app = await setupApp({ left: DOCS, settings: { transferReview: "never" }, wrap });
+    await app.user.keyboard("{Control>}ax{/Control}{Tab}{Control>}v{/Control}{Enter}");
+    expect(calls).toContain("runTransfer");
+    await app.base.rename(DOCS + "/notizen.txt", "alt.txt");
+    await app.base.makeFile(DOCS, "notizen.txt");
+    await app.runJobs();
+    expect(app.names(1)).not.toContain("notizen.txt");
+    expect(app.names(1)).toContain("Änderungen.txt");
+    await app.user.keyboard("{Control>}v{/Control}");
+    expect(args[calls.lastIndexOf("checkSearchSources")]?.[0]).toEqual([DOCS + "/notizen.txt"]);
+    expect(state(app).dialog).toBeNull();
+  });
+
+  test("Textauswahl, Eingaben, Schnellansicht und eigene Tasten haben Vorrang", async () => {
+    const run = vi.fn(async () => {});
+    const app = await setupApp({ left: DOCS, settings: { keybindings: { refresh: "Ctrl+X" },
+      externalTools: [{ id: "tool", name: "Test", program: "test", args: [], shortcut: "Ctrl+C" }] },
+      wrap: api => ({ ...api, externalToolRun: run }) });
+    await app.user.click(app.row(0, "notizen.txt"));
+    const press = (target: HTMLElement, key: string) => fireEvent.keyDown(target, { key, ctrlKey: true });
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(app.row(0, "notizen.txt"));
+    expect(press(document.body, "c")).toBe(true);
+    selection.removeAllRanges();
+    expect(press(app.pane(0).querySelector("input")!, "v")).toBe(true);
+    press(document.body, "c");
+    await waitFor(() => expect(run).toHaveBeenCalledOnce());
+    press(document.body, "x");
+    act(() => app.runtime.controller.command("quickView"));
+    expect(press(document.querySelector(".quick")!, "x")).toBe(true);
+    expect(app.runtime.controller.hasClipboard()).toBe(false);
+  });
 });

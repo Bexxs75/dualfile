@@ -381,6 +381,7 @@ pub fn run() {
             commands::list,
             commands::home_dir,
             commands::refresh_search_hits,
+            commands::clipboard_identities,
             commands::check_search_sources,
             commands::plan_transfer,
             commands::edit_transfer,
