@@ -203,8 +203,15 @@ fn path_key(path: &Path, points: &[PathBuf]) -> String {
         .to_string_lossy()
         .into_owned()
 }
+// Parallel fixtures share a bounded control queue. One test deliberately
+// occupies both workers, so coordinate just the snapshot reads with that test.
+#[cfg(test)]
+pub(crate) static CONTROL_READ: Mutex<()> = Mutex::new(());
+
 /// Read one size- and time-bounded kernel snapshot per admission.
 fn mount_points() -> Result<Vec<PathBuf>, UiError> {
+    #[cfg(test)]
+    let _read = CONTROL_READ.lock_unpoisoned();
     const CAP: u64 = 4 * 1024 * 1024;
     let table = crate::places::bounded_read("/proc/self/mountinfo".into(), CAP)
         .filter(|s| !s.is_empty() && s.len() < CAP as usize)

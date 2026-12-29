@@ -90,3 +90,25 @@ test("network mounts are skipped and closing a background tab cancels its bounde
   await act(async () => pending.resolve([42, false]));
   expect(measure).toHaveBeenCalledTimes(1);
 });
+
+test("deep changes invalidate completed and pending sizes in background tabs only under the changed path", async () => {
+  const app = await setupApp({ settings: { showParentEntry: false } });
+  const { controller, store } = app.runtime;
+  const late = pendingSize();
+  const measure = vi.spyOn(app.api, "folderSize").mockResolvedValueOnce([42, false]).mockReturnValue(late.promise);
+  const cancel = vi.spyOn(app.api, "cancelFolderSize");
+  await act(async () => { controller.command("toggleSelection", " "); });
+  act(() => controller.command("toggleSelection", " "));
+  const [first, second] = measure.mock.calls.map(([path]) => path);
+  act(() => controller.newTab(0));
+  const sizes = () => store.getState().windows[0].tabs[0]!.folderSizes;
+  act(() => controller.reloadMatching(first + "-other/sub"));
+  expect(sizes()?.size).toBe(2);
+  act(() => controller.reloadMatching(first + "/sub/deep"));
+  expect(sizes()?.size).toBe(1);
+  expect(cancel).not.toHaveBeenCalled();
+  act(() => controller.reloadMatching(second + "/sub/deep"));
+  expect(cancel).toHaveBeenCalledWith(2);
+  await act(async () => late.resolve([123, false]));
+  expect(sizes()?.size).toBe(0);
+});

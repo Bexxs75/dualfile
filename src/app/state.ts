@@ -530,7 +530,9 @@ export function reducer(state: AppState, action: Action): AppState {
         const folderSizes = new Map(tab.folderSizes);
         if (action.value) folderSizes.set(action.name, action.value);
         else folderSizes.delete(action.name);
-        tabs[index] = { ...tab, folderSizes };
+        const sortedSizes = !action.value && tab.sortedSizes?.has(action.name)
+          ? new Map([...tab.sortedSizes].filter(([name]) => name !== action.name)) : tab.sortedSizes;
+        tabs[index] = { ...tab, folderSizes, sortedSizes };
         return withWindow(state, w, { ...win, tabs });
       }
       return state;
