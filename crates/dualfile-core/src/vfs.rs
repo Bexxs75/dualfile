@@ -647,6 +647,9 @@ pub trait Vfs: Send + Sync {
     fn trash_with_identity(&self, p: &VPath) -> Result<Option<(u64, u64)>> {
         self.trash(p).map(|()| None)
     }
+    fn trash_for_job(&self, p: &VPath, _job: &crate::ops::JobHandle) -> Result<Option<(u64, u64)>> {
+        self.trash_with_identity(p)
+    }
     /// Remove an owned empty directory if the backend can check its identity
     /// and enforce emptiness at removal. Never remove directory contents.
     fn trash_empty_created_dir(&self, _dir: &CreatedDir) -> Result<()> {
@@ -1398,10 +1401,13 @@ impl Vfs for LocalVfs {
         self.trash_with_identity(p).map(|_| ())
     }
     fn trash_with_identity(&self, p: &VPath) -> Result<Option<(u64, u64)>> {
+        self.trash_for_job(p, &crate::ops::JobHandle::silent())
+    }
+    fn trash_for_job(&self, p: &VPath, job: &crate::ops::JobHandle) -> Result<Option<(u64, u64)>> {
         fs::symlink_metadata(p.path())
             .map_err(|e| from_io("Papierkorb-Eintrag prüfen", p.path(), e))?;
         #[cfg(target_os = "linux")]
-        let result = match crate::trash_move::delete(p.path()) {
+        let result = match crate::trash_move::delete(p.path(), job) {
             Err((_, Some(reason))) => return Err(reason),
             other => other.map_err(|(error, _)| error),
         };

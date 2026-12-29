@@ -1,3 +1,4 @@
+import { persistentBookmarks } from "../state/bookmarks";
 import { emptyContentKinds, type ContentKinds } from "./kindSniffer";
 // Zustand der Oberfläche: beide Fenster (Tabs, Auswahl, Eintragsliste), Einstellungen, Aufträge,
 // Dialoge und Meldungen. Reine Funktionen; alles Asynchrone liegt im Controller.
@@ -678,6 +679,7 @@ export function focusedFilePath(state: AppState, w: WinIdx): string | null {
 export function settingsToPersist(state: AppState, toSession: (w: WindowState) => Settings["session"]["windows"][number]): Settings {
   return {
     ...state.settings,
+    bookmarks: persistentBookmarks(state.settings.bookmarks),
     session: { windows: [toSession(state.windows[0]), toSession(state.windows[1])], activeWindow: state.active },
   };
 }

@@ -1,6 +1,6 @@
 [package]
 name = "dualfile"
-version = "0.10.0"
+version = "0.10.1"
 description = "Dualfile: two-pane file manager (Tauri shell around dualfile-core)"
 edition = "2021"
 publish = false
@@ -57,5 +57,5 @@ dualfile-plugin = { path = "../crates/dualfile-plugin", features = ["example-bin
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+panic = "unwind"
 strip = true

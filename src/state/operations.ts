@@ -129,6 +129,10 @@ export function jobsReducer(state: JobsState, event: CoreEvent): JobsState {
   if (state.closed.includes(incoming.id)) return state;
   const prior = state.jobs.find((job) => job.id === incoming.id);
   if (!prior) return { ...state, jobs: [...state.jobs, incoming] };
+  // Late progress may count staged copies or scans. Only the panic report knows
+  // which items completed, and it must survive older events arriving out of order.
+  if (prior.panicChanges) return state;
+  if (incoming.panicChanges) return { ...state, jobs: state.jobs.map(job => job === prior ? incoming : job) };
   const merged: JobStatus = {
     ...incoming,
     state: isFinished(prior.state) && !isFinished(incoming.state) ? prior.state : incoming.state,

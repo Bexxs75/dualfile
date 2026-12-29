@@ -20,7 +20,7 @@ import { QuickView } from "./lister/QuickView";
 
 import { HeaderMenu, type HeaderMenuItem } from "./HeaderMenu";
 import { Icon } from "./Icon";
-import { isPinned } from "../state/bookmarks";
+import { bookmarkPath, isPinned } from "../state/bookmarks";
 import { useThumbProgress } from "../state/thumbProgress";
 
 function Tabs({ w }: { w: WinIdx }) {
@@ -143,7 +143,8 @@ function PathBar({ w }: { w: WinIdx }) {
   const canGoBack = useAppState((state) => historyTarget(activeTabOf(state, w), "back") !== undefined);
   const editing = useAppState((state) => state.pathEditing === w);
   const bookmarks = useAppState(state => state.settings.bookmarks);
-  const pinned = isPinned(bookmarks, path);
+  const savedPath = useAppState(state => bookmarkPath(path, state));
+  const pinned = savedPath !== null && isPinned(bookmarks, savedPath);
   const places = useAppState(state => state.places);
   const drives = places?.drives ?? [];
   const crumbs = crumbsOf(path, connections);
@@ -245,15 +246,15 @@ function PathBar({ w }: { w: WinIdx }) {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { controller.setActive(w); void controller.navigateTo(w, crumb.path); }}
                 className={[dropCrumb === crumb.path ? "drop-into" : "", springCrumb === crumb.path ? "spring-loading" : ""].filter(Boolean).join(" ") || undefined}
-                onDragEnter={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
-                onDragOver={(event) => handleDragHover(event, controller.dragOverPath(w, crumb.path, event.shiftKey, event.clientX, event.clientY))}
+                onDragEnter={(event) => handleDragHover(event, controller.dragShift(), shift => controller.dragOverPath(w, crumb.path, shift, event.clientX, event.clientY))}
+                onDragOver={(event) => handleDragHover(event, controller.dragShift(), shift => controller.dragOverPath(w, crumb.path, shift, event.clientX, event.clientY))}
                 onDragLeave={(event) => {
                   const left = dragLeaveKind(event);
                   if (left !== "no") controller.dragLeave(`crumb:${w}:${crumb.path}`, left === "deferred");
                 }}
                 onDrop={(event) => {
                   // Übernimmt der Abschnitt das Ablegen nicht (eigener Quellordner, Drag von außen), bleibt es beim Fenster.
-                  if (!controller.dropOnPath(w, crumb.path, event.shiftKey)) return;
+                  if (!controller.dropOnPath(w, crumb.path)) return;
                   event.preventDefault();
                   event.stopPropagation();
                 }}
@@ -358,12 +359,13 @@ export function Pane({ w }: { w: WinIdx }) {
       onMouseDown={() => controller.setActive(w)}
       onDragOver={(event) => {
         event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = event.shiftKey ? "move" : "copy";
-        controller.dragOver(w, event.shiftKey, event.clientX, event.clientY);
+        const shift = controller.dragShift();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = shift ? "move" : "copy";
+        controller.dragOver(w, shift, event.clientX, event.clientY);
       }}
       onDrop={(event) => {
         event.preventDefault();
-        controller.drop(w, event.shiftKey);
+        controller.drop(w);
       }}
     >
       <Tabs w={w} />

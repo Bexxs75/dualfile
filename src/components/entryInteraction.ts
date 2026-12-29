@@ -15,7 +15,7 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
   const controller = useController();
   const isDir = entry.kind === "dir";
   // Nicht ablegbare Ordner (Ziel liegt im gezogenen Ordner) bleiben Ziel für Hinweis und Spring-Loading, nehmen aber nichts an.
-  const overFolder = (event: DragEvent) => handleDragHover(event, controller.dragOverFolder(w, index, event.shiftKey, event.clientX, event.clientY));
+  const overFolder = (event: DragEvent) => handleDragHover(event, controller.dragShift(), shift => controller.dragOverFolder(w, index, shift, event.clientX, event.clientY));
   return {
     // Gemeinsame Kennung für Detailzeile und Kachel: native Drops von außen finden damit den Ordner unter dem Zeiger.
     "data-entry-pane": w,
@@ -64,7 +64,7 @@ export function useEntryInteraction(w: WinIdx, index: number, entry: Entry) {
             if (left !== "no") controller.dragLeaveFolder(w, index, left === "deferred");
           },
           onDrop: (event: DragEvent) => {
-            if (!controller.dropOnFolder(w, index, event.shiftKey)) return;
+            if (!controller.dropOnFolder(w, index)) return;
             event.preventDefault();
             event.stopPropagation();
           },

@@ -125,6 +125,8 @@ export interface JobStatus {
   state: JobState;
   filesDone: number;
   donePaths?: string[];
+  /** Present on panic, including when there are no additional affected paths. */
+  panicChanges?: string[];
   bytesDone: number;
   bytesTotal: number;
   bytesPerSecond: number;

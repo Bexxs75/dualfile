@@ -204,7 +204,9 @@ exec /bin/sh -i
 
 impl TerminalManager {
     fn lock(&self) -> Result<MutexGuard<'_, HashMap<u64, Session>>, UiError> {
-        self.sessions.lock().map_err(|_| UiError::internal())
+        // The map only changes by whole inserts and removes, so it stays valid after a panic.
+        // Refusing it would cut off every open terminal while its programs keep running.
+        Ok(self.sessions.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn open(
@@ -617,6 +619,29 @@ mod tests {
         assert_eq!(code, Some(7));
         assert!(manager.lock().unwrap().is_empty());
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+    #[test]
+    fn a_panic_under_the_lock_keeps_open_terminals_usable() {
+        let (manager, sink, rx) = setup();
+        let id = manager
+            .open(
+                sh("read -r line; printf 'reply:%s' \"$line\""),
+                24,
+                80,
+                sink,
+            )
+            .unwrap();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _sessions = manager.sessions.lock().unwrap();
+            panic!("interrupted");
+        }));
+        assert!(poisoned.is_err());
+        assert!(manager.sessions.is_poisoned());
+        std::thread::sleep(Duration::from_millis(150));
+        manager.write(id, "hello\n").unwrap();
+        let (bytes, _) = collect(&rx, id);
+        assert!(String::from_utf8_lossy(&bytes).contains("reply:hello"));
+        assert!(manager.lock().unwrap().is_empty());
     }
     #[test]
     fn echo_round_trip_and_resize() {

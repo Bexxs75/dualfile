@@ -225,6 +225,8 @@ export interface DualfileApi extends SystemApi {
   reportIssueUrl(): Promise<string>;
   /** Nur zum Protokollieren; scheitert nie sichtbar. */
   logFrontend(level: import("./types").LogLevel, message: string): Promise<void>;
+  /** Aktueller Umschalt-Zustand am Zeiger, unabhängig von WebKit. */
+  dragShift(): boolean | Promise<boolean>;
   /** Meldet die lokalen Pfade des laufenden Drags (leer = keiner) für den Drag in andere Programme. */
   dragOutSet(paths: string[]): Promise<void>;
   appCloseNow(): Promise<void>;

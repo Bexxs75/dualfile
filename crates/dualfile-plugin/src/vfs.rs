@@ -347,8 +347,9 @@ impl WriteFinish for PluginWrite {
 
 impl Drop for PluginWrite {
     fn drop(&mut self) {
-        // never committed: the helper file must not stay behind (best effort)
-        if !self.done {
+        // never committed: the helper file must not stay behind (best effort). An unwinding
+        // write has unknown state: never delete by name or start a new process then.
+        if !self.done && !std::thread::panicking() {
             self.cleanup();
         }
     }

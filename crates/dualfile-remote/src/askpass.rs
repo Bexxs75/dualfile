@@ -93,8 +93,32 @@ pub trait PromptHandler: Send + Sync + 'static {
 }
 
 struct Directory(PathBuf);
+#[test]
+fn unwinding_preserves_a_replaced_helper_path() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("helper");
+    std::fs::create_dir(&path).unwrap();
+    let guard = Directory(path.clone());
+    std::fs::rename(&path, root.path().join("original")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("socket"), "foreign").unwrap();
+    assert!(std::panic::catch_unwind(move || {
+        let _guard = guard;
+        panic!("interrupted");
+    })
+    .is_err());
+    assert_eq!(
+        std::fs::read_to_string(path.join("socket")).unwrap(),
+        "foreign"
+    );
+}
+
 impl Drop for Directory {
     fn drop(&mut self) {
+        // A panic can leave a replaced path behind. Never clean it up by name.
+        if std::thread::panicking() {
+            return;
+        }
         let _ = fs::remove_file(self.0.join("socket"));
         let _ = fs::remove_dir(&self.0);
     }

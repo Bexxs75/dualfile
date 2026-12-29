@@ -1,7 +1,47 @@
+import { useEffect, useRef, useState } from "react";
+import type { JobStatus } from "../ipc/types";
+import type { AppState } from "../app/state";
 import { formatJobPresentation } from "../state/jobPresentation";
 import { useAppState, useController, useLanguage, useT } from "../app/context";
 import { formatBytes } from "../i18n";
 import { failureReason, isFinished, jobDisplayName, summarizeJob } from "../state/operations";
+
+// The first job event can precede the command response that registers its kind.
+function isTrash(job: JobStatus, kinds: AppState["jobKinds"]) {
+  return job.title?.kind === "trash" || kinds[job.id] === "trash";
+}
+
+function useVisibleTrash(jobs: readonly JobStatus[], kinds: AppState["jobKinds"]) {
+  const timers = useRef(new Map<number, number>());
+  const [visible, setVisible] = useState<number[]>([]);
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      pending.forEach(timer => window.clearTimeout(timer));
+      pending.clear();
+    };
+  }, []);
+  useEffect(() => {
+    // Progress events must not restart the delay. Keep revealed rows until dismissal.
+    for (const [id, timer] of timers.current) {
+      if (!jobs.some(job => job.id === id && !isFinished(job.state))) {
+        window.clearTimeout(timer);
+        timers.current.delete(id);
+      }
+    }
+    for (const job of jobs) {
+      const { id } = job;
+      if (!isTrash(job, kinds) || isFinished(job.state) || visible.includes(id) || timers.current.has(id)) continue;
+      timers.current.set(id, window.setTimeout(() => {
+        timers.current.delete(id);
+        setVisible(ids => [...ids, id]);
+      }, 500));
+    }
+    const retained = visible.filter(id => jobs.some(job => job.id === id));
+    if (retained.length !== visible.length) setVisible(retained);
+  }, [jobs, kinds, visible]);
+  return visible;
+}
 
 /** Laufende und fertige Aufträge mit Fortschritt, Abbrechen und der Fehlerliste („3 von 120 nicht kopiert“). */
 export function JobsPanel() {
@@ -10,15 +50,15 @@ export function JobsPanel() {
   const language = useLanguage();
   const jobs = useAppState((state) => state.jobs.jobs);
   const expanded = useAppState(state => state.jobsExpanded);
-  const active = jobs.filter(job => !isFinished(job.state));
-  const allPaused = active.length > 0 && active.every(job => job.state === "paused");
   const conflicts = useAppState(s => s.conflicts);
   const itemErrors = useAppState(s => s.itemErrors);
   const kinds = useAppState((state) => state.jobKinds);
   const searches = useAppState(state => state.searches);
-  // Papierkorb-Aufträge sind sofort fertig und stehen als Meldung da, nicht als Auftrag.
+  const visibleTrash = useVisibleTrash(jobs, kinds);
   // Vergleiche zeigt ihr Dialog mit eigenem Fortschritt.
-  const shown = jobs.filter((job) => kinds[job.id] !== "trash" && kinds[job.id] !== "compare");
+  const shown = jobs.filter(job => job.panicChanges || (kinds[job.id] !== "compare" && (!isTrash(job, kinds) || visibleTrash.includes(job.id))));
+  const active = shown.filter(job => !isFinished(job.state));
+  const allPaused = active.length > 0 && active.every(job => job.state === "paused");
   if (shown.length === 0) return null;
   return (
     <section className="jobs" aria-label={tr("jobs.title")}>
@@ -35,7 +75,7 @@ export function JobsPanel() {
         const presentation = formatJobPresentation({ job, kind, waiting: [...conflicts, ...itemErrors].some(q => q.jobId === job.id), hits: Object.values(searches).find(s => s.jobId === job.id)?.entries.length }, tr);
         const name = kind === "undo" ? tr("action.undo") : jobDisplayName(job, tr);
         const failedText =
-          kind === "undo" || info.failedCount === 0
+          job.panicChanges || kind === "undo" || info.failedCount === 0
             ? null
             : kind === "delete"
               ? tr("jobs.summary.delete", { deleted: job.filesDone, failed: info.failedCount })
@@ -50,7 +90,9 @@ export function JobsPanel() {
                           ? "jobs.summary.pack"
                           : kind === "sync"
                             ? "jobs.summary.sync"
-                            : "jobs.summary.copy",
+                            : isTrash(job, kinds)
+                              ? "jobs.summary.trash"
+                              : "jobs.summary.copy",
                   {
                   failed: info.failedCount,
                   total: info.totalCount,
@@ -84,6 +126,15 @@ export function JobsPanel() {
               {job.state === "running" && job.bytesPerSecond > 0 ? <span>{tr("jobs.speed", { speed: formatBytes(job.bytesPerSecond, language) })}</span> : null}
             </div>
             {finished && job.warnings.some(warning => warning.message === "partlyMoved") ? <p className="job-note">{tr("jobs.bothPlaces")}</p> : null}
+            {job.panicChanges ? (
+              <details className="job-errors" open>
+                <summary>{tr("jobs.interrupted")}</summary>
+                {job.donePaths?.length ? <><p>{tr("jobs.completedPaths")}</p>
+                  <ul>{job.donePaths.map((path, i) => <li key={i}><code>{path}</code></li>)}</ul></> : null}
+                {job.panicChanges.length ? <><p>{tr("jobs.checkPaths")}</p>
+                  <ul>{job.panicChanges.map(path => <li key={path}><code>{path}</code></li>)}</ul></> : null}
+              </details>
+            ) : null}
             {failedText ? (
               <details className="job-errors" open={finished}>
                 <summary>{job.nameProblemCount

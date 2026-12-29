@@ -147,6 +147,57 @@ fn assert_tree(at: &Path) {
 }
 
 #[test]
+fn cancelling_during_copy_or_verification_preserves_the_source() {
+    use dualfile_core::ops::{ProgressEvent, ProgressSink};
+    use std::sync::{Arc, Mutex};
+
+    struct CancelOnBytes {
+        job: Mutex<Option<JobHandle>>,
+        verifying: bool,
+    }
+    impl ProgressSink for CancelOnBytes {
+        fn event(&self, event: ProgressEvent) {
+            let ProgressEvent::BytesCopied {
+                bytes, total_bytes, ..
+            } = event
+            else {
+                return;
+            };
+            // The second half of the byte counter is the SHA-256 readback.
+            if bytes > 0 && (bytes > total_bytes / 2) == self.verifying {
+                if let Some(job) = self.job.lock().unwrap().take() {
+                    job.cancel();
+                }
+            }
+        }
+    }
+
+    if is_root() {
+        return;
+    }
+    run(
+        "cancelling_during_copy_or_verification_preserves_the_source",
+        |places| {
+            let folder = places.mine.join("folder");
+            tree(&folder);
+            for verifying in [false, true] {
+                let sink = Arc::new(CancelOnBytes {
+                    job: Mutex::new(None),
+                    verifying,
+                });
+                let job = JobHandle::new(sink.clone());
+                *sink.job.lock().unwrap() = Some(job.clone());
+                let report = ops::trash_items(&LocalVfs, &[p(&folder)], &job);
+                assert!(job.is_cancelled() && report.cancelled);
+                assert!(report.done.is_empty() && report.failed.is_empty());
+                assert_tree(&folder);
+                assert_eq!(places.in_trash(), (vec![], vec![]));
+            }
+        },
+    );
+}
+
+#[test]
 fn a_trashed_item_comes_back_to_its_drive() {
     if is_root() {
         return;

@@ -78,6 +78,7 @@ describe("Pfadabschnitte als Ablageziele", () => {
     const app = await setupApp({ left: DOCS, right: DOWNLOADS });
     startDrag(app, 0, "notizen.txt");
     const target = crumb(app, 1);
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     const moved = over(target, { shift: true });
     expect(moved.dataTransfer.dropEffect).toBe("move");
     expect(hint()).toHaveTextContent(`Verschieben nach ${HOME}`);
@@ -90,6 +91,7 @@ describe("Pfadabschnitte als Ablageziele", () => {
     const app = await setupApp({ left: DOCS, right: DOWNLOADS });
     startDrag(app, 0, "notizen.txt");
     expect(over(crumb(app, 0)).event.defaultPrevented).toBe(true);
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     dropOn(crumb(app, 0), true);
     expect(app.dialog()).toHaveAccessibleName("Verschieben");
     expect(within(app.dialog()).getByRole("textbox")).toHaveValue(HOME);
@@ -105,7 +107,7 @@ describe("Pfadabschnitte als Ablageziele", () => {
     expect(hint()).toBeNull();
     const before = dragOf(app);
     let handled = true;
-    act(() => { handled = app.runtime.controller.dropOnPath(0, DOCS, false); });
+    act(() => { handled = app.runtime.controller.dropOnPath(0, DOCS); });
     expect(handled).toBe(false);
     expect(dragOf(app)).toBe(before);
     dropOn(own);
@@ -666,6 +668,7 @@ describe("Drag-Overlay", () => {
     expectItems(names);
     expect(hint()).toHaveTextContent(`Kopieren nach ${DOWNLOADS}`);
     expect(hint()).toHaveTextContent("Umschalt gedrückt halten zum Verschieben");
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     over(app.pane(1), { x: 300, y: 200, shift: true });
     expect(hint()).toHaveTextContent(`Verschieben nach ${DOWNLOADS}`);
     expect(hint()).toHaveTextContent("Ohne Umschalt wird kopiert");
@@ -673,10 +676,11 @@ describe("Drag-Overlay", () => {
   });
 
   test("über einem Seitenleisten-Ort: Namen, „+N“, Anzahl und „Kopieren/Verschieben nach <Ort>“", async () => {
-    const { names } = await fourSelected();
+    const { app, names } = await fourSelected();
     over(place("xdg:home"));
     expectItems(names);
     expect(hint()).toHaveTextContent("Kopieren nach Home-Ordner");
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     over(place("xdg:home"), { shift: true });
     expect(hint()).toHaveTextContent("Verschieben nach Home-Ordner");
     expect(hint()).toHaveTextContent("Ohne Umschalt wird kopiert");
@@ -687,6 +691,7 @@ describe("Drag-Overlay", () => {
     over(crumb(app, 1));
     expectItems(names);
     expect(hint()).toHaveTextContent(`Kopieren nach ${HOME}`);
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     over(crumb(app, 1), { shift: true });
     expect(hint()).toHaveTextContent(`Verschieben nach ${HOME}`);
   });
@@ -713,6 +718,7 @@ describe("Drag-Overlay", () => {
     expect(hint()).toHaveTextContent("notizen.txt");
     expect(hint()).toHaveTextContent(copy);
     expect(hint()).toHaveTextContent(shift);
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     over(crumb(app, 1), { shift: true });
     expect(hint()).toHaveTextContent(release);
     expect(hint()).not.toHaveTextContent(shift);
@@ -772,7 +778,7 @@ describe("Kein früheres Ablegeziel geht verloren", () => {
     if (toast) expect(hint()).toHaveTextContent(toast);
     const event = dropOn(target);
     expect(event.defaultPrevented).toBe(true);
-    expect(dropped).toHaveBeenCalledWith(target.dataset.placeKey, false);
+    expect(dropped).toHaveBeenCalledWith(target.dataset.placeKey);
     expect(dragOf(app)).toBeNull();
     if (toast === null) expect(app.runtime.store.getState().dialog).toEqual({ kind: "trashConfirm", paths: [`${DOCS}/notizen.txt`] });
     else {
@@ -787,6 +793,7 @@ describe("Kein früheres Ablegeziel geht verloren", () => {
     const target = place("xdg:home");
     expect(over(target).event.defaultPrevented).toBe(true);
     expect(target).toHaveClass("drop-over");
+    vi.spyOn(app.api, "dragShift").mockReturnValue(true);
     dropOn(target, true);
     expect(app.dialog()).toHaveAccessibleName("Verschieben");
     expect(within(app.dialog()).getByRole("textbox")).toHaveValue(HOME);

@@ -7,11 +7,12 @@ import { baseName } from "../state/paths";
  * Ereignis (das Fenster darunter wird kein Ablegeziel), nimmt aber nichts an – so entsteht dort kein Drop;
  * `false` lässt das Ereignis unberührt zum Fenster durch.
  */
-export function handleDragHover(event: DragEvent, result: boolean | "hover"): void {
+export function handleDragHover(event: DragEvent, shift: boolean, hover: (shift: boolean) => boolean | "hover"): void {
+  const result = hover(shift);
   if (!result) return;
   event.stopPropagation();
   if (result === true) event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = result === true ? (event.shiftKey ? "move" : "copy") : "none";
+  if (event.dataTransfer) event.dataTransfer.dropEffect = result === true ? (shift ? "move" : "copy") : "none";
 }
 
 /**

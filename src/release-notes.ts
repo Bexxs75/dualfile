@@ -4,6 +4,35 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.10.1": {
+    date: "2026-12-29",
+    de: {
+      new: [],
+      improved: [
+        "Dauert das Verschieben in den Papierkorb länger, erscheint es in der Auftragsliste und lässt sich abbrechen. Bereits verschobene Einträge bleiben im Papierkorb.",
+        "Bricht ein Auftrag wegen eines internen Fehlers ab, bleibt Dualfile jetzt offen und meldet den unterbrochenen Auftrag, statt sich zu beenden. Hilfsdateien können dabei liegen bleiben.",
+        "Bei Verbindungen über SMB oder NFS kann nach jedem abgebrochenen oder fehlgeschlagenen Kopieren oder Verschieben auf den Server eine Datei *.dualfile-tmp-* liegen bleiben, bei SFTP nach einem abgebrochenen oder fehlgeschlagenen Ersetzen. Dualfile löscht sie nicht mehr, weil nicht sicher ist, dass sie von Dualfile stammt. Du kannst sie selbst löschen.",
+      ],
+      fixed: [
+        "Nach dem Markieren mit Umschalt konnte Ziehen Dateien verschieben statt kopieren (beobachtet unter GNOME mit X11).",
+        "Ein Lesezeichen auf einem Serverordner oder ein offener Reiter auf einer NFS-Verbindung verhinderte das Speichern der Einstellungen. Ordner gespeicherter Verbindungen lassen sich jetzt anheften; ist der Server getrennt, öffnet das Lesezeichen den Verbindungsdialog.",
+        "Hinweisfelder bei Serververbindungen sind in allen Designs lesbar, der Papierkorb in der Seitenleiste gilt nicht mehr als leer, wenn der Papierkorb eines Laufwerks Einträge hat, und neben Dialogen erscheint kein Browser-Menü mehr.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: [
+        "Moving to the Trash that takes longer now appears in the job list and can be cancelled. Items already moved stay in the Trash.",
+        "If an internal error interrupts a job, Dualfile now stays open and reports the interrupted job instead of closing. Temporary files may be left behind.",
+        "On SMB and NFS connections, any cancelled or failed copy or move to the server can leave a *.dualfile-tmp-* file behind; on SFTP, a cancelled or failed replace can. Dualfile no longer deletes it because it cannot be sure the file is its own. You can delete it yourself.",
+      ],
+      fixed: [
+        "After selecting with Shift, dragging could move files instead of copying them (seen on GNOME with X11).",
+        "A bookmark on a server folder, or an open tab on an NFS connection, stopped settings from being saved. Folders of saved connections can now be pinned; if the server is disconnected, the bookmark opens the connection dialog.",
+        "Notice boxes for server connections are readable in all themes, the Trash in the sidebar no longer shows as empty when a drive's trash holds items, and the browser menu no longer appears next to dialogs.",
+      ],
+    },
+  },
   "0.10.0": {
     date: "2026-12-28",
     de: {

@@ -138,6 +138,23 @@ const status = (patch: Partial<JobStatus>): JobStatus => ({
 });
 
 describe("JobsPanel", () => {
+  test("interrupted trash stays visible with confirmed changes despite late progress", async () => {
+    const { rt } = await runtime("en");
+    render(withRuntime(rt, <JobsPanel />));
+    const send = (patch: Partial<JobStatus>) => rt.store.dispatch({ type: "job", event: { type: "job", status: status(patch) } });
+    act(() => {
+      rt.store.dispatch({ type: "jobKind", id: 1, kind: "trash" });
+      send({ filesDone: 7 });
+      send({ state: "failed", filesDone: 1, donePaths: ["/a"], panicChanges: ["/b"], failed: [{ path: "/", message: "raw" }] });
+      send({ filesDone: 8 });
+    });
+    expect(screen.getByText(/job stopped unexpectedly/)).toBeInTheDocument();
+    expect(screen.getByText("/a")).toBeInTheDocument();
+    expect(screen.getByText("/b")).toBeInTheDocument();
+    expect(screen.queryByText(/raw/)).toBeNull();
+    expect(rt.store.getState().jobs.jobs[0]?.filesDone).toBe(1);
+  });
+
   test("zeigt Fortschritt, Abbrechen ruft die API; beendet mit Fehlern: Zusammenfassung und Gründe", async () => {
     const { api, rt } = await runtime();
     const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue();
@@ -185,7 +202,39 @@ describe("JobsPanel", () => {
     expect(screen.queryByText(/Kopieren/)).toBeNull();
   });
 
-  test("Papierkorb-Aufträge erscheinen nicht", async () => {
+  test("Papierkorb wartet pro Auftrag, zeigt Fortschritt und bricht den richtigen Auftrag ab", async () => {
+    const { api, rt } = await runtime();
+    const cancel = vi.spyOn(api, "cancelJob").mockResolvedValue();
+    const publish = (patch: Partial<JobStatus>) => act(() => rt.store.dispatch({
+      type: "job", event: { type: "job", status: status({
+        title: { kind: "trash", first: "tree", more: 0 }, ...patch,
+      }) },
+    }));
+    vi.useFakeTimers();
+    try {
+      render(withRuntime(rt, <JobsPanel />));
+      publish({ state: "queued", bytesDone: 0, bytesTotal: 0 });
+      expect(screen.queryByRole("region")).toBeNull();
+      act(() => rt.store.dispatch({ type: "jobKind", id: 1, kind: "trash" }));
+      act(() => vi.advanceTimersByTime(300));
+      publish({ bytesDone: 250 });
+      publish({ id: 2 });
+      publish({ id: 2, state: "done" });
+      expect(screen.queryByRole("region")).toBeNull();
+      act(() => vi.advanceTimersByTime(200));
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
+      fireEvent.click(screen.getByRole("button", { name: "Auftrag abbrechen" }));
+      expect(cancel).toHaveBeenCalledWith(1);
+      publish({ state: "cancelled" });
+      act(() => vi.advanceTimersByTime(500));
+      expect(screen.getByText("Abgebrochen")).toBeInTheDocument();
+      expect(screen.getAllByRole("group")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("Sofort fertige Papierkorb-Aufträge erscheinen nicht", async () => {
     const { rt } = await runtime();
     render(withRuntime(rt, <JobsPanel />));
     act(() => {

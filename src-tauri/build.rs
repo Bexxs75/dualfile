@@ -164,6 +164,7 @@ const COMMANDS: &[&str] = &[
     "report_issue_url",
     "log_frontend",
     "drag_out_set",
+    "drag_shift",
 ];
 
 fn main() {

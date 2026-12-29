@@ -40,20 +40,46 @@ fn safe_path(path: &Path, points: &[(PathBuf, bool)]) -> bool {
         .is_some_and(|(_, local)| *local)
         && !points.iter().any(|(p, _)| p != path && p.starts_with(path))
 }
-fn candidates(table: &str, data: Option<&Path>, uid: u32) -> Vec<PathBuf> {
-    let points = points(table);
+fn candidates(points: &[(PathBuf, bool)], data: Option<&Path>, uid: u32) -> Vec<PathBuf> {
     let mut result: Vec<_> = data.map(|data| data.join("Trash")).into_iter().collect();
-    for (mount, local) in &points {
+    for (mount, local) in points {
         if *local {
             result.push(mount.join(format!(".Trash/{uid}")));
             result.push(mount.join(format!(".Trash-{uid}")));
         }
     }
-    result.retain(|p| safe_path(p, &points));
+    result.retain(|p| safe_path(p, points));
     result.sort();
     result.dedup();
     result
 }
+/// Read-only sidebar probe. Never repair permissions or follow a link to another mount.
+/// The caller runs the entire scan under a single places-pool deadline.
+pub fn drive_trash_has_items(table: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = rustix::process::geteuid().as_raw();
+    let mounts = points(table);
+    candidates(&mounts, None, uid).into_iter().any(|root| {
+        // Even a local bind mount may require walking through a remote parent.
+        if mounts
+            .iter()
+            .any(|(path, local)| !local && root.starts_with(path))
+        {
+            return false;
+        }
+        let Ok(files) = dualfile_platform::trash_dir::open_dir_nofollow(&root.join("files")) else {
+            return false;
+        };
+        if !files.metadata().is_ok_and(|meta| meta.uid() == uid) {
+            return false;
+        }
+        rustix::fs::Dir::read_from(&files).is_ok_and(|mut entries| {
+            entries
+                .any(|entry| entry.is_ok_and(|e| !matches!(e.file_name().to_bytes(), b"." | b"..")))
+        })
+    })
+}
+
 /// The shared trust check (#56): root, `files` and `info` opened without following symlinks,
 /// owned by `uid` and not writable by group or others.
 fn open_trash(path: &Path, uid: u32) -> std::io::Result<(File, File, File)> {
@@ -132,7 +158,7 @@ pub fn discover_report(table: &str, data: &Path) -> crate::Result<Discovery> {
         Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
         _ => return Err(Error::Unsupported("trashPurgeFailed")),
     };
-    for path in candidates(table, data.as_deref(), uid) {
+    for path in candidates(&points(table), data.as_deref(), uid) {
         let probe = path.clone();
         match pool().run_keyed(
             path.to_string_lossy().into_owned(),
@@ -251,6 +277,7 @@ fn purge_with_table(
             if !removed {
                 return Ok(false);
             }
+            job.record_done(&shown);
             let mut record = name.to_os_string();
             record.push(".trashinfo");
             match rustix::fs::unlinkat(&info, &record, rustix::fs::AtFlags::empty()) {
@@ -318,11 +345,16 @@ fn empty_with<
             || job.is_cancelled(),
             move |progress| {
                 let _lease = lease;
-                purge(&target, &worker, &progress)
+                // The pool catches panics and otherwise turns them into a timeout.
+                // Forward this one to the job so it retains the completed deletions.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    purge(&target, &worker, &progress)
+                }))
             },
         );
         match result {
-            Some(Ok(part)) => {
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            Some(Ok(Ok(part))) => {
                 report.done.extend(part.done);
                 report.failed.extend(part.failed);
                 report.cancelled |= part.cancelled;
@@ -514,6 +546,33 @@ mod tests {
         assert!(same_device(&root, root_device + 1).is_err());
     }
     #[test]
+    fn purge_panic_reaches_job_with_completed_deletions() {
+        let manager = crate::jobs::JobManager::default();
+        let id = manager.submit(
+            "empty",
+            Box::new(|job| {
+                empty_with(
+                    vec!["/trash".into()],
+                    job,
+                    Arc::new(()),
+                    &Pool::new(1),
+                    Duration::from_secs(10),
+                    Arc::new(|path: &Path, job: &JobHandle, _: &ProgressWatchdog| {
+                        job.record_done(&VPath::local(path).unwrap());
+                        panic!("interrupted purge");
+                    }),
+                )
+            }),
+        );
+        let status = manager.wait(id).unwrap();
+        assert_eq!(status.state, crate::jobs::JobState::Failed);
+        assert_eq!(
+            status.report.unwrap().done,
+            [VPath::local("/trash").unwrap()]
+        );
+    }
+
+    #[test]
     fn healthy_progress_can_take_longer_than_the_old_total_budget() {
         let temp = tempfile::tempdir().unwrap();
         for i in 0..24 {
@@ -549,8 +608,10 @@ mod tests {
     fn trash_on_local_block_and_overlay_filesystems_is_included() {
         for fs in ["bcachefs", "jfs", "overlay", "fuseblk"] {
             let table = format!("1 0 8:1 / / rw - {fs} /dev/a rw");
-            assert!(candidates(&table, Some(Path::new("/home/data")), 1000)
-                .contains(&PathBuf::from("/home/data/Trash")));
+            assert!(
+                candidates(&points(&table), Some(Path::new("/home/data")), 1000)
+                    .contains(&PathBuf::from("/home/data/Trash"))
+            );
         }
         for fs in ["autofs", "nfs", "fuse.sshfs", "fuse"] {
             assert!(!trash_local_type(fs));
@@ -592,9 +653,37 @@ mod tests {
         }
     }
     #[test]
+    fn sidebar_checks_both_local_drive_layouts_without_following_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let mount = temp.path();
+        let uid = rustix::process::geteuid().as_raw();
+        let table = format!("1 0 8:1 / {} rw - ext4 /dev/a rw", mount.display());
+        for layout in [format!(".Trash-{uid}"), format!(".Trash/{uid}")] {
+            let files = mount.join(layout).join("files");
+            std::fs::create_dir_all(&files).unwrap();
+            assert!(!drive_trash_has_items(&table));
+            std::fs::write(files.join("item"), b"").unwrap();
+            assert!(drive_trash_has_items(&table));
+            for fs in ["nfs", "cifs", "autofs", "fuse.sshfs"] {
+                assert!(!drive_trash_has_items(&table.replace("ext4", fs)));
+            }
+            let parent = format!(
+                "{table}\n3 0 0:3 / {} rw - nfs host:/ rw",
+                mount.parent().unwrap().display()
+            );
+            assert!(!drive_trash_has_items(&parent));
+            let nested = format!("{table}\n2 1 0:2 / {} rw - nfs host:/ rw", files.display());
+            assert!(!drive_trash_has_items(&nested));
+            let other = tempfile::tempdir().unwrap();
+            std::fs::rename(&files, other.path().join("files")).unwrap();
+            std::os::unix::fs::symlink(other.path().join("files"), files).unwrap();
+            assert!(!drive_trash_has_items(&table));
+        }
+    }
+    #[test]
     fn candidates_skip_network_autofs_and_nested_mounts_without_probing() {
         let table = "1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 0:2 / /net rw - nfs host:/ rw\n3 1 0:3 / /auto rw - autofs auto rw\n4 1 0:4 / /data/Trash/files/dead rw - nfs host:/ rw";
-        let paths = candidates(table, Some(Path::new("/data")), 1000);
+        let paths = candidates(&points(table), Some(Path::new("/data")), 1000);
         assert!(!paths
             .iter()
             .any(|p| p.starts_with("/net") || p.starts_with("/auto") || p.starts_with("/data")));

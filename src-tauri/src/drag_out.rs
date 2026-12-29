@@ -76,6 +76,32 @@ pub fn drag_out_set(state: tauri::State<'_, Arc<DragOut>>, paths: Vec<String>) {
     state.set(paths);
 }
 
+/// WebKitGTK can retain the Shift mask from before key release. Query the pointer
+/// on the GTK thread, even while the drag grab keeps key events out of the webview.
+#[tauri::command]
+pub async fn drag_shift(app: tauri::AppHandle) -> bool {
+    use gtk::gdk::{Display, ModifierType};
+    use gtk::prelude::*;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if app
+        .run_on_main_thread(move || {
+            let shift = (|| {
+                let display = Display::default()?;
+                let pointer = display.default_seat()?.pointer()?;
+                let root = display.default_screen().root_window()?;
+                let (_, _, _, mask) = root.device_position(&pointer);
+                Some(mask.contains(ModifierType::SHIFT_MASK))
+            })();
+            let _ = tx.send(shift.unwrap_or(false));
+        })
+        .is_err()
+    {
+        return false;
+    }
+    rx.await.unwrap_or(false)
+}
+
 /// Registers the files with the document portal (org.freedesktop.portal.FileTransfer) and returns the transfer key.
 #[cfg(target_os = "linux")]
 fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::Error>> {

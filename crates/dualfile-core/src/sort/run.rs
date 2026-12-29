@@ -143,6 +143,7 @@ pub(super) fn run_with_hook(
                     hash,
                     review: review.clone(),
                 });
+                job.record_done(&source);
                 report.operations.done.push(source.clone());
                 report.operations.created.push((source.clone(), target));
 
@@ -208,8 +209,10 @@ pub(super) fn run_with_hook(
                 continue;
             }
             if let Some(mode) = linux::remove_empty_source(dir, *id) {
+                let path = VPath::local(dir)?;
+                job.record_change(&path);
                 report.removed_dirs.push(RemovedDir {
-                    path: VPath::local(dir)?,
+                    path,
                     mode: Some(mode),
                 });
             }
@@ -370,6 +373,7 @@ pub(super) mod linux {
         row: &SortRow,
         source: &OwnedFd,
         created: &mut Vec<NewDir>,
+        job: &JobHandle,
     ) -> std::result::Result<OwnedFd, Reason> {
         let mut path = plan.resolved_target.path().to_path_buf();
         let mut fd = open_directory(&path).map_err(|_| Reason::TargetNotFolder)?;
@@ -399,6 +403,7 @@ pub(super) mod linux {
                             }
                             let child = open_target_child(&fd, name)?;
                             let path = VPath::local(&path).map_err(|_| Reason::TargetNotFolder)?;
+                            job.record_change(&path);
                             let metadata = File::from(
                                 child.try_clone().map_err(|_| Reason::TargetUnverified)?,
                             )
@@ -575,7 +580,7 @@ pub(super) mod linux {
         }
         let mut created = Vec::new();
         let result = (|| {
-            let destination = target_directory(plan, row, &source, &mut created)?;
+            let destination = target_directory(plan, row, &source, &mut created, job)?;
             let named_destination =
                 open_directory(directory.path()).map_err(|_| Reason::TargetNotFolder)?;
             let named_source =
@@ -602,6 +607,7 @@ pub(super) mod linux {
                     _ => Reason::MoveFailed,
                 },
             )?;
+            job.record_change(&target);
             let observed = inspect(&destination, name).ok();
             let collision = compatible_name(&destination, row, plan.profile, true).err();
             let paths_still_match = |path, fd| {
@@ -622,6 +628,7 @@ pub(super) mod linux {
                 && renameat_with(&destination, name, &source, name, RenameFlags::NOREPLACE).is_ok()
                 && inspect(&source, name).ok() == observed
             {
+                job.forget_change(&target);
                 return Err(collision.unwrap_or(Reason::RolledBack));
             }
             Err(Reason::RollbackFailed)
@@ -631,7 +638,9 @@ pub(super) mod linux {
                 || matches!(result, Err(Reason::RollbackFailed | Reason::SourceRetained))
             {
                 report.created_dirs.push(directory.evidence);
-            } else if !remove_created(&directory) {
+            } else if remove_created(&directory) {
+                job.forget_change(&directory.evidence.path);
+            } else {
                 report
                     .warnings
                     .push((directory.evidence.path.clone(), "cleanupFailed".into()));

@@ -441,6 +441,8 @@ pub struct JobStatusDto {
     pub files_done: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub done_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panic_changes: Option<Vec<String>>,
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub bytes_per_second: f64,
@@ -534,6 +536,7 @@ pub fn job_status_dto(id: u64, name: &str, status: &JobStatus) -> JobStatusDto {
         lane: status.lane.as_deref().map(crate::lanes::opaque),
         files_done: status.files_done.max(reported_done),
         done_paths: Vec::new(),
+        panic_changes: None,
         name_scan_entries: status.name_scan_entries,
         bytes_done: status.bytes_done,
         bytes_total: status.bytes_total,

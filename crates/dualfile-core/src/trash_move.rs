@@ -18,9 +18,9 @@ use crate::vfs::{LocalVfs, VPath};
 type TrashResult<T> = std::result::Result<T, (trash::Error, Option<Error>)>;
 
 /// Moves `path` to the trash and reports the payload's device and inode if available.
-pub(crate) fn delete(path: &Path) -> TrashResult<Option<(u64, u64)>> {
+pub(crate) fn delete(path: &Path, job: &JobHandle) -> TrashResult<Option<(u64, u64)>> {
     let mut payload = None;
-    with_mover(|across| {
+    with_mover(job, |across| {
         payload = trash::os_limited::delete_with(path, across)?;
         Ok(())
     })?;
@@ -32,16 +32,19 @@ pub(crate) fn delete(path: &Path) -> TrashResult<Option<(u64, u64)>> {
 
 /// Brings `items` back to their original places; see [`delete`] for the error.
 pub(crate) fn restore(items: Vec<trash::TrashItem>) -> TrashResult<()> {
-    with_mover(|across| trash::os_limited::restore_all_with(items, across))
+    with_mover(&JobHandle::silent(), |across| {
+        trash::os_limited::restore_all_with(items, across)
+    })
 }
 
 fn with_mover(
+    job: &JobHandle,
     run: impl FnOnce(trash::os_limited::MoveAcross<'_>) -> std::result::Result<(), trash::Error>,
 ) -> TrashResult<()> {
     let mut reason = None;
     let result = run(&mut |from, to| {
         reason = None;
-        move_across(from, to).map_err(|(error, target_kept)| {
+        move_across(from, to, job).map_err(|(error, target_kept)| {
             let kind = match &error {
                 // The crate then tries the next name in the trash.
                 Error::Exists(_) => std::io::ErrorKind::AlreadyExists,
@@ -60,11 +63,11 @@ fn with_mover(
 
 /// Copies, reads the copy back, compares, and only then removes the source. If nothing could be
 /// removed, the copy goes again; otherwise it stays (`true`), as part of it is the only one.
-fn move_across(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)> {
+fn move_across(from: &Path, to: &Path, job: &JobHandle) -> std::result::Result<(), (Error, bool)> {
     let early = |error| (error, false);
     let meta = fs::symlink_metadata(from)
         .map_err(|e| early(from_io("Papierkorb-Eintrag prüfen", from, e)))?;
-    removable(from, meta.is_dir()).map_err(early)?;
+    removable(from, meta.is_dir(), job).map_err(early)?;
     if meta.is_symlink() {
         // Without the check of a move whether the target lies inside the source: that follows
         // the link, and a link to the home folder would be refused.
@@ -72,7 +75,7 @@ fn move_across(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)>
     }
     let source = VPath::local(from).map_err(early)?;
     let target = VPath::local(to).map_err(early)?;
-    let job = JobHandle::silent().with_verify(VerifyMode::Sha256);
+    let job = job.with_verify(VerifyMode::Sha256);
     let mut report = move_as(
         &LocalVfs,
         &source,
@@ -86,6 +89,8 @@ fn move_across(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)>
     }
     let error = match report.failed.is_empty() {
         false => report.failed.remove(0).1,
+        // Once something is removed a cancel is no longer harmless: report what stayed.
+        true if report.cancelled && report.done.is_empty() => Error::Cancelled,
         true if report.skipped.contains(&source) => return Err(early(Error::Exists(to.into()))),
         true => Error::SourceRetained(from.into()),
     };
@@ -122,7 +127,7 @@ fn move_link(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)> {
 
 /// Refuses before the copy what could not be removed after it: every folder that holds something
 /// must be writable. Otherwise a folder would end up partly here and partly in the trash.
-fn removable(path: &Path, folder: bool) -> Result<()> {
+fn removable(path: &Path, folder: bool, job: &JobHandle) -> Result<()> {
     let writable = |dir: &Path| {
         accessat(
             CWD,
@@ -143,6 +148,9 @@ fn removable(path: &Path, folder: bool) -> Result<()> {
         let fail = |e| from_io("Ordner lesen", &dir, e);
         let mut empty = true;
         for entry in fs::read_dir(&dir).map_err(fail)? {
+            if job.checkpoint() {
+                return Err(Error::Cancelled);
+            }
             let entry = entry.map_err(fail)?;
             empty = false;
             if entry.file_type().map_err(fail)?.is_dir() {
@@ -209,9 +217,34 @@ mod tests {
     }
     fn hooked(hooks: Hooks, from: &Path, to: &Path) -> (Error, bool) {
         HOOKS.set(hooks);
-        let result = move_across(from, to);
+        let result = move_across(from, to, &JobHandle::silent());
         HOOKS.set(Hooks::default());
         result.unwrap_err()
+    }
+
+    #[test]
+    fn a_cancel_during_removal_keeps_the_copy_and_is_not_a_plain_cancel() {
+        let (home, drive) = two_drives();
+        let (from, to) = (drive.path().join("tree"), home.path().join("tree"));
+        folder(&from);
+        let job = JobHandle::silent();
+        let cancel = job.clone();
+        let seen = std::cell::Cell::new(0);
+        HOOKS.set(Hooks {
+            before_check: Some(Rc::new(move |_: &VPath| {
+                if seen.replace(seen.get() + 1) == 1 {
+                    cancel.cancel();
+                }
+            })),
+            ..Hooks::default()
+        });
+        let result = move_across(&from, &to, &job);
+        HOOKS.set(Hooks::default());
+        let (error, target_kept) = result.unwrap_err();
+        assert!(matches!(error, Error::SourceRetained(_)) && target_kept);
+        assert_eq!(fs::read(to.join("a")).unwrap(), b"alpha");
+        assert_eq!(fs::read(to.join("b")).unwrap(), b"beta");
+        assert!(from.exists() && fs::read_dir(&from).unwrap().count() < 2);
     }
 
     #[test]
@@ -259,7 +292,7 @@ mod tests {
         let (from, to) = (drive.path().join("tree"), home.path().join("tree"));
         folder(&from);
         fs::write(&to, "foreign").unwrap();
-        let (error, target_kept) = move_across(&from, &to).unwrap_err();
+        let (error, target_kept) = move_across(&from, &to, &JobHandle::silent()).unwrap_err();
         assert!(matches!(error, Error::Exists(_)) && !target_kept);
         assert_eq!(fs::read(&to).unwrap(), b"foreign");
         assert!(from.join("a").exists());

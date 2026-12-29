@@ -927,6 +927,34 @@ fn target_changed_in_place_after_the_exchange_is_swapped_back() {
 }
 
 #[test]
+fn a_panic_before_exchange_does_not_unlink_a_replaced_staging_file() {
+    let (_d, l, r) = pair();
+    put(l.join("f.txt"), "from left", 100);
+    put(r.join("f.txt"), "old", 10);
+    let plan = replace_plan(&l, &r);
+    set_hook(&sync::hooks::BEFORE_EXCHANGE, |target| {
+        let staged = fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path().join("f.txt"))
+            .find(|p| p.exists())
+            .unwrap();
+        fs::remove_file(&staged).unwrap();
+        fs::write(staged, "foreign").unwrap();
+        panic!("before exchange");
+    });
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&plan)));
+    clear_hooks();
+    assert!(outcome.is_err());
+    assert_eq!(fs::read_to_string(r.join("f.txt")).unwrap(), "old");
+    assert!(fs::read_dir(&r).unwrap().any(|e| {
+        fs::read_to_string(e.unwrap().path().join("f.txt"))
+            .as_deref()
+            .ok()
+            == Some("foreign")
+    }));
+}
+
+#[test]
 fn a_panic_after_the_exchange_keeps_the_displaced_file() {
     let (_d, l, r) = pair();
     put(l.join("f.txt"), "from left", 100);

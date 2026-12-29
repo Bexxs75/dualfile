@@ -86,3 +86,21 @@ describe("Alt+1…9", () => {
     expect(byShortcut([], 1)).toBeNull();
   });
 });
+
+describe("persistent locations", () => {
+  it("keeps the profile root and never uses the connection ID as its label", () => {
+    expect(must(pin([], "conn:server-1!/"))[0]).toMatchObject({ name: "/", path: "conn:server-1!/" });
+    expect(must(pin([], "conn:server-1!/a!/b"))[0]?.name).toBe("b");
+  });
+  it.each(["plugin:p!/a", "sftp:c1!/a", "archive:ftp:c1%21/a.zip!/", "conn:UPPER!/a",
+    "conn:p!/a/../b", "conn:p!/a\\b", "conn:p!/a\nb", "conn:p!/" + "a/".repeat(129),
+    "conn:p!/" + "ä".repeat(128), "/" + "a".repeat(4096)])("rejects %s", path => {
+    expect(pin([], path, "Work").ok).toBe(false);
+  });
+  it("enforces byte and count limits before changing the list", () => {
+    expect(rename(three(), "/a", "ä".repeat(128)).ok).toBe(false);
+    const full = Array.from({ length: 200 }, (_, order) => ({ ...three()[0]!, order, path: "/" + order }));
+    expect(pin(full, "/another").ok).toBe(false);
+    expect(pin(full, "/0").ok).toBe(true);
+  });
+});
