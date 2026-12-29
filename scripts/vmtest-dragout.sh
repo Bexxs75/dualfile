@@ -105,6 +105,7 @@ r=$(g target 6); echo "      $r"
 grep -q 'pids=\[[0-9]' <<<"$r" && ok "$TARGET laeuft" || bad "$TARGET nicht gestartet: $r"
 dismiss_keyring
 r=$(g dualfile 10); echo "      $r"
+vnc "wait:2" "key:Escape" "wait:1"   # frische VM: AppImage-Umzugsdialog schliessen ("Not now"), sonst schluckt er jede Eingabe
 c=$(grep -o 'pids=\[[^]]*\]' <<<"$r" | tr -cd '0-9 ' | wc -w)
 [ "$c" = 1 ] && ok "Dualfile laeuft (genau ein Prozess)" || { bad "Dualfile-Start: $r"; }
 if [ "$SESS" = x11 ]; then
