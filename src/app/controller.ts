@@ -544,6 +544,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
 
   const reloadMatching = (path: string): void => {
     const norm = normalizePath(path);
+    folderSizes.invalidate(norm);
     // Auch Fenster unterhalb des geänderten Ordners laden neu: ein Vorfahre kann sie gelöscht oder umbenannt haben.
     const prefix = norm === "/" ? "/" : `${norm}/`;
     for (const w of [0, 1] as const) {

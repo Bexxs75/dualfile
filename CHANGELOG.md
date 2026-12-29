@@ -5,6 +5,11 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Fixed
+
+- Folder sizes measured with Space skip nested mounts and show a lower bound, so an unreachable share no longer blocks the measurement.
+- Dualfile clears a measured folder size when its own operations change a subfolder, even several levels down.
+
 ## [0.10.2] - 2026-12-29
 
 ### Changed

@@ -74,7 +74,7 @@ impl AppState {
     // Inline measurements need only the total, never a drill-down slot or a visible job.
     pub fn folder_size(&self, raw: &str, job: &JobHandle) -> Result<Option<(u64, bool)>, UiError> {
         let logical = crate::validate::scan_path(raw, &self.home)?;
-        let Some(mounts) = self.preview_mount_table() else {
+        let Some(mounts) = self.preview_mount_table(true) else {
             return Ok(None);
         };
         if dualfile_core::drives::path_on_network(&logical, &mounts) || job.is_cancelled() {
@@ -86,6 +86,12 @@ impl AppState {
             &path,
             &usage::UsageOptions {
                 max_entries: 1,
+                skip_mounts: mounts
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().nth(4))
+                    .map(|point| PathBuf::from(dualfile_core::drives::unescape(point)))
+                    .filter(|point| point.starts_with(&path))
+                    .collect(),
                 ..Default::default()
             },
             job,

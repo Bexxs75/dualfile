@@ -983,6 +983,7 @@ fn open_external_never_hands_a_menu_entry_to_xdg_open() {
                 "--nocapture",
             ])
             .env(CHILD, f.p("log"))
+            .env("XDG_RUNTIME_DIR", f.root.path())
             .env(
                 "PATH",
                 format!("{}:{path}", stub.parent().unwrap().display()),
@@ -1016,8 +1017,25 @@ fn open_external_never_hands_a_menu_entry_to_xdg_open() {
     assert_eq!(shown.kind, dualfile_core::lister::FileKind::Text);
     // Everything else still reaches the opener, and only that.
     f.state.open_external(&f.p("plain.txt")).unwrap();
-    let opened = fs::read_to_string(log).unwrap();
+    let opened = fs::read_to_string(&log).unwrap();
     assert_eq!(opened, format!("{}\n", f.p("plain.txt")));
+
+    // Archive members are opened as private copies. Use the same recording stub.
+    f.file("src/a.txt", "alpha");
+    pack_zip(&f, "pack.zip", &["src"]);
+    let archive = f.p("pack.zip");
+    let before = fs::read(&archive).unwrap();
+    f.state
+        .open_external(&arch(&archive, "/src/a.txt"))
+        .unwrap();
+    let kept = f.state.open_temp.lock().unwrap();
+    let copy = kept.last().unwrap().0.path().join("a.txt");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "alpha");
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        format!("{opened}{}\n", copy.display())
+    );
+    assert_eq!(fs::read(archive).unwrap(), before);
 }
 
 #[test]
@@ -1419,10 +1437,6 @@ fn every_writing_command_refuses_archive_paths_and_leaves_the_archive_alone() {
     assert_read_only(
         f.state
             .pack_archive(&[local], &folder, "x.zip", PackFormatDto::Zip),
-    );
-    assert_eq!(
-        f.state.open_external(&inside).unwrap_err().kind,
-        "unsupported"
     );
     assert_eq!(fs::read(&zip).unwrap(), before);
     assert_eq!(f.state.jobs().len(), jobs_before, "nothing was queued");
@@ -2782,6 +2796,11 @@ fn folder_size_uses_usage_rules_and_skips_network_roots() {
     f.state.mount_override = Some(Arc::from(local));
     let job = JobHandle::silent();
     assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((8, false)));
+    f.file("folder/sub/dead mount/remote", "ignored");
+    f.state.mount_override = Some(Arc::from(format!(
+        "{local}2 1 0:2 / {dir}/sub/dead\\040mount rw - nfs fake rw\n"
+    )));
+    assert_eq!(f.state.folder_size(&dir, &job).unwrap(), Some((8, true)));
     f.state.mount_override = Some(Arc::from(format!(
         "{local}2 1 0:2 / {dir} rw - nfs fake rw\n"
     )));

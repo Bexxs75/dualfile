@@ -828,59 +828,35 @@ mod tests {
     #[test]
     fn concurrency_limit_one_runs_jobs_one_after_another() {
         let m = JobManager::new(1, Arc::new(NullSink));
-        let current = Arc::new(AtomicU64::new(0));
-        let peak = Arc::new(AtomicU64::new(0));
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let mut ids = Vec::new();
-        for n in 0..3u32 {
-            let (c, p, o) = (current.clone(), peak.clone(), order.clone());
-            ids.push(m.submit(
-                "job",
-                Box::new(move |_| {
-                    let now = c.fetch_add(1, Ordering::SeqCst) + 1;
-                    p.fetch_max(now, Ordering::SeqCst);
-                    o.lock().unwrap().push(n);
-                    std::thread::sleep(Duration::from_millis(60));
-                    c.fetch_sub(1, Ordering::SeqCst);
-                    OpReport::default()
-                }),
-            ));
-        }
-        for id in ids {
-            assert_eq!(m.wait(id).unwrap().state, JobState::Done);
-        }
-        assert_eq!(peak.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            *order.lock().unwrap(),
-            vec![0, 1, 2],
-            "start in submit order"
-        );
+        check_concurrency_limit(1);
     }
 
     #[test]
     fn concurrency_limit_two_allows_two_but_not_three() {
-        let m = JobManager::new(2, Arc::new(NullSink));
-        let current = Arc::new(AtomicU64::new(0));
-        let peak = Arc::new(AtomicU64::new(0));
-        let ids: Vec<_> = (0..4)
+        check_concurrency_limit(2);
+    }
+
+    fn check_concurrency_limit(limit: usize) {
+        let m = JobManager::new(limit, Arc::new(NullSink));
+        let jobs: Vec<_> = (0..4)
             .map(|_| {
-                let (c, p) = (current.clone(), peak.clone());
-                m.submit(
-                    "job",
-                    Box::new(move |_| {
-                        let now = c.fetch_add(1, Ordering::SeqCst) + 1;
-                        p.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(80));
-                        c.fetch_sub(1, Ordering::SeqCst);
-                        OpReport::default()
-                    }),
-                )
+                let (work, started, release) = blocked_work();
+                (m.submit("job", work), started, release)
             })
             .collect();
-        for id in ids {
-            m.wait(id).unwrap();
+        // Hold each wave at a checkpoint and verify the rest are still queued.
+        for (wave, running) in jobs.chunks(limit).enumerate() {
+            for (_, started, _) in running {
+                recv(started);
+            }
+            for (id, _, _) in &jobs[(wave + 1) * limit..] {
+                assert_eq!(m.status(*id).unwrap().state, JobState::Queued);
+            }
+            for (id, _, release) in running {
+                release.send(()).unwrap();
+                assert_eq!(m.wait(*id).unwrap().state, JobState::Done);
+            }
         }
-        assert_eq!(peak.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -935,16 +911,15 @@ mod tests {
     fn wait_blocks_until_finished_and_is_repeatable() {
         let rec = Arc::new(Record::default());
         let m = JobManager::new(1, rec.clone());
-        let id = m.submit(
-            "slow",
-            Box::new(|_| {
-                std::thread::sleep(Duration::from_millis(150));
-                OpReport::default()
-            }),
-        );
-        let started = Instant::now();
-        let st = m.wait(id).unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(100));
+        let (work, started, release) = blocked_work();
+        let id = m.submit("slow", work);
+        recv(&started);
+        let st = std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| m.wait(id).unwrap());
+            assert!(!waiter.is_finished());
+            release.send(()).unwrap();
+            waiter.join().unwrap()
+        });
         assert_eq!(st.state, JobState::Done);
         // Nach `wait` ist `Finished` schon ausgeliefert.
         assert_eq!(rec.tags(id).last(), Some(&"F"));
