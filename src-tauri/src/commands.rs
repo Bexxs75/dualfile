@@ -370,7 +370,9 @@ pub async fn load_settings(
     state: Shared<'_>,
 ) -> Result<LoadedSettingsDto, UiError> {
     let mut loaded = run(state, |s| Ok(s.load_settings())).await?;
-    follow_system_on_first_start(&mut loaded, window.theme().ok());
+    if loaded.outcome == LoadOutcomeDto::Fresh {
+        follow_system_on_first_start(&mut loaded, window.theme().ok());
+    }
     Ok(loaded)
 }
 
