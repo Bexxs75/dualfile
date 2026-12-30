@@ -18,6 +18,8 @@ pub struct DragOut {
     over_entry: std::sync::atomic::AtomicBool,
     /// The last left press was on a file entry: the drag that follows carries files.
     file_press: std::sync::atomic::AtomicBool,
+    /// Shift was down at that press, before `press_state` hid it from WebKit.
+    shift_press: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -134,6 +136,28 @@ fn press_state(
     } else {
         state
     }
+}
+
+/// Thunar moves a file dropped on the same disk whenever the source allows moving; other file managers copy or
+/// ask (#188). So on XFCE a file drag offers no MOVE, unless Shift was held at the press: that asks for a move.
+fn drag_actions(
+    actions: gtk::gdk::DragAction,
+    xfce: bool,
+    shift_at_press: bool,
+) -> gtk::gdk::DragAction {
+    use gtk::gdk::DragAction;
+    if xfce && !shift_at_press && actions.contains(DragAction::COPY) {
+        actions - DragAction::MOVE
+    } else {
+        actions
+    }
+}
+
+/// `XDG_CURRENT_DESKTOP` is a colon-separated list.
+fn is_xfce(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("XFCE"))
 }
 
 /// WebKitGTK can retain the Shift mask from before key release. Query the pointer
@@ -286,7 +310,7 @@ fn open_path(path: &str) -> Option<std::os::fd::OwnedFd> {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use gtk::glib::translate::{from_glib_borrow, ToGlibPtr};
+    use gtk::glib::translate::{from_glib, from_glib_borrow, IntoGlib, ToGlibPtr};
     use gtk::prelude::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -396,10 +420,18 @@ mod linux {
             return std::ptr::null_mut();
         };
         // Only drags that began on a file entry of the main window carry files.
-        let files = STATE
+        let mut actions = actions;
+        if let Some(state) = STATE
             .get()
-            .is_some_and(|state| state.file_press.load(Ordering::Relaxed));
-        if files {
+            .filter(|state| state.file_press.load(Ordering::Relaxed))
+        {
+            static XFCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let xfce = *XFCE.get_or_init(|| {
+                std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| is_xfce(&desktop))
+            });
+            let shift = state.shift_press.load(Ordering::Relaxed);
+            actions = drag_actions(from_glib(actions), xfce, shift).into_glib();
+
             // Independent of the portal: these targets mislead drop targets on every desktop.
             remove_url_targets(targets);
             if PORTAL.load(Ordering::Relaxed) {
@@ -480,6 +512,10 @@ mod linux {
                 hover
                     .file_press
                     .store(event.button() == 1 && over, Ordering::Relaxed);
+                hover.shift_press.store(
+                    event.state().contains(gtk::gdk::ModifierType::SHIFT_MASK),
+                    Ordering::Relaxed,
+                );
                 let next = press_state(event.state(), event.button(), over);
                 if next != event.state() {
                     let raw: *const gtk::gdk::ffi::GdkEvent = ToGlibPtr::to_glib_none(&**event).0;
@@ -535,6 +571,23 @@ mod tests {
         assert_eq!(press_state(held, 1, true), M::CONTROL_MASK);
         assert_eq!(press_state(held, 1, false), held);
         assert_eq!(press_state(held, 3, true), held);
+    }
+
+    #[test]
+    fn xfce_file_drags_offer_no_move_unless_shift_was_held_at_the_press() {
+        use gtk::gdk::DragAction as A;
+        let both = A::COPY | A::MOVE;
+        assert_eq!(drag_actions(both, true, false), A::COPY);
+        assert_eq!(drag_actions(both, true, true), both);
+        assert_eq!(drag_actions(both, false, false), both);
+        // Nothing would be left to offer.
+        assert_eq!(drag_actions(A::MOVE, true, false), A::MOVE);
+
+        assert!(is_xfce("XFCE"));
+        assert!(is_xfce("X-Custom:xfce"));
+        for other in ["KDE", "ubuntu:GNOME", "MATE", "X-Cinnamon", ""] {
+            assert!(!is_xfce(other), "{other}");
+        }
     }
 
     #[cfg(target_os = "linux")]
