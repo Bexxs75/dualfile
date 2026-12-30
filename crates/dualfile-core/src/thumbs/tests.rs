@@ -2530,3 +2530,36 @@ fn raw_every_container_with_multiple_previews_selects_the_expected_image() {
         }
     }
 }
+
+#[test]
+fn svg_renders_shapes_transforms_and_strokes_into_the_expected_pixels() {
+    let data = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 160">
+        <rect width="80" height="160" fill="#ff0000"/>
+        <g transform="translate(80 0)"><path d="M0 0H80V160H0Z" fill="#00ff00"/></g>
+        <circle cx="200" cy="80" r="30" fill="#0000ff"/>
+        <line x1="240" y1="80" x2="320" y2="80" stroke="#000000" stroke-width="20" stroke-dasharray="40 40"/>
+        <text x="250" y="30" fill="#000000">no fonts</text>
+    </svg>"##;
+    let image = svg::render(data).expect("renders").to_rgba8();
+    assert_eq!(image.dimensions(), (320, 160));
+    for (x, y, rgba) in [
+        (40, 80, [255, 0, 0, 255]),
+        (120, 80, [0, 255, 0, 255]),
+        (200, 80, [0, 0, 255, 255]),
+        (200, 20, [0, 0, 0, 0]),
+        (260, 80, [0, 0, 0, 255]),
+        (300, 80, [0, 0, 0, 0]),
+    ] {
+        assert_eq!(image.get_pixel(x, y).0, rgba, "pixel {x},{y}");
+    }
+    // Text is left out on purpose: the resvg `text` feature and with it font access is off.
+    assert!(image
+        .enumerate_pixels()
+        .all(|(x, y, p)| x < 240 || y >= 40 || p.0[3] == 0));
+}
+
+#[test]
+fn svg_image_references_are_never_rendered() {
+    let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="/etc/hostname" width="10" height="10"/></svg>"#;
+    assert!(svg::render(data).is_none());
+}
