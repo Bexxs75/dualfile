@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# uinput absolute pointer daemon; commands via unix socket /tmp/uind.sock: "m X Y" "d" "u" "s SEC" "drag x1 y1 x2 y2 hold"
+# uinput absolute pointer daemon; commands via unix socket /tmp/uind.sock: "m X Y" "d" "u" "K 1|0" (Shift) "s SEC" "drag x1 y1 x2 y2 hold"
 import os, fcntl, struct, socket, time, sys
 W,H=1920,1080
 UI_SET_EVBIT=0x40045564; UI_SET_KEYBIT=0x40045565; UI_SET_ABSBIT=0x40045567; UI_DEV_CREATE=0x5501
@@ -13,9 +13,16 @@ absmax=[0]*64; absmin=[0]*64; absfuzz=[0]*64; absflat=[0]*64
 absmax[ABS_X]=W-1; absmax[ABS_Y]=H-1
 os.write(fd, name+struct.pack('<HHHH',3,0x1234,0x5678,1)+struct.pack('<I',0)+struct.pack('<64i',*absmax)+struct.pack('<64i',*absmin)+struct.pack('<64i',*absfuzz)+struct.pack('<64i',*absflat))
 fcntl.ioctl(fd,UI_DEV_CREATE)
-def emit(t,c,v):
-    os.write(fd,struct.pack('llHHi',0,0,t,c,v))
-def syn(): emit(EV_SYN,0,0)
+def emit(t,c,v,dev=fd):
+    os.write(dev,struct.pack('llHHi',0,0,t,c,v))
+def syn(dev=fd): emit(EV_SYN,0,0,dev)
+# Eigene Tastatur nur fuer Shift: so laesst sich die Taste waehrend eines Zugs halten (VNC tippt nur).
+KEY_LEFTSHIFT=42
+kbd=os.open('/dev/uinput',os.O_WRONLY|os.O_NONBLOCK)
+fcntl.ioctl(kbd,UI_SET_EVBIT,EV_KEY); fcntl.ioctl(kbd,UI_SET_KEYBIT,KEY_LEFTSHIFT)
+os.write(kbd, b'uind-keyboard'.ljust(80,b'\0')+struct.pack('<HHHH',3,0x1234,0x5679,1)+struct.pack('<I',0)+bytes(4*64*4))
+fcntl.ioctl(kbd,UI_DEV_CREATE)
+def shift(v): emit(EV_KEY,KEY_LEFTSHIFT,v,kbd); syn(kbd)
 cur=[W//2,H//2]
 def move(x,y):
     cur[0],cur[1]=x,y; emit(EV_ABS,ABS_X,int(x)); emit(EV_ABS,ABS_Y,int(y)); syn()
@@ -30,6 +37,7 @@ def run(line):
     elif c=='g': glide(float(p[1]),float(p[2]))
     elif c=='d': btn(1)
     elif c=='u': btn(0)
+    elif c=='K': shift(int(p[1]))
     elif c=='s': time.sleep(float(p[1]))
     elif c=='click': move(float(p[1]),float(p[2])); time.sleep(0.15); btn(1); time.sleep(0.08); btn(0)
     elif c=='dbl': move(float(p[1]),float(p[2])); time.sleep(0.15); [ (btn(1),time.sleep(0.06),btn(0),time.sleep(0.09)) for _ in (0,1)]

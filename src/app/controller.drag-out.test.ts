@@ -30,6 +30,28 @@ test.each([
   }
 });
 
+test("tells the backend when the pointer enters or leaves a draggable entry", async () => {
+  const api = createMockApi();
+  const hover = vi.spyOn(api, "dragEntryHover");
+  const { controller } = createRuntime(api);
+  const row = document.createElement("div");
+  row.dataset.entryIndex = "1";
+  row.setAttribute("draggable", "true");
+  const name = row.appendChild(document.createElement("span"));
+  const parent = row.cloneNode() as HTMLElement;
+  parent.setAttribute("draggable", "false");
+  document.body.append(row, parent);
+  try {
+    await controller.start();
+    for (const target of [name, row, parent, name]) target.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(hover.mock.calls).toEqual([[true], [false], [true]]);
+  } finally {
+    controller.dispose();
+    row.remove();
+    parent.remove();
+  }
+});
+
 test.each([
   { path: "archive:/home/demo/Downloads/rezept-paket.tar.gz!/", name: "README.md" },
   { path: "sftp:demo!/", name: "Datei1.txt" },

@@ -3445,6 +3445,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
     async logFrontend(): Promise<void> {},
     dragShift: () => false,
+    async dragEntryHover(): Promise<void> {},
     async dragOutSet(paths, search): Promise<void> {
       if (!search) return;
       validateHits(paths, search);

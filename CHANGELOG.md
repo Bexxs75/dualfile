@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Fixed
+
+- Holding Shift before you start dragging a file now moves it. Before, no drag started at all.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added
