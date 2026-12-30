@@ -5,6 +5,13 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-30
+
+### Fixed
+
+- Files dragged out of Dualfile can now be read by sandboxed programs (Flatpak, Snap) that have no access to their folder.
+- Dragging several files to Caja or Nemo now copies all of them. Before, Caja received only the first file and Nemo created a link instead of a copy.
+
 ## [0.11.1] - 2026-12-30
 
 ### Security

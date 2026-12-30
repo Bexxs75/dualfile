@@ -4,6 +4,25 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.11.2": {
+    date: "2026-12-30",
+    de: {
+      new: [],
+      improved: [],
+      fixed: [
+        "Programme in einer Sandbox (Flatpak, Snap) können aus Dualfile gezogene Dateien jetzt lesen, auch ohne Zugriff auf den Ordner.",
+        "Mehrere Dateien nach Caja oder Nemo ziehen kopiert jetzt alle. Vorher kam in Caja nur die erste an, und Nemo legte eine Verknüpfung an.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: [],
+      fixed: [
+        "Sandboxed programs (Flatpak, Snap) can now read files dragged out of Dualfile, even without access to the folder.",
+        "Dragging several files to Caja or Nemo now copies all of them. Before, Caja received only the first and Nemo created a link.",
+      ],
+    },
+  },
   "0.11.1": {
     date: "2026-12-30",
     de: {

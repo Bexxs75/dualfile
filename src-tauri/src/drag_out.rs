@@ -16,6 +16,8 @@ pub struct DragOut {
     transfer: Mutex<Transfer>,
     /// The pointer is over a draggable file entry (reported by the frontend before any press).
     over_entry: std::sync::atomic::AtomicBool,
+    /// The last left press was on a file entry: the drag that follows carries files.
+    file_press: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -154,7 +156,7 @@ pub async fn drag_shift(app: tauri::AppHandle) -> bool {
 
 /// Registers the files with the document portal (org.freedesktop.portal.FileTransfer) and returns the transfer key.
 #[cfg(target_os = "linux")]
-fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::Error>> {
+fn portal_connection() -> Result<&'static zbus::blocking::Connection, Box<dyn std::error::Error>> {
     // The portal ties a transfer to the D-Bus connection that started it: keep one for the app's lifetime.
     static CONNECTION: std::sync::OnceLock<zbus::blocking::Connection> = std::sync::OnceLock::new();
     if CONNECTION.get().is_none() {
@@ -164,13 +166,33 @@ fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::
             .build()?;
         let _ = CONNECTION.set(connection);
     }
-    let connection = CONNECTION.get().ok_or("no session bus")?;
+    Ok(CONNECTION.get().ok_or("no session bus")?)
+}
+
+#[cfg(target_os = "linux")]
+fn portal_proxy() -> Result<zbus::blocking::Proxy<'static>, Box<dyn std::error::Error>> {
     Ok(zbus::blocking::Proxy::new(
-        connection,
+        portal_connection()?,
         "org.freedesktop.portal.Documents",
         "/org/freedesktop/portal/documents",
         "org.freedesktop.portal.FileTransfer",
     )?)
+}
+
+/// Whether the document portal runs. GTK asks the same before it offers the portal targets
+/// (`file_transfer_portal_supported`): without the portal they would only promise data nobody can deliver.
+#[cfg(target_os = "linux")]
+fn portal_running() -> bool {
+    (|| -> Result<bool, Box<dyn std::error::Error>> {
+        let bus = zbus::blocking::Proxy::new(
+            portal_connection()?,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        Ok(bus.call("NameHasOwner", &("org.freedesktop.portal.Documents",))?)
+    })()
+    .unwrap_or(false)
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
@@ -261,6 +283,121 @@ mod linux {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static INSTALLED: AtomicBool = AtomicBool::new(false);
+    /// The document portal was seen on the session bus (asked off the GTK thread, see `refresh_portal`).
+    static PORTAL: AtomicBool = AtomicBool::new(false);
+    /// State of the main window for `gtk_drag_begin_with_coordinates`, which GTK calls without user data.
+    static STATE: std::sync::OnceLock<Arc<DragOut>> = std::sync::OnceLock::new();
+
+    const URI_LIST: &std::ffi::CStr = c"text/uri-list";
+    const NETSCAPE_URL: &std::ffi::CStr = c"_NETSCAPE_URL";
+    const PORTAL_TARGETS: [&std::ffi::CStr; 2] = [
+        c"application/vnd.portal.filetransfer",
+        c"application/vnd.portal.files",
+    ];
+
+    fn refresh_portal() {
+        let _ =
+            std::thread::Builder::new().spawn(|| PORTAL.store(portal_running(), Ordering::Relaxed));
+    }
+
+    /// Adds the portal targets next to `text/uri-list`, with the same info number, unless they are already
+    /// there (GTK >= 3.24.37 adds them itself). Returns whether the list changed.
+    ///
+    /// # Safety
+    /// `list` must be null or a valid `GtkTargetList`.
+    pub(super) unsafe fn add_portal_targets(list: *mut gtk::ffi::GtkTargetList) -> bool {
+        if list.is_null() {
+            return false;
+        }
+        let atom = |name: &'static std::ffi::CStr| {
+            gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
+        };
+        let mut info = 0;
+        if gtk::ffi::gtk_target_list_find(list, atom(URI_LIST), &mut info) == 0 {
+            return false;
+        }
+        let mut changed = false;
+        for name in PORTAL_TARGETS {
+            if gtk::ffi::gtk_target_list_find(list, atom(name), std::ptr::null_mut()) == 0 {
+                gtk::ffi::gtk_target_list_add(list, atom(name), 0, info);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Takes `_NETSCAPE_URL` off the list of a file drag (forgejo #189). WebKit adds it because the drag
+    /// carries a URL; it can only name ONE file, and Caja and Nemo prefer it over `text/uri-list`: Caja
+    /// copied just the first of several files, Nemo created a link file. Returns whether the list changed.
+    ///
+    /// # Safety
+    /// `list` must be null or a valid `GtkTargetList`.
+    pub(super) unsafe fn remove_single_url_target(list: *mut gtk::ffi::GtkTargetList) -> bool {
+        if list.is_null() {
+            return false;
+        }
+        let atom = gtk::gdk::ffi::gdk_atom_intern_static_string(NETSCAPE_URL.as_ptr());
+        if gtk::ffi::gtk_target_list_find(list, atom, std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        gtk::ffi::gtk_target_list_remove(list, atom);
+        true
+    }
+
+    type DragBegin = unsafe extern "C" fn(
+        *mut gtk::ffi::GtkWidget,
+        *mut gtk::ffi::GtkTargetList,
+        gtk::gdk::ffi::GdkDragAction,
+        std::ffi::c_int,
+        *mut gtk::gdk::ffi::GdkEvent,
+        std::ffi::c_int,
+        std::ffi::c_int,
+    ) -> *mut gtk::gdk::ffi::GdkDragContext;
+
+    /// Stands in front of GTK's function of the same name (forgejo #186). WebKit starts the HTML5 drag with
+    /// it and a target list built by `gtk_target_list_add_uri_targets`; GTK before 3.24.37 (the one in the
+    /// AppImage) puts no portal targets on that list, so a sandboxed drop target gets only a path it cannot
+    /// open. `data_get` below already answers these targets. The dynamic linker resolves WebKit's call to
+    /// the program first (build.rs exports the symbol), and the call is passed on to GTK unchanged. Nothing
+    /// is set in the environment, so started programs are not affected.
+    ///
+    /// # Safety
+    /// Called by GTK users with the arguments of `gtk_drag_begin_with_coordinates`.
+    #[no_mangle]
+    pub unsafe extern "C" fn gtk_drag_begin_with_coordinates(
+        widget: *mut gtk::ffi::GtkWidget,
+        targets: *mut gtk::ffi::GtkTargetList,
+        actions: gtk::gdk::ffi::GdkDragAction,
+        button: std::ffi::c_int,
+        event: *mut gtk::gdk::ffi::GdkEvent,
+        x: std::ffi::c_int,
+        y: std::ffi::c_int,
+    ) -> *mut gtk::gdk::ffi::GdkDragContext {
+        static REAL: std::sync::OnceLock<Option<DragBegin>> = std::sync::OnceLock::new();
+        let real = REAL.get_or_init(|| {
+            let found = libc::dlsym(libc::RTLD_NEXT, c"gtk_drag_begin_with_coordinates".as_ptr());
+            // SAFETY: the next definition after the program is GTK's, with this signature.
+            (!found.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, DragBegin>(found))
+        });
+        let Some(real) = real else {
+            return std::ptr::null_mut();
+        };
+        // Only drags that began on a file entry of the main window carry files.
+        let files = STATE
+            .get()
+            .is_some_and(|state| state.file_press.load(Ordering::Relaxed));
+        if files {
+            // Independent of the portal: this target misleads Caja and Nemo on every desktop.
+            remove_single_url_target(targets);
+            if PORTAL.load(Ordering::Relaxed) {
+                add_portal_targets(targets);
+            } else {
+                // Started later than Dualfile? Ask again for the next drag, never on the GTK thread.
+                refresh_portal();
+            }
+        }
+        real(widget, targets, actions, button, event, x, y)
+    }
 
     unsafe extern "C" fn data_get(
         _widget: *mut gtk::ffi::GtkWidget,
@@ -282,7 +419,9 @@ mod linux {
             return;
         };
         match target.name().as_str() {
-            // WebKit fills this from the placeholder URL; give the first real file instead.
+            // WebKit fills this from the placeholder URL; give the first real file instead. A file drag no
+            // longer offers this target (`remove_single_url_target`); this only serves a drag whose press
+            // was not seen on a file entry.
             "_NETSCAPE_URL" => {
                 let name = paths[0].rsplit('/').next().unwrap_or_default();
                 selection.set(&target, 8, format!("{}\n{}", uris[0], name).as_bytes());
@@ -314,6 +453,8 @@ mod linux {
         if INSTALLED.swap(true, Ordering::Relaxed) {
             return;
         }
+        let _ = STATE.set(state.clone());
+        refresh_portal();
         let _ = window.with_webview(move |webview| {
             let widget: gtk::Widget = webview.inner().clone().upcast();
             // Wayland: the first motion after an own drop can list no targets; WebKit would latch onto
@@ -322,6 +463,9 @@ mod linux {
             let hover = state.clone();
             widget.connect_button_press_event(move |_, event| {
                 let over = hover.over_entry.load(Ordering::Relaxed);
+                hover
+                    .file_press
+                    .store(event.button() == 1 && over, Ordering::Relaxed);
                 let next = press_state(event.state(), event.button(), over);
                 if next != event.state() {
                     let raw: *const gtk::gdk::ffi::GdkEvent = ToGlibPtr::to_glib_none(&**event).0;
@@ -373,6 +517,95 @@ mod tests {
         assert_eq!(press_state(held, 1, true), M::CONTROL_MASK);
         assert_eq!(press_state(held, 1, false), held);
         assert_eq!(press_state(held, 3, true), held);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_targets_follow_the_uri_list_and_are_never_doubled() {
+        use gtk::ffi::*;
+        let atom = |name: &'static std::ffi::CStr| unsafe {
+            gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
+        };
+        let portal = [
+            atom(c"application/vnd.portal.filetransfer"),
+            atom(c"application/vnd.portal.files"),
+        ];
+        let count = |list: *mut GtkTargetList| unsafe {
+            let mut n = 0;
+            // The table lists every entry, so doubled targets would show here.
+            let table = gtk_target_table_new_from_list(list, &mut n);
+            let names: Vec<String> = (0..n as usize)
+                .map(|i| {
+                    std::ffi::CStr::from_ptr((*table.add(i)).target)
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            gtk_target_table_free(table, n);
+            names
+                .iter()
+                .filter(|name| name.starts_with("application/vnd.portal."))
+                .count()
+        };
+        unsafe {
+            // A text drag (no URI list) stays as it is.
+            let text = gtk_target_list_new(std::ptr::null(), 0);
+            gtk_target_list_add(text, atom(c"text/plain"), 0, 1);
+            assert!(!linux::add_portal_targets(text));
+            assert_eq!(count(text), 0);
+            gtk_target_list_unref(text);
+
+            // WebKit's list for a file drag: the portal targets get the info number of the URI list.
+            let files = gtk_target_list_new(std::ptr::null(), 0);
+            gtk_target_list_add(files, atom(c"text/plain"), 0, 1);
+            gtk_target_list_add(files, atom(c"text/uri-list"), 0, 3);
+            assert!(linux::add_portal_targets(files));
+            for target in portal {
+                let mut info = 0;
+                assert_ne!(gtk_target_list_find(files, target, &mut info), 0);
+                assert_eq!(info, 3);
+            }
+            // A second call, or a GTK that already added them (>= 3.24.37), must not double them.
+            assert!(!linux::add_portal_targets(files));
+            assert_eq!(count(files), 2);
+            gtk_target_list_unref(files);
+
+            assert!(!linux::add_portal_targets(std::ptr::null_mut()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn single_url_target_is_removed_and_the_rest_stays() {
+        use gtk::ffi::*;
+        let atom = |name: &'static std::ffi::CStr| unsafe {
+            gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
+        };
+        let has = |list: *mut GtkTargetList, name: &'static std::ffi::CStr| unsafe {
+            gtk_target_list_find(list, atom(name), std::ptr::null_mut()) != 0
+        };
+        unsafe {
+            // WebKit's list for a file drag, in its order.
+            let files = gtk_target_list_new(std::ptr::null(), 0);
+            gtk_target_list_add(files, atom(c"text/plain"), 0, 1);
+            gtk_target_list_add(files, atom(c"text/html"), 0, 2);
+            gtk_target_list_add(files, atom(c"text/uri-list"), 0, 3);
+            gtk_target_list_add(files, atom(c"_NETSCAPE_URL"), 0, 4);
+            assert!(linux::remove_single_url_target(files));
+            assert!(!has(files, c"_NETSCAPE_URL"));
+            for kept in [c"text/plain", c"text/html", c"text/uri-list"] {
+                assert!(has(files, kept));
+            }
+            // Removing it does not stand in the way of the portal targets, in either order.
+            assert!(linux::add_portal_targets(files));
+            assert!(!linux::remove_single_url_target(files));
+            assert!(has(files, c"application/vnd.portal.filetransfer"));
+            assert!(has(files, c"application/vnd.portal.files"));
+            assert!(!has(files, c"_NETSCAPE_URL"));
+            gtk_target_list_unref(files);
+
+            assert!(!linux::remove_single_url_target(std::ptr::null_mut()));
+        }
     }
 
     #[test]
