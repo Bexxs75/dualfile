@@ -503,7 +503,10 @@ impl FtpTransport for SuppaTransport {
     fn mdtm(&mut self, path: &str) -> TResult<SystemTime> {
         let path = check_arg(path)?;
         let time = self.ftp.mdtm(path).map_err(|e| self.err(e))?;
-        let secs = time.and_utc().timestamp();
+        // MDTM times are UTC (RFC 3659), so plain calendar arithmetic is enough.
+        let secs = time
+            .duration_since(jiff::civil::DateTime::constant(1970, 1, 1, 0, 0, 0, 0))
+            .as_secs();
         let delta = Duration::from_secs(secs.unsigned_abs());
         Ok(if secs >= 0 {
             UNIX_EPOCH + delta
