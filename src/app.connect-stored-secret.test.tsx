@@ -33,6 +33,8 @@ test.each([false, true])("missing secret prompts before host trust (key file %s)
   const connect = vi.spyOn(app.api, "connectionConnect");
   show(app, profile);
   await waitFor(() => expect(passwordField()).not.toBeNull());
+  // Typed text must land in the field, not on the list's close button.
+  await waitFor(() => expect(document.activeElement).toBe(passwordField()));
   expect(connect).toHaveBeenCalledTimes(1);
   expect(screen.queryByText(/Einmal vertrauen/)).toBeNull();
 });

@@ -445,7 +445,8 @@ impl AppState {
 
     fn store_secret(&self, key: &str, secret: &Secret) -> StoreKind {
         let kind = self.connections.vault.set(key, secret);
-        if kind == StoreKind::Session {
+        // An empty secret (key file without passphrase) has nothing the user could lose.
+        if kind == StoreKind::Session && !secret.expose().is_empty() {
             self.shared.sink.emit(CoreEventDto::SecretSessionOnly);
         }
         kind

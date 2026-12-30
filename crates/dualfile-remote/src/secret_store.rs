@@ -186,6 +186,12 @@ impl SecretVault {
                 StoreKind::Keychain
             }
             Err(_) => {
+                // The call can time out although the keychain stored the item: read it back.
+                if matches!(self.primary.get(key), Ok(Some(stored)) if stored.expose() == secret.expose())
+                {
+                    let _ = self.session.delete(key);
+                    return StoreKind::Keychain;
+                }
                 let _ = self.session.set(key, secret);
                 StoreKind::Session
             }
@@ -271,6 +277,28 @@ mod tests {
         assert!(vault.delete("dualfile:p1"));
         assert!(vault.get("dualfile:p1").is_none());
         assert!(keychain.keys().is_empty());
+    }
+
+    #[test]
+    fn a_write_that_times_out_but_stored_counts_as_keychain() {
+        struct Late(std::sync::Arc<FakeKeychain>);
+        impl SecretStore for Late {
+            fn get(&self, key: &str) -> Result<Option<Secret>, SecretStoreError> {
+                self.0.get(key)
+            }
+            fn set(&self, key: &str, secret: &Secret) -> Result<(), SecretStoreError> {
+                self.0.set(key, secret)?;
+                Err(SecretStoreError)
+            }
+            fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
+                self.0.delete(key)
+            }
+        }
+        let vault = SecretVault::new(Box::new(Late(FakeKeychain::new())));
+        assert_eq!(
+            vault.set("dualfile:p1", &Secret::new("pw")),
+            StoreKind::Keychain
+        );
     }
 
     #[test]

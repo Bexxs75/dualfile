@@ -1027,6 +1027,9 @@ fn session_warning_only_on_a_requested_write_that_falls_back() {
         .connection_connect(&id, Some(PW.into()), None)
         .unwrap();
     assert_eq!(drain_events(&f), [CoreEventDto::SecretSessionOnly]);
+    // Nothing typed, nothing lost.
+    f.state.secret_set(&id, String::new()).unwrap();
+    assert!(drain_events(&f).is_empty());
 }
 
 #[test]
