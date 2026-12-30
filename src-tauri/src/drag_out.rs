@@ -289,6 +289,7 @@ mod linux {
     static STATE: std::sync::OnceLock<Arc<DragOut>> = std::sync::OnceLock::new();
 
     const URI_LIST: &std::ffi::CStr = c"text/uri-list";
+    const NETSCAPE_URL: &std::ffi::CStr = c"_NETSCAPE_URL";
     const PORTAL_TARGETS: [&std::ffi::CStr; 2] = [
         c"application/vnd.portal.filetransfer",
         c"application/vnd.portal.files",
@@ -323,6 +324,24 @@ mod linux {
             }
         }
         changed
+    }
+
+    /// Takes `_NETSCAPE_URL` off the list of a file drag (forgejo #189). WebKit adds it because the drag
+    /// carries a URL; it can only name ONE file, and Caja and Nemo prefer it over `text/uri-list`: Caja
+    /// copied just the first of several files, Nemo created a link file. Returns whether the list changed.
+    ///
+    /// # Safety
+    /// `list` must be null or a valid `GtkTargetList`.
+    pub(super) unsafe fn remove_single_url_target(list: *mut gtk::ffi::GtkTargetList) -> bool {
+        if list.is_null() {
+            return false;
+        }
+        let atom = gtk::gdk::ffi::gdk_atom_intern_static_string(NETSCAPE_URL.as_ptr());
+        if gtk::ffi::gtk_target_list_find(list, atom, std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        gtk::ffi::gtk_target_list_remove(list, atom);
+        true
     }
 
     type DragBegin = unsafe extern "C" fn(
@@ -368,6 +387,8 @@ mod linux {
             .get()
             .is_some_and(|state| state.file_press.load(Ordering::Relaxed));
         if files {
+            // Independent of the portal: this target misleads Caja and Nemo on every desktop.
+            remove_single_url_target(targets);
             if PORTAL.load(Ordering::Relaxed) {
                 add_portal_targets(targets);
             } else {
@@ -398,7 +419,9 @@ mod linux {
             return;
         };
         match target.name().as_str() {
-            // WebKit fills this from the placeholder URL; give the first real file instead.
+            // WebKit fills this from the placeholder URL; give the first real file instead. A file drag no
+            // longer offers this target (`remove_single_url_target`); this only serves a drag whose press
+            // was not seen on a file entry.
             "_NETSCAPE_URL" => {
                 let name = paths[0].rsplit('/').next().unwrap_or_default();
                 selection.set(&target, 8, format!("{}\n{}", uris[0], name).as_bytes());
@@ -548,6 +571,40 @@ mod tests {
             gtk_target_list_unref(files);
 
             assert!(!linux::add_portal_targets(std::ptr::null_mut()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn single_url_target_is_removed_and_the_rest_stays() {
+        use gtk::ffi::*;
+        let atom = |name: &'static std::ffi::CStr| unsafe {
+            gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
+        };
+        let has = |list: *mut GtkTargetList, name: &'static std::ffi::CStr| unsafe {
+            gtk_target_list_find(list, atom(name), std::ptr::null_mut()) != 0
+        };
+        unsafe {
+            // WebKit's list for a file drag, in its order.
+            let files = gtk_target_list_new(std::ptr::null(), 0);
+            gtk_target_list_add(files, atom(c"text/plain"), 0, 1);
+            gtk_target_list_add(files, atom(c"text/html"), 0, 2);
+            gtk_target_list_add(files, atom(c"text/uri-list"), 0, 3);
+            gtk_target_list_add(files, atom(c"_NETSCAPE_URL"), 0, 4);
+            assert!(linux::remove_single_url_target(files));
+            assert!(!has(files, c"_NETSCAPE_URL"));
+            for kept in [c"text/plain", c"text/html", c"text/uri-list"] {
+                assert!(has(files, kept));
+            }
+            // Removing it does not stand in the way of the portal targets, in either order.
+            assert!(linux::add_portal_targets(files));
+            assert!(!linux::remove_single_url_target(files));
+            assert!(has(files, c"application/vnd.portal.filetransfer"));
+            assert!(has(files, c"application/vnd.portal.files"));
+            assert!(!has(files, c"_NETSCAPE_URL"));
+            gtk_target_list_unref(files);
+
+            assert!(!linux::remove_single_url_target(std::ptr::null_mut()));
         }
     }
 
