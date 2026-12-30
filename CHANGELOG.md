@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Fixed
+
+- Dragging files into browsers, mail or office programs no longer offers them a link to an internal placeholder address.
+
 ## [0.11.2] - 2026-12-30
 
 ### Fixed

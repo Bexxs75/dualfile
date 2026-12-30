@@ -61,6 +61,14 @@ fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
     (!uris.is_empty()).then_some((paths, uris))
 }
 
+/// The frontend's stand-in URL (entryInteraction.ts) in data WebKit filled in. WebKit derives several targets
+/// from it (text/html, its custom pasteboard data ...), some of them as UTF-16.
+fn contains_placeholder(data: &[u8]) -> bool {
+    const ASCII: &[u8] = b"dualfile-drag:";
+    let utf16: Vec<u8> = ASCII.iter().flat_map(|&byte| [byte, 0]).collect();
+    data.windows(ASCII.len()).any(|w| w == ASCII) || data.windows(utf16.len()).any(|w| w == utf16)
+}
+
 fn existing_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
     let (paths, uris) = local_selection(paths)?;
     let m = paths.len();
@@ -289,7 +297,8 @@ mod linux {
     static STATE: std::sync::OnceLock<Arc<DragOut>> = std::sync::OnceLock::new();
 
     const URI_LIST: &std::ffi::CStr = c"text/uri-list";
-    const NETSCAPE_URL: &std::ffi::CStr = c"_NETSCAPE_URL";
+    /// Targets WebKit adds for the placeholder URL: they can only carry that one URL, not the files.
+    const URL_TARGETS: [&std::ffi::CStr; 2] = [c"_NETSCAPE_URL", c"text/html"];
     const PORTAL_TARGETS: [&std::ffi::CStr; 2] = [
         c"application/vnd.portal.filetransfer",
         c"application/vnd.portal.files",
@@ -326,22 +335,26 @@ mod linux {
         changed
     }
 
-    /// Takes `_NETSCAPE_URL` off the list of a file drag (forgejo #189). WebKit adds it because the drag
-    /// carries a URL; it can only name ONE file, and Caja and Nemo prefer it over `text/uri-list`: Caja
-    /// copied just the first of several files, Nemo created a link file. Returns whether the list changed.
+    /// Takes `_NETSCAPE_URL` and `text/html` off the list of a file drag (forgejo #189, #187). WebKit adds
+    /// them because the drag carries a URL. `_NETSCAPE_URL` can only name ONE file, and Caja and Nemo prefer it
+    /// over `text/uri-list`: Caja copied just the first of several files, Nemo created a link file.
+    /// `text/html` is a link to the frontend's placeholder URL. Returns whether the list changed.
     ///
     /// # Safety
     /// `list` must be null or a valid `GtkTargetList`.
-    pub(super) unsafe fn remove_single_url_target(list: *mut gtk::ffi::GtkTargetList) -> bool {
+    pub(super) unsafe fn remove_url_targets(list: *mut gtk::ffi::GtkTargetList) -> bool {
         if list.is_null() {
             return false;
         }
-        let atom = gtk::gdk::ffi::gdk_atom_intern_static_string(NETSCAPE_URL.as_ptr());
-        if gtk::ffi::gtk_target_list_find(list, atom, std::ptr::null_mut()) == 0 {
-            return false;
+        let mut changed = false;
+        for name in URL_TARGETS {
+            let atom = gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr());
+            if gtk::ffi::gtk_target_list_find(list, atom, std::ptr::null_mut()) != 0 {
+                gtk::ffi::gtk_target_list_remove(list, atom);
+                changed = true;
+            }
         }
-        gtk::ffi::gtk_target_list_remove(list, atom);
-        true
+        changed
     }
 
     type DragBegin = unsafe extern "C" fn(
@@ -387,8 +400,8 @@ mod linux {
             .get()
             .is_some_and(|state| state.file_press.load(Ordering::Relaxed));
         if files {
-            // Independent of the portal: this target misleads Caja and Nemo on every desktop.
-            remove_single_url_target(targets);
+            // Independent of the portal: these targets mislead drop targets on every desktop.
+            remove_url_targets(targets);
             if PORTAL.load(Ordering::Relaxed) {
                 add_portal_targets(targets);
             } else {
@@ -411,16 +424,17 @@ mod linux {
         let selection: gtk::glib::translate::Borrowed<gtk::SelectionData> = from_glib_borrow(data);
         let paths = state.get();
         let target = selection.target();
+        // Never hand out the frontend's placeholder URL (dualfile-drag:out), whatever the target: blank it first,
+        // the branches below then put the real files in.
+        if contains_placeholder(&selection.data()) {
+            selection.set(&target, 8, b"");
+        }
         let Some((paths, uris)) = existing_selection(&paths) else {
-            // Never hand out the frontend's placeholder URI (dualfile-drag:out).
-            if matches!(target.name().as_str(), "text/uri-list" | "_NETSCAPE_URL") {
-                selection.set(&target, 8, b"");
-            }
             return;
         };
         match target.name().as_str() {
             // WebKit fills this from the placeholder URL; give the first real file instead. A file drag no
-            // longer offers this target (`remove_single_url_target`); this only serves a drag whose press
+            // longer offers this target (`remove_url_targets`); this only serves a drag whose press
             // was not seen on a file entry.
             "_NETSCAPE_URL" => {
                 let name = paths[0].rsplit('/').next().unwrap_or_default();
@@ -440,7 +454,7 @@ mod linux {
                     Ok(key) => {
                         selection.set(&selection.target(), 8, key.as_bytes());
                     }
-                    // This target keeps WebKit's data; URI list and plain text still work.
+                    // URI list and plain text still work.
                     Err(error) => eprintln!("drag-out: portal transfer failed: {error}"),
                 }
             }
@@ -510,6 +524,10 @@ pub use linux::install;
 mod tests {
     use super::*;
 
+    /// GDK's atom table has no lock: tests that intern atoms must not run at the same time.
+    #[cfg(target_os = "linux")]
+    static ATOMS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn shift_is_hidden_only_from_a_left_press_on_an_entry() {
         use gtk::gdk::ModifierType as M;
@@ -522,6 +540,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn portal_targets_follow_the_uri_list_and_are_never_doubled() {
+        let _atoms = ATOMS.lock().unwrap_or_else(|e| e.into_inner());
         use gtk::ffi::*;
         let atom = |name: &'static std::ffi::CStr| unsafe {
             gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
@@ -576,7 +595,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn single_url_target_is_removed_and_the_rest_stays() {
+    fn url_targets_are_removed_and_the_rest_stays() {
+        let _atoms = ATOMS.lock().unwrap_or_else(|e| e.into_inner());
         use gtk::ffi::*;
         let atom = |name: &'static std::ffi::CStr| unsafe {
             gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
@@ -591,21 +611,46 @@ mod tests {
             gtk_target_list_add(files, atom(c"text/html"), 0, 2);
             gtk_target_list_add(files, atom(c"text/uri-list"), 0, 3);
             gtk_target_list_add(files, atom(c"_NETSCAPE_URL"), 0, 4);
-            assert!(linux::remove_single_url_target(files));
+            assert!(linux::remove_url_targets(files));
             assert!(!has(files, c"_NETSCAPE_URL"));
-            for kept in [c"text/plain", c"text/html", c"text/uri-list"] {
+            assert!(!has(files, c"text/html"));
+            for kept in [c"text/plain", c"text/uri-list"] {
                 assert!(has(files, kept));
             }
             // Removing it does not stand in the way of the portal targets, in either order.
             assert!(linux::add_portal_targets(files));
-            assert!(!linux::remove_single_url_target(files));
+            assert!(!linux::remove_url_targets(files));
             assert!(has(files, c"application/vnd.portal.filetransfer"));
             assert!(has(files, c"application/vnd.portal.files"));
             assert!(!has(files, c"_NETSCAPE_URL"));
             gtk_target_list_unref(files);
 
-            assert!(!linux::remove_single_url_target(std::ptr::null_mut()));
+            // Either of the two alone is removed as well.
+            for only in [c"text/html", c"_NETSCAPE_URL"] {
+                let list = gtk_target_list_new(std::ptr::null(), 0);
+                gtk_target_list_add(list, atom(only), 0, 1);
+                assert!(linux::remove_url_targets(list));
+                assert!(!has(list, only));
+                gtk_target_list_unref(list);
+            }
+
+            assert!(!linux::remove_url_targets(std::ptr::null_mut()));
         }
+    }
+
+    #[test]
+    fn placeholder_is_found_in_every_form_webkit_hands_out() {
+        assert!(contains_placeholder(b"dualfile-drag:out"));
+        assert!(contains_placeholder(
+            br#"<a href="dualfile-drag:out">dualfile-drag:out</a>"#
+        ));
+        let utf16: Vec<u8> = "x dualfile-drag:out"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(contains_placeholder(&utf16));
+        assert!(!contains_placeholder(b"file:///home/t/dualfile-drag.txt"));
+        assert!(!contains_placeholder(b""));
     }
 
     #[test]
