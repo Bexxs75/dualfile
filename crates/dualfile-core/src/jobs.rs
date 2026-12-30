@@ -827,7 +827,6 @@ mod tests {
 
     #[test]
     fn concurrency_limit_one_runs_jobs_one_after_another() {
-        let m = JobManager::new(1, Arc::new(NullSink));
         check_concurrency_limit(1);
     }
 

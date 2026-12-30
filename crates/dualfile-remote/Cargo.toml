@@ -30,7 +30,7 @@ nfs3_client = { version = "0.4", features = ["tokio"] }
 nfs3_types = "0.3"
 
 # WebDAV: streaming XML parser for PROPFIND responses. Pure Rust, no entity expansion.
-quick-xml = "0.38"
+quick-xml = "0.41"
 # WebDAV HTTP(S) transport: blocking HTTP/1.1 client on the same rustls+ring stack as above.
 # Pinned to 2.x: its 3.x line (via ureq-proto) rejects WebDAV extension methods (PROPFIND/MKCOL/
 # MOVE/…). The "tls" feature is rustls 0.23 + ring; default-features off keeps out OpenSSL/native-tls.

@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Security
+
+- Updated libraries with published security advisories, among them the XML parser used for WebDAV server responses and parts of the SSH implementation.
+
 ### Fixed
 
 - The copy dialog shows file sizes for files dragged in from other apps. Move previews include selected files even when moving them needs no extra disk space.
