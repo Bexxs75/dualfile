@@ -384,6 +384,8 @@ mod tests {
             identities: page.hits.into_iter().map(|h| h.identity).collect(),
         };
         let plan = f.state.plan_delete_checked(&paths, Some(&search)).unwrap();
+        // Kernel file times are coarse; without a pause the folder stamp may not move.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         f.put("d/hit-folder/new", "new");
         let input = crate::convert::DeletePlanInput { token: plan.token };
         let report = f

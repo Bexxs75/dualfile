@@ -16,6 +16,10 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    ignore:
+      # ureq 3 rejects the WebDAV methods PROPFIND, MKCOL and MOVE (crates/dualfile-remote/Cargo.toml).
+      - dependency-name: ureq
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

@@ -3,6 +3,17 @@ import { createRuntime } from "./runtime";
 import { visibleEntries } from "./state";
 import { createMockApi } from "../ipc/mock";
 
+test("native drop opens the dialog even when metadata never arrives", async () => {
+  const api = createMockApi();
+  const { controller, store } = createRuntime(api);
+  try {
+    await controller.start();
+    vi.spyOn(api, "refreshSearchHits").mockReturnValue(new Promise<never>(() => {}));
+    await controller.dropPaths(["/mnt/hung/file.txt"], "/home/demo/Downloads");
+    expect(store.getState().dialog).toMatchObject({ kind: "transfer", plan: { sources: ["/mnt/hung/file.txt"] } });
+  } finally { controller.dispose(); }
+});
+
 test.each([false, true])("native drop outside a handler clears the frame without dragend (HTML first: %s)", async htmlFirst => {
   const { controller, store } = createRuntime(createMockApi());
   try {

@@ -950,15 +950,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const moving = new Set<symbol>();
 
   function copyFiles(w: WinIdx, kind: OperationKind) {
-    clipboard = null;
-    pendingCopy = null;
+    const forget = () => { clipboard = null; pendingCopy = null; };
     const pane = snapshot(w);
     const block = copyBlock(get(), w) ?? (kind === "move"
       ? isSearchPath(pane.path) ? hitWriteBlock(get(), w) : availability.writeBlock(get(), pane.path)
       : null);
-    if (block) return toast(tr(block), "error");
+    if (block) { forget(); return toast(tr(block), "error"); }
     const entries = sel.selectedSources(pane);
+    // Nothing to copy is not a failed copy: keep what is already on the clipboard.
     if (!entries.length || isTrashPath(pane.path)) return;
+    forget();
     if (entries.length > PLAN_ROW_LIMIT) return toast(tr("clipboard.limit"), "error");
     const paths = entries.map(e => sel.entryPath(pane.path, e));
     const request = pendingCopy = isSearchPath(pane.path)
@@ -1127,8 +1128,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const block = readOnlyTarget(destination);
     if (block) { toast(tr(block), "error"); return; }
     if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
-    // External paths have no prior identity. Request current metadata in one batch.
-    const entries = await api.refreshSearchHits(sources.map(path => [path, ""])).catch(() => []);
+    // External paths have no prior identity. Request current metadata in one batch; a hung
+    // mount must not hold back the dialog, it then opens without sizes.
+    const entries = await Promise.race([
+      api.refreshSearchHits(sources.map(path => [path, ""])).catch(() => []),
+      new Promise<[]>(resolve => setTimeout(() => resolve([]), 500)),
+    ]);
     if (disposed || request !== latestDrop || get().dialog !== dialog) return;
     const plan = planPaths("copy", sources, destination, entries.map(e => e === true ? null : e));
     if (plan) openTargetConfirmation({ kind: "transfer", plan: { ...plan, external: true }, from: active }, null);
