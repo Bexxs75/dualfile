@@ -23,6 +23,13 @@ WORK_DIR=$(mktemp -d "$OUTPUT_DIR/.appimage-build.XXXXXX")
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 cp -a -- "$CARGO_TARGET_DIR/release/bundle/appimage/Dualfile.AppDir" "$WORK_DIR/AppDir"
 
+# forgejo #186: drag_out.rs stands in front of GTK's gtk_drag_begin_with_coordinates to offer the portal drag
+# targets. That only works if the program defines the symbol in its dynamic symbol table (build.rs); a
+# toolchain change could drop it silently, so fail here instead.
+readelf --dyn-syms --wide "$WORK_DIR/AppDir/usr/bin/dualfile" \
+    | awk '$8 == "gtk_drag_begin_with_coordinates" && $4 == "FUNC" && $7 != "UND" { found = 1 } END { exit !found }' \
+    || { echo 'dualfile exportiert gtk_drag_begin_with_coordinates nicht (Portal-Ziele beim Ziehen fehlen)' >&2; exit 1; }
+
 # Gebündelte Bibliotheken verursachen bei neuerem Mesa EGL_BAD_PARAMETER.
 # Quelle: https://github.com/tauri-apps/tauri/issues/15976
 for library in \
