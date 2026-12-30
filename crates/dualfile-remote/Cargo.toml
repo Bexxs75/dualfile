@@ -21,9 +21,9 @@ rustls-native-certs = "0.8"
 # SFTP: pure Rust SSH (no OpenSSL, no libssh2). `ring` as crypto back end (already used by
 # rustls above), `rsa` for rsa-sha2 host keys and user keys; no compression, no agent code used.
 smb2 = "0.43"
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "3"
-tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "rt", "net", "time", "sync", "io-util"] }
 
 # NFSv3: pure Rust client (AUTH_UNIX, no libnfs), on the shared tokio runtime.
 nfs3_client = { version = "0.4", features = ["tokio"] }

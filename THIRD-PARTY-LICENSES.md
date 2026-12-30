@@ -5,7 +5,7 @@ Scope: both Cargo lockfiles and all npm lockfile packages, including development
 platform-specific dependencies. This is an inventory, not a list of files shipped in a binary.
 Rust metadata: `vendor/*/Cargo.toml`; npm: lockfile, falling back to matching installed package metadata.
 Use `--vendor DIR` for an offline metadata mirror. No downloads or dependency resolution are performed.
-Packages: **946**. Unknown: **0**.
+Packages: **919**. Unknown: **0**.
 
 UNKNOWN is a release-review blocker: provide matching source metadata and regenerate before distribution.
 License expressions are upstream declarations; alternatives (OR) and exceptions need individual review.
@@ -41,13 +41,11 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | android_logger | 0.15.1 | MIT OR Apache-2.0 |
 | Cargo | android_system_properties | 0.1.6 | MIT OR Apache-2.0 |
 | Cargo | anyhow | 1.0.104 | MIT OR Apache-2.0 |
-| Cargo | argon2 | 0.6.0 | MIT OR Apache-2.0 |
 | Cargo | arrayref | 0.3.9 | BSD-2-Clause |
 | Cargo | arrayvec | 0.7.9 | MIT OR Apache-2.0 |
 | Cargo | async-broadcast | 0.7.2 | MIT OR Apache-2.0 |
 | Cargo | async-channel | 2.5.0 | Apache-2.0 OR MIT |
 | Cargo | async-executor | 1.14.1 | Apache-2.0 OR MIT |
-| Cargo | async-fs | 2.2.0 | Apache-2.0 OR MIT |
 | Cargo | async-io | 2.6.0 | Apache-2.0 OR MIT |
 | Cargo | async-lock | 3.5.0 | Apache-2.0 OR MIT |
 | Cargo | async-process | 2.5.0 | Apache-2.0 OR MIT |
@@ -65,21 +63,18 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | base64 | 0.22.1 | MIT OR Apache-2.0 |
 | Cargo | base64 | 0.23.1 | MIT OR Apache-2.0 |
 | Cargo | base64ct | 1.8.3 | Apache-2.0 OR MIT |
-| Cargo | bcrypt-pbkdf | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | bit-set | 0.11.1 | Apache-2.0 OR MIT |
 | Cargo | bit-set | 0.8.0 | Apache-2.0 OR MIT |
 | Cargo | bit-vec | 0.10.2 | Apache-2.0 OR MIT |
 | Cargo | bit-vec | 0.8.0 | Apache-2.0 OR MIT |
 | Cargo | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | Cargo | bitflags | 2.13.2 | MIT OR Apache-2.0 |
-| Cargo | blake2 | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | Cargo | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
 | Cargo | block-padding | 0.3.3 | MIT OR Apache-2.0 |
 | Cargo | block-padding | 0.4.2 | MIT OR Apache-2.0 |
 | Cargo | block2 | 0.6.2 | MIT |
 | Cargo | blocking | 1.7.0 | Apache-2.0 OR MIT |
-| Cargo | blowfish | 0.10.0 | MIT OR Apache-2.0 |
 | Cargo | brotli | 9.1.1 | BSD-3-Clause AND MIT |
 | Cargo | brotli-decompressor | 6.3.1 | BSD-3-Clause/MIT |
 | Cargo | bs58 | 0.5.1 | MIT/Apache-2.0 |
@@ -129,7 +124,7 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 |
 | Cargo | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 |
 | Cargo | crunchy | 0.2.4 | MIT |
-| Cargo | crypto-bigint | 0.7.10 | Apache-2.0 OR MIT |
+| Cargo | crypto-bigint | 0.7.12 | Apache-2.0 OR MIT |
 | Cargo | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
 | Cargo | crypto-common | 0.2.2 | MIT OR Apache-2.0 |
 | Cargo | crypto-primes | 0.7.2 | Apache-2.0 OR MIT |
@@ -172,10 +167,8 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | dtoa-short | 0.3.5 | MPL-2.0 |
 | Cargo | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | Cargo | dyn-clone | 1.0.20 | MIT OR Apache-2.0 |
-| Cargo | ecdsa | 0.17.1 | Apache-2.0 OR MIT |
 | Cargo | ed25519 | 3.0.0 | Apache-2.0 OR MIT |
 | Cargo | ed25519-dalek | 3.0.0 | BSD-3-Clause |
-| Cargo | elliptic-curve | 0.14.3 | Apache-2.0 OR MIT |
 | Cargo | embed-resource | 3.0.12 | MIT |
 | Cargo | embed_plist | 1.2.2 | MIT OR Apache-2.0 |
 | Cargo | endi | 1.1.1 | MIT |
@@ -194,7 +187,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | fax | 0.2.7 | MIT |
 | Cargo | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | Cargo | fern | 0.7.1 | MIT |
-| Cargo | ff | 0.14.0 | MIT/Apache-2.0 |
 | Cargo | fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause |
 | Cargo | field-offset | 0.3.6 | MIT OR Apache-2.0 |
 | Cargo | filedescriptor | 0.8.3 | MIT |
@@ -227,8 +219,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | gdkx11 | 0.18.2 | MIT |
 | Cargo | gdkx11-sys | 0.18.2 | MIT |
 | Cargo | generic-array | 0.14.7 | MIT |
-| Cargo | generic-array | 0.14.9 | MIT |
-| Cargo | generic-array | 1.4.5 | MIT |
 | Cargo | getrandom | 0.2.17 | MIT OR Apache-2.0 |
 | Cargo | getrandom | 0.3.4 | MIT OR Apache-2.0 |
 | Cargo | getrandom | 0.4.3 | MIT OR Apache-2.0 |
@@ -243,7 +233,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | glob | 0.3.4 | MIT OR Apache-2.0 |
 | Cargo | gloo-timers | 0.4.0 | MIT OR Apache-2.0 |
 | Cargo | gobject-sys | 0.18.0 | MIT |
-| Cargo | group | 0.14.0 | MIT/Apache-2.0 |
 | Cargo | gtk | 0.18.2 | MIT |
 | Cargo | gtk-sys | 0.18.2 | MIT |
 | Cargo | gtk3-macros | 0.18.2 | MIT |
@@ -257,7 +246,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | hex | 0.4.3 | MIT OR Apache-2.0 |
 | Cargo | hex-literal | 1.1.0 | MIT OR Apache-2.0 |
 | Cargo | hkdf | 0.12.4 | MIT OR Apache-2.0 |
-| Cargo | hkdf | 0.13.0 | MIT OR Apache-2.0 |
 | Cargo | hmac | 0.12.1 | MIT OR Apache-2.0 |
 | Cargo | hmac | 0.13.0 | MIT OR Apache-2.0 |
 | Cargo | html5ever | 0.39.0 | MIT OR Apache-2.0 |
@@ -316,7 +304,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | jsonptr | 0.7.1 | MIT OR Apache-2.0 |
 | Cargo | kamadak-exif | 0.6.2 | BSD-2-Clause |
 | Cargo | keccak | 0.2.2 | Apache-2.0 OR MIT |
-| Cargo | kem | 0.3.0 | Apache-2.0 OR MIT |
 | Cargo | keyboard-types | 0.8.3 | MIT OR Apache-2.0 |
 | Cargo | keyring | 3.6.3 | MIT OR Apache-2.0 |
 | Cargo | kqueue | 1.2.1 | MIT |
@@ -343,7 +330,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | markup5ever | 0.40.0 | MIT OR Apache-2.0 |
 | Cargo | md-5 | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | md4 | 0.11.0 | MIT OR Apache-2.0 |
-| Cargo | md5 | 0.8.1 | Apache-2.0 OR MIT |
 | Cargo | mdns-sd | 0.22.0 | Apache-2.0 OR MIT |
 | Cargo | memchr | 2.8.3 | Unlicense OR MIT |
 | Cargo | memoffset | 0.9.1 | MIT |
@@ -352,8 +338,8 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | Cargo | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | Cargo | mio | 1.2.4 | MIT |
-| Cargo | ml-kem | 0.3.3 | Apache-2.0 OR MIT |
-| Cargo | module-lattice | 0.2.3 | Apache-2.0 OR MIT |
+| Cargo | ml-dsa | 0.1.3 | Apache-2.0 OR MIT |
+| Cargo | module-lattice | 0.2.7 | Apache-2.0 OR MIT |
 | Cargo | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | Cargo | muda | 0.20.0 | Apache-2.0 OR MIT |
 | Cargo | mutate_once | 0.1.2 | BSD-2-Clause |
@@ -372,7 +358,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | notify-types | 2.3.0 | MIT OR Apache-2.0 |
 | Cargo | num | 0.4.3 | MIT OR Apache-2.0 |
 | Cargo | num-bigint | 0.4.8 | MIT OR Apache-2.0 |
-| Cargo | num-bigint | 0.5.1 | MIT OR Apache-2.0 |
 | Cargo | num-complex | 0.4.6 | MIT OR Apache-2.0 |
 | Cargo | num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | Cargo | num-integer | 0.1.47 | MIT OR Apache-2.0 |
@@ -407,21 +392,16 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | option-ext | 0.2.0 | MPL-2.0 |
 | Cargo | ordered-stream | 0.2.0 | MIT OR Apache-2.0 |
 | Cargo | osakit | 0.3.1 | MIT OR Apache-2.0 |
-| Cargo | p256 | 0.14.0 | Apache-2.0 OR MIT |
-| Cargo | p384 | 0.14.0 | Apache-2.0 OR MIT |
-| Cargo | p521 | 0.14.1 | Apache-2.0 OR MIT |
 | Cargo | pageant | 0.2.5 | Apache-2.0 |
 | Cargo | pango | 0.18.3 | MIT |
 | Cargo | pango-sys | 0.18.0 | MIT |
 | Cargo | parking | 2.2.1 | Apache-2.0 OR MIT |
 | Cargo | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | Cargo | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
-| Cargo | password-hash | 0.6.1 | MIT OR Apache-2.0 |
 | Cargo | pbkdf2 | 0.13.0 | MIT OR Apache-2.0 |
 | Cargo | pem | 3.0.6 | MIT |
 | Cargo | pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT |
 | Cargo | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
-| Cargo | phc | 0.6.1 | Apache-2.0 OR MIT |
 | Cargo | phf | 0.13.1 | MIT |
 | Cargo | phf | 0.14.0 | MIT |
 | Cargo | phf_codegen | 0.13.1 | MIT |
@@ -435,8 +415,7 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | pico-args | 0.5.0 | MIT |
 | Cargo | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
 | Cargo | piper | 0.2.5 | MIT OR Apache-2.0 |
-| Cargo | pkcs1 | 0.8.0-rc.4 | Apache-2.0 OR MIT |
-| Cargo | pkcs5 | 0.8.1 | Apache-2.0 OR MIT |
+| Cargo | pkcs1 | 0.8.0 | Apache-2.0 OR MIT |
 | Cargo | pkcs8 | 0.11.0 | Apache-2.0 OR MIT |
 | Cargo | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
 | Cargo | plist | 1.10.3 | MIT |
@@ -453,8 +432,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | ppmd-rust | 1.5.2 | CC0-1.0 OR MIT-0 |
 | Cargo | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
 | Cargo | precomputed-hash | 0.1.1 | MIT |
-| Cargo | primefield | 0.14.0 | Apache-2.0 OR MIT |
-| Cargo | primeorder | 0.14.0 | Apache-2.0 OR MIT |
 | Cargo | proc-macro-crate | 1.3.1 | MIT OR Apache-2.0 |
 | Cargo | proc-macro-crate | 2.0.2 | MIT OR Apache-2.0 |
 | Cargo | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 |
@@ -487,15 +464,14 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | Cargo | reqwest | 0.13.5 | MIT OR Apache-2.0 |
 | Cargo | resvg | 0.45.1 | Apache-2.0 OR MIT |
-| Cargo | rfc6979 | 0.6.0 | Apache-2.0 OR MIT |
 | Cargo | rgb | 0.8.53 | MIT |
 | Cargo | ring | 0.17.14 | Apache-2.0 AND ISC |
 | Cargo | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
-| Cargo | rsa | 0.10.0-rc.18 | MIT OR Apache-2.0 |
-| Cargo | russh | 0.65.0 | Apache-2.0 |
-| Cargo | russh-cryptovec | 0.62.0 | Apache-2.0 |
+| Cargo | rsa | 0.10.0 | MIT OR Apache-2.0 |
+| Cargo | russh | 0.67.1 | Apache-2.0 |
+| Cargo | russh-cryptovec | 0.66.2 | Apache-2.0 |
 | Cargo | russh-sftp | 3.0.1 | Apache-2.0 |
-| Cargo | russh-util | 0.52.0 | Apache-2.0 |
+| Cargo | russh-util | 0.66.0 | Apache-2.0 |
 | Cargo | rustc-demangle | 0.1.28 | MIT/Apache-2.0 |
 | Cargo | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | Cargo | rustc_version | 0.4.1 | MIT OR Apache-2.0 |
@@ -507,7 +483,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | rustls-platform-verifier-android | 0.2.0 | MIT OR Apache-2.0 |
 | Cargo | rustls-webpki | 0.103.16 | ISC |
 | Cargo | rustversion | 1.0.23 | MIT OR Apache-2.0 |
-| Cargo | salsa20 | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | same-file | 1.0.6 | Unlicense/MIT |
 | Cargo | schannel | 0.1.30 | MIT |
 | Cargo | schemars | 0.8.22 | MIT |
@@ -515,7 +490,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | schemars | 1.2.3 | MIT |
 | Cargo | schemars_derive | 0.8.22 | MIT |
 | Cargo | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
-| Cargo | scrypt | 0.12.0 | MIT OR Apache-2.0 |
 | Cargo | sec1 | 0.8.1 | Apache-2.0 OR MIT |
 | Cargo | secret-service | 4.0.0 | MIT OR Apache-2.0 |
 | Cargo | security-framework | 3.7.0 | MIT OR Apache-2.0 |
@@ -546,7 +520,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | sha1 | 0.11.0 | MIT OR Apache-2.0 |
 | Cargo | sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | Cargo | sha2 | 0.11.1 | MIT OR Apache-2.0 |
-| Cargo | sha3 | 0.12.0 | MIT OR Apache-2.0 |
 | Cargo | shake | 0.1.0 | MIT OR Apache-2.0 |
 | Cargo | shared_library | 0.1.9 | Apache-2.0/MIT |
 | Cargo | shell-words | 1.1.1 | MIT/Apache-2.0 |
@@ -570,9 +543,10 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | spin | 0.9.8 | MIT |
 | Cargo | spki | 0.8.1 | Apache-2.0 OR MIT |
 | Cargo | sponge-cursor | 0.1.0 | MIT OR Apache-2.0 |
-| Cargo | ssh-cipher | 0.3.0 | Apache-2.0 OR MIT |
-| Cargo | ssh-encoding | 0.3.0 | Apache-2.0 OR MIT |
-| Cargo | ssh-key | 0.7.0-rc.11 | Apache-2.0 OR MIT |
+| Cargo | ssh-cipher | 0.4.0 | Apache-2.0 OR MIT |
+| Cargo | ssh-derive | 0.4.3 | Apache-2.0 OR MIT |
+| Cargo | ssh-encoding | 0.4.4 | Apache-2.0 OR MIT |
+| Cargo | ssh-key | 0.7.1 | Apache-2.0 OR MIT |
 | Cargo | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | Cargo | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
 | Cargo | static_vcruntime | 3.0.0 | MIT OR Apache-2.0 OR Zlib |
@@ -741,7 +715,6 @@ Keep required upstream notices and license texts when distributing binaries; thi
 | Cargo | winreg | 0.10.1 | MIT |
 | Cargo | winreg | 0.56.0 | MIT |
 | Cargo | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| Cargo | wnaf | 0.14.1 | Apache-2.0 OR MIT |
 | Cargo | writeable | 0.6.4 | Unicode-3.0 |
 | Cargo | wry | 0.57.2 | Apache-2.0 OR MIT |
 | Cargo | x11 | 2.21.0 | MIT |

@@ -48,7 +48,7 @@ zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
 # Keep network TXT data out of daemon logs.
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
-keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "crypto-rust"] }
+keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
 dualfile-plugin = { path = "../crates/dualfile-plugin", features = ["example-binaries"] }

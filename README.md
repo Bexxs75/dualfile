@@ -185,7 +185,7 @@ Rust workspaces (`dualfile-core`, `dualfile-remote` and a separate Tauri shell),
 
 Use Node.js 24 (the locked Vitest requires at least 22.12 in its supported release lines), npm, Python 3.11+ for the license generator, and Rust with rustfmt/clippy. No fixed Rust version is declared yet; workflows currently use `stable`.
 
-On Ubuntu 22.04, the workflow installs `build-essential`, `pkg-config`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libssl-dev`, `libxdo-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` and `patchelf`. AppImage packaging additionally uses `libfuse2`, `file`, `curl`, `desktop-file-utils` and an executable `appimagetool`.
+On Ubuntu 22.04, the workflow installs `build-essential`, `pkg-config`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libssl-dev`, `libdbus-1-dev`, `libxdo-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` and `patchelf`. AppImage packaging additionally uses `libfuse2`, `file`, `curl`, `desktop-file-utils` and an executable `appimagetool`.
 
 ```sh
 npm ci
