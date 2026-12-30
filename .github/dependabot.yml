@@ -8,6 +8,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # jsdom 31.3 moved internals that Vitest 5.1 reads; URL.createObjectURL() then throws in tests
+      # (vitest-dev/vitest#12288). Remove once a Vitest release contains the fix.
+      - dependency-name: jsdom
+        versions: [">=31.3.0"]
   - package-ecosystem: cargo
     directories: ["/", "/src-tauri"]
     schedule:
