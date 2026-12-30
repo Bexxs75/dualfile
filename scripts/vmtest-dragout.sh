@@ -175,6 +175,13 @@ vnc "key:Return" "wait:2.5"
 r=$(g regr-verify "test1.txt "); grep -q 'regr=ok' <<<"$r" && ok "interner Drag: Dialog erschien, nach Bestaetigung liegt test1.txt im Zielordner der anderen Pane" || bad "interner Drag: $r"
 shot 7-intern-danach || true
 
+# Umschalt vor dem Druecken gehalten = verschieben (Forgejo #182); test2.txt liegt danach nur noch im Ziel.
+g click "$XL" "$(row 3)" >/dev/null; sleep 0.5
+g shiftdrag "$XL" "$(row 3)" "$XR" "$(row 1)" >/dev/null; sleep 1.5
+shot 8-shift-dialog || true
+vnc "key:Return" "wait:2.5"
+r=$(g moved test2.txt); grep -q 'moved=ok' <<<"$r" && ok "Umschalt vor dem Druecken: test2.txt wurde verschoben" || bad "Umschalt-Ziehen: $r"
+
 # --- Aufraeumen und belegen ---------------------------------------------------------------------------------
 g stop all | sed 's/^/      /'
 if [ "${KEEP_VM:-0}" = 1 ]; then echo "      KEEP_VM=1: VM bleibt an"

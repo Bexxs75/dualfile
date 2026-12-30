@@ -229,6 +229,8 @@ export interface DualfileApi extends SystemApi {
   logFrontend(level: import("./types").LogLevel, message: string): Promise<void>;
   /** Aktueller Umschalt-Zustand am Zeiger, unabhängig von WebKit. */
   dragShift(): boolean | Promise<boolean>;
+  /** Meldet vor jedem Drücken, ob der Zeiger auf einem ziehbaren Eintrag steht (Umschalt-Ziehen, #182). */
+  dragEntryHover(over: boolean): Promise<void>;
   /** Meldet die lokalen Pfade des laufenden Drags (leer = keiner) für den Drag in andere Programme. */
   dragOutSet(paths: string[], search?: import("./types").SearchSources): Promise<void>;
   appCloseNow(): Promise<void>;

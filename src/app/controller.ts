@@ -1158,6 +1158,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
    */
   let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState; shift: boolean; pending?: boolean; dragNotice?: TranslationKey } | null = null;
   const resetDrop = () => { internal = null; };
+  // Der Backend muss vor dem Drücken wissen, ob es einen Eintrag trifft (siehe press_state in drag_out.rs).
+  let overEntry: boolean | undefined;
+  const hoverEntry = (event: MouseEvent) => {
+    const over = event.target instanceof Element && !!event.target.closest('[data-entry-index][draggable="true"]');
+    if (over !== overEntry) void api.dragEntryHover(overEntry = over).catch(() => {});
+  };
   // Capture sees both real and replayed drops before React can end the drag.
   const captureDrop = (event: globalThis.DragEvent) => {
     if (!internal) return;
@@ -2765,6 +2771,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       document.addEventListener("keydown", dragKey, true);
       window.addEventListener("dragstart", resetDrop, true);
       window.addEventListener("drop", captureDrop, true);
+      window.addEventListener("mouseover", hoverEntry, true);
       later(pollPlaces, 60000);
       await Promise.all([refreshPlaces(), refreshDiscovery()]);
       lastSaved = currentSnapshot();
@@ -2799,6 +2806,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     document.removeEventListener("keydown", dragKey, true);
     window.removeEventListener("dragstart", resetDrop, true);
     window.removeEventListener("drop", captureDrop, true);
+    window.removeEventListener("mouseover", hoverEntry, true);
     window.removeEventListener("focus", focusPlaces);
     document.removeEventListener("visibilitychange", visibilityPlaces);
     void api.placesSetVisible(false).catch(() => {});

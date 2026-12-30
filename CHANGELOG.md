@@ -16,6 +16,9 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 - Space measures a folder after you click it and still toggles its selection.
 - A failed copy or cut clears the previous file selection from the clipboard.
 - A temporary read error no longer removes files left on the clipboard after a partial move.
+### Fixed
+
+- Holding Shift before you start dragging a file now moves it. Before, no drag started at all.
 
 ## [0.11.0] - 2026-12-29
 

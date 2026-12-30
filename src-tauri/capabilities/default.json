@@ -129,6 +129,7 @@
     "allow-log-frontend",
     "allow-drag-out-set",
     "allow-drag-shift",
+    "allow-drag-entry-hover",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-is-maximized",

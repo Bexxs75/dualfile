@@ -167,6 +167,7 @@ const COMMANDS: &[&str] = &[
     "log_frontend",
     "drag_out_set",
     "drag_shift",
+    "drag_entry_hover",
 ];
 
 fn main() {

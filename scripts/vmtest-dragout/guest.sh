@@ -2,7 +2,7 @@
 # Gast-Hilfsskript fuer scripts/vmtest-dragout.sh (laeuft IN der Test-VM, nicht auf dem Host).
 # Aufruf: bash ~/dragout/guest.sh <Befehl> [Argumente]; ein Schritt je Aufruf, die Ausgabe ist das Ergebnis.
 # Befehle: info keyring warmup prep rules target dualfile tile click drag clean verify regr-clean regr-verify quelle-verify
-#          bus-start bus-stop stop
+#          bus-start bus-stop shiftdrag moved stop
 set -u
 D=$HOME/dragout            # Arbeitsordner im Gast (Binary, uinput-Dienst, Logs)
 Q=$HOME/quelle             # Testbaum (Quelle): test1-4.txt, ordner1/in.txt
@@ -138,6 +138,11 @@ RULES
     xdotool windowactivate "$DW" 2>/dev/null; sleep 1; echo "tile=ok" ;;
   click) pclick "$2" "$3" ;;
   drag) pdrag "$2" "$3" "$4" "$5" "${6:-0.8}" "${7:-detour}" ;;
+  shiftdrag) # shiftdrag X1 Y1 X2 Y2: Umschalt schon VOR dem Druecken halten (Forgejo #182)
+    if [ "$SESS" = wayland ]; then python3 "$D/uin.py" "K 1" "s 0.3" >/dev/null; else xdotool keydown shift; fi
+    pdrag "$2" "$3" "$4" "$5" 0.3 direct
+    if [ "$SESS" = wayland ]; then python3 "$D/uin.py" "K 0" >/dev/null; else xdotool keyup shift; fi ;;
+  moved) [ ! -e "$Q/$2" ] && [ -f "$R/$2" ] && echo "moved=ok" || echo "moved=BAD" ;;
   clean) find "$Z" -mindepth 1 -depth -not -name _platzhalter.txt -delete; echo "clean=ok" ;;
   verify) # verify "<erwartete Liste, sortiert, durch Leerzeichen getrennt>": Soll/Ist und Inhaltsvergleich mit der Quelle
     want="$2"; got=$(lsq "$Z"); bad=""
