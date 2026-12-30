@@ -1,0 +1,30 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      npm:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directories: ["/", "/src-tauri"]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      cargo:
+        patterns: ["*"]
+    ignore:
+      # ureq 3 rejects the WebDAV methods PROPFIND, MKCOL and MOVE (crates/dualfile-remote/Cargo.toml).
+      - dependency-name: ureq
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]

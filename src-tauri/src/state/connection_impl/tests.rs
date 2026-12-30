@@ -978,6 +978,83 @@ fn the_password_appears_nowhere() {
 }
 
 #[test]
+fn listing_never_probes_the_keychain_and_missing_passphrases_stop_before_transport() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let f = fixture_with_hooks(
+        None,
+        Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    let mut d = dto("Key", ConnectionProtocol::Sftp);
+    d.save_secret = true;
+    d.auth = AuthDto::KeyFile {
+        path: "/home/u/.ssh/id".into(),
+    };
+    let id = f.save(d);
+    calls.store(0, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert!(!f.state.connections_list()[0].secret_set);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        kind(f.state.connection_connect(&id, None, None)),
+        "needsPassword"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn session_warning_only_on_a_requested_write_that_falls_back() {
+    let f = fixture();
+    f.ftp.state().cert.as_mut().unwrap().chain = ChainStatus::Valid;
+    let mut d = dto("Saved", ConnectionProtocol::Ftps);
+    d.save_secret = true;
+    let id = f.save(d);
+    let other = f.save(dto("Unsaved", ConnectionProtocol::Ftps));
+    drain_events(&f);
+    f.state.secret_set(&id, PW.into()).unwrap();
+    f.keychain.set_broken(true);
+    f.state
+        .connection_connect(&other, Some(PW.into()), None)
+        .unwrap();
+    assert!(drain_events(&f).is_empty());
+    f.state.secret_set(&id, PW.into()).unwrap();
+    assert_eq!(drain_events(&f), [CoreEventDto::SecretSessionOnly]);
+    f.state
+        .connection_connect(&id, Some(PW.into()), None)
+        .unwrap();
+    assert_eq!(drain_events(&f), [CoreEventDto::SecretSessionOnly]);
+    // Nothing typed, nothing lost.
+    f.state.secret_set(&id, String::new()).unwrap();
+    assert!(drain_events(&f).is_empty());
+}
+
+#[test]
+fn session_warning_waits_for_trust() {
+    let f = fixture();
+    let mut d = dto("Saved", ConnectionProtocol::Sftp);
+    d.save_secret = true;
+    let id = f.save(d);
+    f.keychain.set_broken(true);
+    drain_events(&f);
+    let ConnectOutcomeDto::NeedsTrust { fingerprint, .. } = f
+        .state
+        .connection_connect(&id, Some(PW.into()), None)
+        .unwrap()
+    else {
+        panic!("expected host key confirmation");
+    };
+    assert!(drain_events(&f).is_empty());
+    f.state
+        .connection_trust(&id, TrustDecisionDto::Once, &fingerprint)
+        .unwrap();
+    assert_eq!(drain_events(&f), [CoreEventDto::SecretSessionOnly]);
+}
+
+#[test]
 fn secrets_go_to_the_keychain_or_fall_back_to_the_session() {
     let f = fixture();
     f.ftp.state().cert.as_mut().unwrap().chain = ChainStatus::Valid;
@@ -994,8 +1071,8 @@ fn secrets_go_to_the_keychain_or_fall_back_to_the_session() {
     assert_eq!(secret_store, SecretStoreDto::Keychain);
     assert_eq!(f.keychain.keys(), [format!("dualfile:{id}")]);
     let entry = &f.state.connections_list()[0];
-    assert!(entry.secret_set);
-    assert_eq!(entry.secret_store, SecretStoreDto::Keychain);
+    assert!(!entry.secret_set);
+    assert_eq!(entry.secret_store, SecretStoreDto::None);
     // the stored one is used without typing it again
     f.state.connection_disconnect(&id).unwrap();
     assert!(matches!(
@@ -1026,7 +1103,10 @@ fn secrets_go_to_the_keychain_or_fall_back_to_the_session() {
     // without a stored or typed secret the login fails
     f.state.connection_disconnect(&id).unwrap();
     f.state.secret_clear(&id).unwrap();
-    assert_eq!(kind(f.state.connection_connect(&id, None, None)), "auth");
+    assert_eq!(
+        kind(f.state.connection_connect(&id, None, None)),
+        "needsPassword"
+    );
 }
 
 #[test]
@@ -1469,8 +1549,7 @@ fn a_changed_login_drops_the_saved_password() {
     d.id = f.save(d.clone());
     f.state.secret_set(&d.id, PW.into()).unwrap();
     // an unchanged login keeps the password
-    f.state.connection_save(d.clone()).unwrap();
-    assert!(f.state.connections_list()[0].secret_set);
+    assert!(f.state.connection_save(d.clone()).unwrap().secret_set);
     d.user = "someone-else".into();
     assert!(!f.state.connection_save(d).unwrap().secret_set);
 }

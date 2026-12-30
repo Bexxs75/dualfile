@@ -1181,6 +1181,7 @@ pub enum CoreEventDto {
     },
     /// A profile was saved, deleted or imported (possibly from the editor window).
     ConnectionsChanged,
+    SecretSessionOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

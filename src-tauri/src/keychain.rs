@@ -1,5 +1,5 @@
 //! The system keychain behind `SecretStore` (Secret Service / KWallet on Linux through the
-//! `keyring` crate, pure Rust over D-Bus). Where no keychain back end exists the store is
+//! `keyring` crate over the system libdbus). Where no keychain back end exists the store is
 //! missing and the vault keeps secrets in the session memory only.
 //!
 //! The keychain's own error texts are dropped: `SecretStoreError` says "not available" and

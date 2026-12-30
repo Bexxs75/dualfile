@@ -656,6 +656,8 @@ mod tests {
     #[test]
     fn a_target_changed_before_removal_keeps_the_source() {
         let replace: fn(&Path) = |path| {
+            // Same text, maybe the same inode again: only a later ctime tells.
+            std::thread::sleep(std::time::Duration::from_millis(20));
             fs::remove_file(path).unwrap();
             fs::write(path, "alpha").unwrap();
         };

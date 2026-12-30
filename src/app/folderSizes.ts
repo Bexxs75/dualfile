@@ -46,7 +46,7 @@ export function createFolderSizes(api: DualfileApi, get: () => AppState, dispatc
   function mark(w: WinIdx) {
     const state = get(), tab = activeTabOf(state, w), entry = focusedEntry(state, w);
     if (!entry || entry.kind !== "dir" || entry.name === ".." || !tab.path.startsWith("/") ||
-        tab.selection.selected.has(entry.name) || tab.folderSizes?.has(entry.name) || queue.length >= 32) return;
+        tab.folderSizes?.has(entry.name) || queue.length >= 32) return;
     const path = joinPath(tab.path, entry.name);
     const under = (root: string) => path === root || path.startsWith(root.replace(/\/$/, "") + "/");
     if (state.places?.networkMounts.some(m => m.mountedAt && under(m.mountedAt)) ||

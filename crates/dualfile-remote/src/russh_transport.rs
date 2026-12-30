@@ -205,14 +205,47 @@ fn load_key(path: &str, passphrase: &Secret) -> TResult<PrivateKey> {
             "Die Schlüsseldatei ist nicht lesbar".into(),
         ));
     }
+    let contents = std::fs::read_to_string(path)
+        .map_err(|_| TransportError::Connection("Die Schlüsseldatei ist nicht lesbar".into()))?;
+    decode_key(&contents, passphrase)
+}
+
+fn decode_key(contents: &str, passphrase: &Secret) -> TResult<PrivateKey> {
     let pass = (!passphrase.is_empty()).then(|| passphrase.expose());
-    russh::keys::load_secret_key(path, pass).map_err(|_| {
+    russh::keys::decode_secret_key(contents, pass).map_err(|error| {
+        // With a wrong passphrase russh returns a decoder error. Check whether
+        // the same file requires a passphrase before asking the user to retry.
+        if matches!(error, russh::keys::Error::KeyIsEncrypted)
+            || (pass.is_some()
+                && matches!(
+                    russh::keys::decode_secret_key(contents, None),
+                    Err(russh::keys::Error::KeyIsEncrypted)
+                ))
+        {
+            return TransportError::Auth;
+        }
         // no library text: it could be about the key material
         TransportError::Connection(
             "Die Schlüsseldatei konnte nicht gelesen werden (Format oder Passphrase falsch)".into(),
         )
     })
 }
+
+/// Key exchange as offered up to 0.11.0. russh 0.67 leaves the large DH groups (15 to 18) out by
+/// default, but hardened servers may accept nothing else.
+const KEX_ORDER: &[russh::kex::Name] = &[
+    russh::kex::MLKEM768X25519_SHA256,
+    russh::kex::CURVE25519,
+    russh::kex::CURVE25519_PRE_RFC_8731,
+    russh::kex::DH_GEX_SHA256,
+    russh::kex::DH_G18_SHA512,
+    russh::kex::DH_G17_SHA512,
+    russh::kex::DH_G16_SHA512,
+    russh::kex::DH_G15_SHA512,
+    russh::kex::DH_G14_SHA256,
+    russh::kex::EXTENSION_SUPPORT_AS_CLIENT,
+    russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+];
 
 /// Runs one request with the time limit; a connection error marks the transport dead.
 fn call_on<R>(
@@ -349,6 +382,7 @@ impl RusshTransport {
                 hash: Some(HashAlg::Sha256),
             },
         ]);
+        config.preferred.kex = Cow::Borrowed(KEX_ORDER);
         config.keepalive_interval = Some(Duration::from_secs(30));
         config.keepalive_max = 3;
         config.nodelay = true;
@@ -795,6 +829,20 @@ mod tests {
         assert!(!e.to_string().contains("MARKER") && !format!("{e:?}").contains("MARKER"));
         std::fs::remove_file(bogus).ok();
         assert!(check_text("a\nb").is_err() && check_text("/ok").is_ok());
+    }
+
+    /// Guards the russh features: an encrypted ECDSA key must stay readable.
+    #[test]
+    fn an_encrypted_ecdsa_key_file_is_readable() {
+        // Throwaway key generated for this test only, passphrase "testphrase".
+        const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCgNCmREZ\n9JFWKmIOaYclYfAAAAGAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlz\ndHAyNTYAAABBBDojVJb9jdkNOKL18mXICzCjyYu6iuwSwTzP/QDbMVlS+n2W6LH/CFGFsJ\nt23CO2KJDIaKkDUJJIBGZ8QApFP7cAAACgsFpTfwaFlxSzwlSpxm8SuNA1UGeM1SJUjLwH\nxo+RQ9Jdsv6qKop4IlHKSSuseVgDxMJpJ/cH0rSyQsWjswZNCkPCevsKO/XTUJya4atJD6\n5Y7iL5Z7TcNE0d9y3D6tqGo+R/iytYbexTmkCZvvR4vLqFr+wR72zZlH/DhLsrjElXLuYf\nnGPuMAqxzZr8bLhior67iPfjefSdASmEN1+Gew==\n-----END OPENSSH PRIVATE KEY-----\n";
+        assert!(russh::keys::decode_secret_key(KEY, Some("testphrase")).is_ok());
+        for pass in ["wrong", ""] {
+            assert!(matches!(
+                decode_key(KEY, &Secret::new(pass)),
+                Err(TransportError::Auth)
+            ));
+        }
     }
 
     fn tempfile_in(dir: &std::path::Path, data: &[u8]) -> std::path::PathBuf {

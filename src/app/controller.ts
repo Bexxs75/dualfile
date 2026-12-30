@@ -950,13 +950,16 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const moving = new Set<symbol>();
 
   function copyFiles(w: WinIdx, kind: OperationKind) {
+    const forget = () => { clipboard = null; pendingCopy = null; };
     const pane = snapshot(w);
     const block = copyBlock(get(), w) ?? (kind === "move"
       ? isSearchPath(pane.path) ? hitWriteBlock(get(), w) : availability.writeBlock(get(), pane.path)
       : null);
-    if (block) return toast(tr(block), "error");
+    if (block) { forget(); return toast(tr(block), "error"); }
     const entries = sel.selectedSources(pane);
+    // Nothing to copy is not a failed copy: keep what is already on the clipboard.
     if (!entries.length || isTrashPath(pane.path)) return;
+    forget();
     if (entries.length > PLAN_ROW_LIMIT) return toast(tr("clipboard.limit"), "error");
     const paths = entries.map(e => sel.entryPath(pane.path, e));
     const request = pendingCopy = isSearchPath(pane.path)
@@ -1093,7 +1096,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     try {
       const root = archiveRootOf(source);
       const { entries } = await api.list(root);
-      const plan = planPaths("copy", entries.filter((e) => e.name !== "..").map((e) => joinPath(root, e.name)), destination);
+      const children = entries.filter(e => e.name !== "..");
+      const plan = planPaths("copy", children.map(e => joinPath(root, e.name)), destination, children);
       if (!plan) { toast(tr("extract.empty"), "info"); return; }
       openTargetConfirmation({ kind: "transfer", plan: { ...plan, extract: true, archiveName: archiveBaseName(entry.name) }, from: w }, captured);
     } catch (error) {
@@ -1116,13 +1120,23 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (paths.length > 0) await duplicatePaths(paths);
   }
 
+  let latestDrop = 0;
   /** Opens the copy dialog for absolute paths dropped from outside onto `destination`: copy only, the native drop event carries no modifier keys. shortcut: Shift+drop = move is not available here. */
-  function dropPaths(sources: string[], destination: string): void {
+  async function dropPaths(sources: string[], destination: string): Promise<void> {
+    const request = ++latestDrop;
+    const { dialog, active } = get();
     const block = readOnlyTarget(destination);
     if (block) { toast(tr(block), "error"); return; }
     if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
-    const plan = planPaths("copy", sources, destination);
-    if (plan) openTargetConfirmation({ kind: "transfer", plan: { ...plan, external: true }, from: get().active }, null);
+    // External paths have no prior identity. Request current metadata in one batch; a hung
+    // mount must not hold back the dialog, it then opens without sizes.
+    const entries = await Promise.race([
+      api.refreshSearchHits(sources.map(path => [path, ""])).catch(() => []),
+      new Promise<[]>(resolve => setTimeout(() => resolve([]), 500)),
+    ]);
+    if (disposed || request !== latestDrop || get().dialog !== dialog) return;
+    const plan = planPaths("copy", sources, destination, entries.map(e => e === true ? null : e));
+    if (plan) openTargetConfirmation({ kind: "transfer", plan: { ...plan, external: true }, from: active }, null);
   }
 
   /** Pane and (directory) row under a window position, or null outside both panes. */
@@ -1144,6 +1158,12 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
    */
   let internal: { handled: boolean; paths: string[]; search?: PaneTargets; ended?: DragState; shift: boolean; pending?: boolean; dragNotice?: TranslationKey } | null = null;
   const resetDrop = () => { internal = null; };
+  // Der Backend muss vor dem Drücken wissen, ob es einen Eintrag trifft (siehe press_state in drag_out.rs).
+  let overEntry: boolean | undefined;
+  const hoverEntry = (event: MouseEvent) => {
+    const over = event.target instanceof Element && !!event.target.closest('[data-entry-index][draggable="true"]');
+    if (over !== overEntry) void api.dragEntryHover(overEntry = over).catch(() => {});
+  };
   // Capture sees both real and replayed drops before React can end the drag.
   const captureDrop = (event: globalThis.DragEvent) => {
     if (!internal) return;
@@ -1159,7 +1179,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
     if (drag && !drag.external) { // internal drags use the HTML5 path; wry swallows the final drop, so replay it
-      if (event.type === "drop" && !internal?.handled) replayInternalDrop(event.x, event.y);
+      if (event.type === "drop") {
+        try { if (!internal?.handled) replayInternalDrop(event.x, event.y); }
+        finally {
+          // A non-drop target has no handler, and a detached source may never receive dragend.
+          if (get().drag === drag) finishDrop();
+        }
+      }
       return;
     }
     // wry can deliver drop after dragend, without a drag ID or even paths. Keep the
@@ -1188,7 +1214,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       return;
     }
     dispatch({ type: "drag", drag: null });
-    if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
+    if (target) void dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
   async function startTransfer(plan: OperationPlan, token: string, indices: number[]) {
     const id = plan.kind === "move" ? plan.clipboardId : undefined;
@@ -2523,6 +2549,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "dirChanged":
         return reloadMatching(event.path);
       // A profile was saved, deleted or imported, possibly in the editor window.
+      case "secretSessionOnly": return toast(tr("ssh.secretSessionOnly"), "error");
       case "connectionsChanged":
         void refreshHistory();
         return void refreshConnections();
@@ -2745,6 +2772,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       document.addEventListener("keydown", dragKey, true);
       window.addEventListener("dragstart", resetDrop, true);
       window.addEventListener("drop", captureDrop, true);
+      window.addEventListener("mouseover", hoverEntry, true);
       later(pollPlaces, 60000);
       await Promise.all([refreshPlaces(), refreshDiscovery()]);
       lastSaved = currentSnapshot();
@@ -2779,6 +2807,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     document.removeEventListener("keydown", dragKey, true);
     window.removeEventListener("dragstart", resetDrop, true);
     window.removeEventListener("drop", captureDrop, true);
+    window.removeEventListener("mouseover", hoverEntry, true);
     window.removeEventListener("focus", focusPlaces);
     document.removeEventListener("visibilitychange", visibilityPlaces);
     void api.placesSetVisible(false).catch(() => {});

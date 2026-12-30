@@ -5,6 +5,23 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-30
+
+### Security
+
+- Updated libraries with published security advisories, among them the XML parser used for WebDAV server responses and parts of the SSH implementation.
+
+### Fixed
+
+- Starting Dualfile and refreshing the connection list no longer prompt you to unlock the keychain. Dualfile asks again if a saved SFTP key passphrase is wrong.
+- Dualfile warns you when a password you asked to save can only be kept for the current session.
+- The copy dialog shows file sizes for files dragged in from other apps. Move previews include selected files even when moving them needs no extra disk space.
+- The drop frame clears when a native drop lands outside a drop target.
+- Space measures a folder after you click it and still toggles its selection.
+- A failed copy or cut clears the previous file selection from the clipboard.
+- A temporary read error no longer removes files left on the clipboard after a partial move.
+- Holding Shift before you start dragging a file now moves it. Before, no drag started at all.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { SyncPlan } from "../ipc/types";
-import { executableRows, filterRows, setAll, type PlanRow } from "./planReview";
+import { transferSpace, executableRows, filterRows, setAll, type PlanRow } from "./planReview";
 
 const row = (id: string, extra?: Partial<PlanRow>): PlanRow => ({
   id, label: id, action: "copy", kind: "file", required: false, editable: false, danger: false, blocked: null, ...extra,
@@ -72,4 +72,11 @@ test("unassigned_rows_are_never_executable", () => {
 test("filter_unassigned_lists_only_informational_rows", () => {
   const row: PlanRow = { id: "unclear", label: "unclear", action: "move", kind: "file", required: false, danger: false, editable: false, blocked: null, informational: true, unassigned: true };
   expect(filterRows([row, { ...row, id: "move", unassigned: false, informational: false }], new Set(), "unassigned")).toEqual([row]);
+});
+
+test("same-drive moves count towards selected bytes without requiring free space", () => {
+  const file = { name: "a", kind: "file" as const, size: 3, needsSpace: false, conflict: null };
+  const preview = { token: "t", available: 0, rows: [file, { ...file, needsSpace: true }] };
+  expect(transferSpace(preview, new Set(["1"]))).toEqual({ size: 3, fits: true });
+  expect(transferSpace(preview)).toEqual({ size: 6, fits: false });
 });

@@ -17,13 +17,18 @@ pub(super) struct Stamp {
     local: Option<(u64, u64, i64, i64)>,
 }
 
-fn local_id(path: &VPath) -> Option<(u64, u64, i64, i64)> {
-    let m = std::fs::symlink_metadata(path.path()).ok()?;
-    Some((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+fn metadata(path: &Path) -> Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(path)
+        .map_err(|e| crate::error::from_io("Datei-Information lesen", path, e))
+}
+
+fn local_id(path: &VPath) -> Result<(u64, u64, i64, i64)> {
+    let m = metadata(path.path())?;
+    Ok((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
 impl Stamp {
-    fn from_entry(path: &VPath, entry: &Entry) -> Option<Self> {
+    fn from_entry(path: &VPath, entry: &Entry) -> Result<Self> {
         let mut host = path;
         while let Some(outer) = host.outer() {
             host = outer;
@@ -33,7 +38,7 @@ impl Stamp {
         } else {
             None
         };
-        Some(Self {
+        Ok(Self {
             kind: entry.kind,
             size: entry.size,
             modified: entry.modified,
@@ -73,7 +78,7 @@ impl Stamp {
 
 /// Opaque to the UI. An unreadable identity can never pass the transfer check.
 pub fn search_identity(path: &VPath, entry: &Entry) -> String {
-    Stamp::from_entry(path, entry).map_or_else(String::new, |s| s.identity(path))
+    Stamp::from_entry(path, entry).map_or_else(|_| String::new(), |s| s.identity(path))
 }
 
 pub fn matches_search(vfs: &dyn Vfs, path: &VPath, expected: &str) -> bool {
@@ -85,9 +90,17 @@ pub(super) fn search_stamp(vfs: &dyn Vfs, path: &VPath, expected: &str) -> Optio
 }
 
 fn stamp(vfs: &dyn Vfs, path: &VPath) -> Option<Stamp> {
-    let entry = vfs.stat(path).ok()?;
-    if entry.error.is_some() {
-        return None;
+    read_stamp(vfs, path).ok()
+}
+
+fn read_stamp(vfs: &dyn Vfs, path: &VPath) -> Result<Stamp> {
+    let entry = vfs.stat(path)?;
+    if let Some(message) = entry.error {
+        return Err(crate::error::from_io(
+            "Datei-Information lesen",
+            path.path(),
+            std::io::Error::other(message),
+        ));
     }
     Stamp::from_entry(path, &entry)
 }
@@ -130,18 +143,44 @@ fn free_space(vfs: &dyn Vfs, path: &VPath) -> Option<u64> {
 /// Search never follows directory links. Reject substituted ancestors even if
 /// the leaf is a hard link to the original file.
 pub fn below(root: &VPath, source: &VPath) -> bool {
+    checked_below(root, source).unwrap_or(false)
+}
+
+fn checked_below(root: &VPath, source: &VPath) -> Result<bool> {
     let Ok(rel) = source.path().strip_prefix(root.path()) else {
-        return false;
+        return Ok(false);
     };
-    if rel.as_os_str().is_empty() {
-        return false;
-    }
-    root.scheme() != Scheme::Local
-        || rel
+    if root.scheme() == Scheme::Local {
+        for parent in rel
             .ancestors()
             .skip(1)
             .filter(|p| !p.as_os_str().is_empty())
-            .all(|p| std::fs::symlink_metadata(root.path().join(p)).is_ok_and(|m| m.is_dir()))
+        {
+            if !metadata(&root.path().join(parent))?.is_dir() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(!rel.as_os_str().is_empty())
+}
+
+/// Only a confirmed change may discard a remaining cut item. Propagate read errors for retry.
+pub fn validate_search(
+    vfs: &dyn Vfs,
+    root: &VPath,
+    host: &VPath,
+    path: &VPath,
+    expected: &str,
+) -> Result<()> {
+    let matches = checked_below(root, host)
+        .and_then(|below| Ok(below && read_stamp(vfs, path)?.identity(path) == expected));
+    match matches {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(Error::NotFound(_) | Error::NotADirectory(_)) => {
+            Err(Error::ChangedSincePlan(path.path().into()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// External targets have no destination rules. Check the complete selection before

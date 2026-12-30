@@ -62,6 +62,7 @@ const coreEventChecks: { [K in CoreEvent["type"]]: (value: Record<string, unknow
   job: value => isRecord(value.status),
   conflict: value => isRecord(value.conflict),
   dirChanged: value => typeof value.path === "string",
+  secretSessionOnly: () => true,
   connectionsChanged: () => true,
 };
 function isCoreEvent(value: unknown): value is CoreEvent {
@@ -152,6 +153,7 @@ export function createTauriApi(): DualfileApi {
     dupesSuggest: (id, rule, folder) => call("dupes_suggest", { id, rule, folder }),
     dupesTrash: (id, choices) => call("dupes_trash", { id, choices }),
     dragShift: () => invoke<boolean>("drag_shift"),
+    dragEntryHover: over => call("drag_entry_hover", { over }),
     dragOutSet: (paths, search) => call("drag_out_set", { paths, ...(search && { search }) }),
     appCloseNow: () => call("app_close_now"),
     appConfirmClose: () => call("app_confirm_close"),

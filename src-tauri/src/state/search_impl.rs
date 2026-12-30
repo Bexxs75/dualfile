@@ -384,6 +384,8 @@ mod tests {
             identities: page.hits.into_iter().map(|h| h.identity).collect(),
         };
         let plan = f.state.plan_delete_checked(&paths, Some(&search)).unwrap();
+        // Kernel file times are coarse; without a pause the folder stamp may not move.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         f.put("d/hit-folder/new", "new");
         let input = crate::convert::DeletePlanInput { token: plan.token };
         let report = f
@@ -422,6 +424,26 @@ mod tests {
                 "excluded"
             );
         }
+    }
+
+    #[test]
+    fn clipboard_read_errors_are_distinct_from_removed_sources() {
+        let f = fixture();
+        f.put("d/item", "old");
+        let paths = [f.p("d/item")];
+        let saved = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: f.state.clipboard_identities(&paths).unwrap(),
+        };
+        // A loop makes stat fail even as root, without changing the saved file.
+        fs::rename(f.p("d"), f.p("away")).unwrap();
+        std::os::unix::fs::symlink("d", f.p("d")).unwrap();
+        let check = || f.state.check_search_sources(&paths, &saved);
+        assert_eq!(check().unwrap_err().kind, "io");
+        fs::remove_file(f.p("d")).unwrap();
+        assert_eq!(check().unwrap_err().kind, "changedSincePlan");
+        fs::rename(f.p("away"), f.p("d")).unwrap();
+        check().unwrap();
     }
 
     #[test]

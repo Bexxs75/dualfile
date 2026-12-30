@@ -1,6 +1,6 @@
 [package]
 name = "dualfile"
-version = "0.11.0"
+version = "0.11.1"
 description = "Dualfile: two-pane file manager (Tauri shell around dualfile-core)"
 edition = "2021"
 publish = false
@@ -38,9 +38,9 @@ tauri-plugin-single-instance = "2.5.5"
 log = "0.4"
 tauri-plugin-log = "2"
 
-# System keychain (Secret Service / KWallet over D-Bus). Pure Rust: `async-secret-service` talks
-# D-Bus through zbus and `crypto-rust` does the session encryption, so no libdbus/OpenSSL is
-# needed. Other platforms use the session memory only until their keychain back end is added.
+# System keychain (Secret Service / KWallet over D-Bus): `sync-secret-service` uses the system
+# libdbus, `crypto-rust` does the session encryption (no OpenSSL). Other platforms use the session
+# memory only until their keychain back end is added.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 # zbus 5.19 is shared with tauri-plugin-single-instance, which keeps its async-io executor; the tokio feature only lets it run inside the browse runtime.
@@ -48,7 +48,7 @@ zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
 # Keep network TXT data out of daemon logs.
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
-keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "crypto-rust"] }
+keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
 dualfile-plugin = { path = "../crates/dualfile-plugin", features = ["example-binaries"] }

@@ -950,6 +950,7 @@ const en: Record<keyof typeof de, string> = {
   "ssh.explicit": "Explicit",
   "ssh.implicit": "Implicit",
   "ssh.plaintext": "Explicitly allow an unencrypted connection",
+  "ssh.secretSessionOnly": "The password could not be saved in the keychain. It will be kept only until you quit Dualfile.",
   "ssh.saveSecret": "Save password in keychain",
   "ssh.save": "Save",
   "ssh.configError": "Could not read SSH configuration.",

@@ -340,7 +340,7 @@ describe("review findings THUMB-001..006 (#43)", () => {
       spy.mockReturnValue(app.pane(0).querySelector('.tile[aria-label="Alben"]'));
       act(() => fire({ type: "over", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
       expect(app.runtime.store.getState().drag).toMatchObject({ external: true, folder: { name: "Alben" } });
-      act(() => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
+      await act(async () => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
       expect(app.runtime.store.getState().dialog).toMatchObject({ kind: "transfer", plan: { destination: `${path}/Alben` } });
     } finally {
       delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;

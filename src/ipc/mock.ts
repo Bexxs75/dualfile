@@ -1142,12 +1142,13 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     if (connectionId !== undefined) live.delete(connectionId);
     byProfile.delete(profileId);
   };
-  const entryOf = (rec: ProfileRecord): ConnectionEntry => {
+  const entryOf = (rec: ProfileRecord, probeKeychain = false): ConnectionEntry => {
     const connectionId = byProfile.get(rec.profile.id) ?? null;
     const connection = connectionId === null ? undefined : live.get(connectionId);
     const mounted = rec.profile.protocol === "system" && !unmountedSystemPlaces.has(rec.profile.systemUrl ?? "")
       ? mockSystemPlaces.find(p => p.url === rec.profile.systemUrl)?.mountedAt : null;
-    const secret = secrets.get(rec.profile.id);
+    const stored = secrets.get(rec.profile.id);
+    const secret = probeKeychain || stored?.kind === "session" ? stored : undefined;
     return {
       profile: structuredClone(rec.profile),
       pins: structuredClone(rec.pins),
@@ -1165,6 +1166,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         pin.host.toLowerCase() === rec.profile.host.toLowerCase() &&
         pin.port === rec.profile.port,
     );
+
+  const storeSecret = (id: string, value: string) => {
+    secrets.set(id, { value, kind: secretKind });
+    if (secretKind === "session") emit({ type: "secretSessionOnly" });
+  };
 
   /** Zweiter Teil des Verbindens (nach der Vertrauensfrage): Anmeldung prüfen, Verbindung aufbauen. */
   const finishConnect = (rec: ProfileRecord, secret: string | undefined): ConnectOutcome => {
@@ -1200,7 +1206,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       throw error;
     }
     // Nur das Geheimnis, das der Nutzer zum Merken freigegeben hat, wird behalten.
-    if (profile.saveSecret && secret !== undefined && secret !== "") secrets.set(profile.id, { value: secret, kind: secretKind });
+    if (profile.saveSecret && secret !== undefined) storeSecret(profile.id, secret);
     return { state: "connected", connectionId, root, secretStore: secrets.get(profile.id)?.kind ?? "none" };
   };
 
@@ -3445,6 +3451,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     },
     async logFrontend(): Promise<void> {},
     dragShift: () => false,
+    async dragEntryHover(): Promise<void> {},
     async dragOutSet(paths, search): Promise<void> {
       if (!search) return;
       validateHits(paths, search);
@@ -4076,7 +4083,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     // ------------------------------------------------------------ Server-Verbindungen
 
     async connectionsList(): Promise<ConnectionEntry[]> {
-      return [...profiles.values()].map(entryOf);
+      return [...profiles.values()].map(rec => entryOf(rec));
     },
 
     async connectionSave(input): Promise<ConnectionEntry> {
@@ -4100,7 +4107,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       profiles.set(id, rec);
       pending.delete(id);
       if (!profile.saveSecret) secrets.delete(id);
-      return entryOf(rec);
+      return entryOf(rec, profile.saveSecret);
     },
 
     async connectionDelete(profileId): Promise<void> {
@@ -4130,6 +4137,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         throw new CoreError(`Es sind schon ${MAX_CONNECTIONS} Verbindungen offen; bitte erst eine trennen`, "tooManyConnections");
       }
       if (profile.transport === "openssh") return finishConnect(rec, undefined);
+      if (profile.saveSecret && secret === undefined && !secrets.has(profileId) && profile.protocol !== "nfs" && !(profile.protocol === "smb" && profile.guest)) {
+        throw new CoreError("Passwort erforderlich", "needsPassword");
+      }
       const host = profile.host.toLowerCase();
       if (host === "timeout-host") throw new CoreError("Der Server hat nicht rechtzeitig geantwortet", "timeout");
       if (host === "down-host") throw new CoreError("Der Server hat den Vorgang nicht ausgeführt", "remote");
@@ -4190,7 +4200,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     async secretSet(profileId, secret): Promise<SecretStoreKind> {
       if (record(profileId).profile.protocol === "system" || record(profileId).profile.transport === "openssh") throw new CoreError("OpenSSH speichert keine Antworten", "invalidInput");
       if (typeof secret !== "string") throw new CoreError("Ungültige Eingabe: Geheimnis", "invalidInput");
-      secrets.set(profileId, { value: secret, kind: secretKind });
+      storeSecret(profileId, secret);
       return secretKind;
     },
 

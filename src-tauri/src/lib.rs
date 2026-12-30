@@ -490,6 +490,7 @@ pub fn run() {
             diagnostics::log_frontend,
             drag_out::drag_out_set,
             drag_out::drag_shift,
+            drag_out::drag_entry_hover,
         ])
         .build(tauri::generate_context!())
         .expect("Dualfile konnte nicht gestartet werden");

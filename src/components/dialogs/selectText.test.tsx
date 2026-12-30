@@ -55,6 +55,12 @@ function assertSelection(dialog: HTMLElement, region = dialog.querySelector<HTML
   }
   expect(fireEvent.keyDown(initial, { key: "a" })).toBe(true);
 }
+// The modal focuses its button in an effect, which may run after findByRole resolved.
+async function focusedDialog() {
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+  return dialog;
+}
 const entry: Entry = { name: "file.txt", kind: "file", size: 12, modified: null, mode: null, hidden: false, linkTarget: null, brokenLink: false, error: null };
 const cases: [string, () => ReactNode][] = [
   ["release notes", () => <WhatsNewDialog versions={[currentVersion]} />],
@@ -108,7 +114,7 @@ test("AppImage relocation: default move button selects only the explanation", as
   const { api, show } = setup();
   vi.spyOn(api, "appimageRelocationStatus").mockResolvedValue({ needed: true, source: "/Downloads/app", target: "/Applications/app" });
   show(<AppImageRelocation hidden={false} onActiveChange={() => {}} />);
-  assertSelection(await screen.findByRole("dialog"));
+  assertSelection(await focusedDialog());
 });
 test.each(["start menu", "autostart", "update notes", "update progress"])("%s: select-all stays in the system dialog", async kind => {
   const { api, rt, show } = setup();
@@ -116,8 +122,7 @@ test.each(["start menu", "autostart", "update notes", "update progress"])("%s: s
   vi.spyOn(rt.system, "getSnapshot").mockReturnValue(state);
   show(<SystemUpdates />);
   if (kind === "update notes") fireEvent.click(screen.getByRole("button", { name: "Changes" }));
-  const dialog = await screen.findByRole("dialog");
-  assertSelection(dialog);
+  assertSelection(await focusedDialog());
 });
 test("OpenSSH host-key prompt: selection stays in prompt text", () => {
   const { api, show } = setup();

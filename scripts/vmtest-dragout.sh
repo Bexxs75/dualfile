@@ -55,8 +55,14 @@ SESS=""
 vm start | tail -1
 for _ in $(seq 1 60); do vm ssh true >/dev/null 2>&1 && break; sleep 5; done
 vm ssh true >/dev/null 2>&1 && ok "VM erreichbar (SSH)" || { bad "VM nicht erreichbar"; vm stop; exit 1; }
-cur(){ vm status 2>&1 | grep -o 'Type=[a-z0-9]*' | head -1 | cut -d= -f2; }
-active(){ vm status 2>&1 | grep -q 'State=active'; }
+# vm status zeigt nur die erste tester-Sitzung, auch wenn sie zu SSH gehört.
+seat_session(){
+  vm ssh 'id=$(loginctl show-seat seat0 -p ActiveSession --value) && [ -n "$id" ] &&
+    [ "$(loginctl show-session "$id" -p Name --value)" = tester ] &&
+    loginctl show-session "$id" -p Type -p State' 2>/dev/null
+}
+cur(){ seat_session | sed -n 's/^Type=//p'; }
+active(){ seat_session | grep -qx 'State=active'; }
 # Nach dem Kaltstart zuerst die Autologin-Sitzung abwarten, erst dann wechseln (sonst geht der Wechsel verloren).
 for _ in $(seq 1 40); do active && [ -n "$(cur)" ] && break; sleep 5; done
 if [ -n "$WANT" ] && [ "$(cur)" != "$WANT" ]; then
@@ -168,6 +174,13 @@ shot 6-intern-dialog && look "interner Drag: Kopierdialog \"Copy\" mit Ziel .../
 vnc "key:Return" "wait:2.5"
 r=$(g regr-verify "test1.txt "); grep -q 'regr=ok' <<<"$r" && ok "interner Drag: Dialog erschien, nach Bestaetigung liegt test1.txt im Zielordner der anderen Pane" || bad "interner Drag: $r"
 shot 7-intern-danach || true
+
+# Umschalt vor dem Druecken gehalten = verschieben (Forgejo #182); test2.txt liegt danach nur noch im Ziel.
+g click "$XL" "$(row 3)" >/dev/null; sleep 0.5
+g shiftdrag "$XL" "$(row 3)" "$XR" "$(row 1)" >/dev/null; sleep 1.5
+shot 8-shift-dialog || true
+vnc "key:Return" "wait:2.5"
+r=$(g moved test2.txt); grep -q 'moved=ok' <<<"$r" && ok "Umschalt vor dem Druecken: test2.txt wurde verschoben" || bad "Umschalt-Ziehen: $r"
 
 # --- Aufraeumen und belegen ---------------------------------------------------------------------------------
 g stop all | sed 's/^/      /'

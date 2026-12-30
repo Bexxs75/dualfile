@@ -14,6 +14,8 @@ pub struct DragOut {
     paths: Mutex<Vec<String>>,
     generation: Mutex<u64>,
     transfer: Mutex<Transfer>,
+    /// The pointer is over a draggable file entry (reported by the frontend before any press).
+    over_entry: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -99,6 +101,29 @@ pub async fn drag_out_set(
         state.set(paths);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn drag_entry_hover(state: tauri::State<'_, Arc<DragOut>>, over: bool) {
+    state
+        .over_entry
+        .store(over, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// WebKit starts no HTML5 drag when Shift is down at mouse press (it reserves that for extending a
+/// selection; `EventHandler::handleMousePressEvent`), so Shift-drag ("move") never began (#182).
+/// On a file entry the left press is therefore handed to WebKit without Shift. Motion and release keep it,
+/// so Shift+click still selects a range; presses elsewhere (text fields, viewer) are untouched.
+fn press_state(
+    state: gtk::gdk::ModifierType,
+    button: u32,
+    over_entry: bool,
+) -> gtk::gdk::ModifierType {
+    if button == 1 && over_entry {
+        state - gtk::gdk::ModifierType::SHIFT_MASK
+    } else {
+        state
+    }
 }
 
 /// WebKitGTK can retain the Shift mask from before key release. Query the pointer
@@ -294,6 +319,18 @@ mod linux {
             // Wayland: the first motion after an own drop can list no targets; WebKit would latch onto
             // that and drop nothing. Swallow only this motion (runs before WebKit's handler).
             widget.connect_drag_motion(|_, context, _, _, _| context.list_targets().is_empty());
+            let hover = state.clone();
+            widget.connect_button_press_event(move |_, event| {
+                let over = hover.over_entry.load(Ordering::Relaxed);
+                let next = press_state(event.state(), event.button(), over);
+                if next != event.state() {
+                    let raw: *const gtk::gdk::ffi::GdkEvent = ToGlibPtr::to_glib_none(&**event).0;
+                    // SAFETY: a button press event is a GdkEventButton; WebKit's class handler runs after
+                    // this one on the same struct.
+                    unsafe { (*(raw as *mut gtk::gdk::ffi::GdkEventButton)).state = next.bits() };
+                }
+                gtk::glib::Propagation::Proceed
+            });
             let user = Box::into_raw(Box::new(state)) as gtk::glib::ffi::gpointer;
             // SAFETY: data_get matches the GTK drag-data-get C signature, including the user data argument.
             // The Box<Arc<DragOut>> is intentionally leaked so user data stays valid for the webview's lifetime.
@@ -328,6 +365,15 @@ pub use linux::install;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_is_hidden_only_from_a_left_press_on_an_entry() {
+        use gtk::gdk::ModifierType as M;
+        let held = M::SHIFT_MASK | M::CONTROL_MASK;
+        assert_eq!(press_state(held, 1, true), M::CONTROL_MASK);
+        assert_eq!(press_state(held, 1, false), held);
+        assert_eq!(press_state(held, 3, true), held);
+    }
 
     #[test]
     fn selection_requires_at_least_one_local_absolute_path() {

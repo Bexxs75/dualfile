@@ -628,6 +628,7 @@ export type CoreEvent =
   | { type: "job"; status: JobStatus }
   | { type: "conflict"; conflict: ConflictInfo }
   | { type: "dirChanged"; path: string }
+  | { type: "secretSessionOnly" }
   | { type: "connectionsChanged" };
 
 /** Look of the main window, handed to the connection editor window (it never reads the settings file). */
@@ -693,7 +694,7 @@ export interface ConnectionEntry {
   connectionId: string | null;
   /** `ftp:`/`sftp:`-Pfad des Startordners der aktuellen Verbindung. */
   root: string | null;
-  /** Nur „gesetzt / nicht gesetzt“, nie das Geheimnis selbst. */
+  /** Listen melden nur Sitzungswerte. Erst beim Verbinden wird der Schlüsselbund geprüft. */
   secretSet: boolean;
   secretStore: SecretStoreKind;
 }

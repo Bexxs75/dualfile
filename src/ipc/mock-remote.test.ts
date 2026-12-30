@@ -323,7 +323,7 @@ describe("Geheimnisse", () => {
     await api.connectionConnect(p.id, "demo");
     const outcome = await api.connectionTrust(p.id, "always", DEMO_FINGERPRINT_SFTP);
     expect(outcome).toMatchObject({ state: "connected", secretStore: "keychain" });
-    expect((await api.connectionsList())[0]).toMatchObject({ secretSet: true, secretStore: "keychain" });
+    expect((await api.connectionsList())[0]).toMatchObject({ secretSet: false, secretStore: "none" });
     await api.connectionDisconnect(p.id);
     expect((await api.connectionConnect(p.id)).state).toBe("connected"); // ohne Eingabe
   });

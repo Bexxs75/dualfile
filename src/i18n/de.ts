@@ -947,6 +947,7 @@ const de = {
   "ssh.explicit": "Explizit",
   "ssh.implicit": "Implizit",
   "ssh.plaintext": "Unverschlüsselte Verbindung ausdrücklich erlauben",
+  "ssh.secretSessionOnly": "Das Passwort konnte nicht im Schlüsselbund gespeichert werden. Es bleibt nur bis zum Beenden von Dualfile gespeichert.",
   "ssh.saveSecret": "Passwort im Schlüsselbund speichern",
   "ssh.save": "Speichern",
   "ssh.configError": "SSH-Konfiguration konnte nicht gelesen werden.",
