@@ -18,12 +18,12 @@ tar = { version = "0.4", default-features = false }
 flate2 = "1"
 crc32fast = "1"
 bzip2 = "0.6"
-lzma-rust2 = { version = "0.22", default-features = false, features = ["std", "xz", "encoder"] }
-sevenz-rust2 = "0.23"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }
+sevenz-rust2 = "0.30"
 sha2 = "0.11"
 regex = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
-resvg = { version = "0.45", default-features = false }
+resvg = { version = "0.51", default-features = false }
 kamadak-exif = "0.6"
 id3 = "1"
 

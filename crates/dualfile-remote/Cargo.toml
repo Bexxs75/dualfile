@@ -13,28 +13,28 @@ thiserror = "2"
 sha2 = "0.11"
 zeroize = "1"
 # FTP/FTPS: rustls only (no OpenSSL, no system TLS library).
-suppaftp = { version = "12.2.1", default-features = false, features = ["rustls-ring", "deprecated"] }
+suppaftp = { version = "13.1.0", default-features = false, features = ["rustls-ring", "deprecated"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 rustls-native-certs = "0.8"
 
 # SFTP: pure Rust SSH (no OpenSSL, no libssh2). `ring` as crypto back end (already used by
 # rustls above), `rsa` for rsa-sha2 host keys and user keys; no compression, no agent code used.
-smb2 = "0.43"
+smb2 = "0.45"
 # Since 0.66 these are optional. Without them encrypted key files, ECDSA keys and most algorithms are missing.
 russh = { version = "0.67", default-features = false, features = [
     "ring", "rsa", "key-ecdsa", "key-encryption", "hash-sha1", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
     "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
 ] }
-russh-sftp = "3"
+russh-sftp = "4"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "rt", "net", "time", "sync", "io-util"] }
 
 # NFSv3: pure Rust client (AUTH_UNIX, no libnfs), on the shared tokio runtime.
-nfs3_client = { version = "0.4", features = ["tokio"] }
-nfs3_types = "0.3"
+nfs3_client = { version = "0.10", features = ["tokio"] }
+nfs3_types = "0.6"
 
 # WebDAV: streaming XML parser for PROPFIND responses. Pure Rust, no entity expansion.
-quick-xml = "0.41"
+quick-xml = "0.43"
 # WebDAV HTTP(S) transport: blocking HTTP/1.1 client on the same rustls+ring stack as above.
 # Pinned to 2.x: its 3.x line (via ureq-proto) rejects WebDAV extension methods (PROPFIND/MKCOL/
 # MOVE/…). The "tls" feature is rustls 0.23 + ring; default-features off keeps out OpenSSL/native-tls.
@@ -48,4 +48,4 @@ rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 # Generates a throwaway self-signed cert+key at test time for the in-process TLS server that
 # exercises the WebDAV pinning transport. Dev-only (pure Rust, ring back end); no key is committed.
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
