@@ -346,6 +346,31 @@ fn lists_and_reads_7z() {
     check_standard(&vfs);
 }
 
+// Written by the official 7-Zip 26.06 (`7zz a -snl -ms=on`), not by our own writer: one solid
+// block, so every file but the first is only reached by decoding past the ones before it.
+#[test]
+fn reads_solid_7z_from_the_official_7zip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let numbers: String = (1..=3000).map(|n| format!("{n}\n")).collect();
+    let bytes = include_bytes!("testdata/solid-7zip2606.7z");
+    let vfs = open_bytes(tmp.path(), "solid.7z", bytes);
+    assert_eq!(read_all(&vfs, "/sub/numbers.txt"), numbers.as_bytes());
+    assert_eq!(
+        read_all(&vfs, "/sub/b.txt"),
+        b"second file, read after skipping the first\n"
+    );
+    assert_eq!(read_all(&vfs, "/a.txt"), b"first file in the solid block\n");
+    assert_eq!(read_all(&vfs, "/empty.txt"), b"");
+    let link = vfs.stat(&ap(&vfs, "/link")).unwrap();
+    assert_eq!(link.link_target.as_deref(), Some("a.txt"));
+    let empty_dir = vfs.stat(&ap(&vfs, "/emptydir")).unwrap();
+    assert_eq!(empty_dir.kind, EntryKind::Dir);
+
+    let bytes = include_bytes!("testdata/lzma1-7zip2606.7z");
+    let vfs = open_bytes(tmp.path(), "lzma1.7z", bytes);
+    assert_eq!(read_all(&vfs, "/sub/numbers.txt"), numbers.as_bytes());
+}
+
 #[test]
 fn archive_root_entry_and_implicit_folders() {
     let tmp = tempfile::tempdir().unwrap();
