@@ -28,7 +28,7 @@ russh = { version = "0.67", default-features = false, features = [
     "ring", "rsa", "key-ecdsa", "key-encryption", "hash-sha1", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
     "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
 ] }
-russh-sftp = "3"
+russh-sftp = "4"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "rt", "net", "time", "sync", "io-util"] }
 
 # NFSv3: pure Rust client (AUTH_UNIX, no libnfs), on the shared tokio runtime.
