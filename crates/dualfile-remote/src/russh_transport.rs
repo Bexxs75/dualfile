@@ -214,6 +214,22 @@ fn load_key(path: &str, passphrase: &Secret) -> TResult<PrivateKey> {
     })
 }
 
+/// Key exchange as offered up to 0.11.0. russh 0.67 leaves the large DH groups (15 to 18) out by
+/// default, but hardened servers may accept nothing else.
+const KEX_ORDER: &[russh::kex::Name] = &[
+    russh::kex::MLKEM768X25519_SHA256,
+    russh::kex::CURVE25519,
+    russh::kex::CURVE25519_PRE_RFC_8731,
+    russh::kex::DH_GEX_SHA256,
+    russh::kex::DH_G18_SHA512,
+    russh::kex::DH_G17_SHA512,
+    russh::kex::DH_G16_SHA512,
+    russh::kex::DH_G15_SHA512,
+    russh::kex::DH_G14_SHA256,
+    russh::kex::EXTENSION_SUPPORT_AS_CLIENT,
+    russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+];
+
 /// Runs one request with the time limit; a connection error marks the transport dead.
 fn call_on<R>(
     dead: &mut bool,
@@ -349,6 +365,7 @@ impl RusshTransport {
                 hash: Some(HashAlg::Sha256),
             },
         ]);
+        config.preferred.kex = Cow::Borrowed(KEX_ORDER);
         config.keepalive_interval = Some(Duration::from_secs(30));
         config.keepalive_max = 3;
         config.nodelay = true;
