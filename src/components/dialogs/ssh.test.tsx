@@ -222,7 +222,7 @@ test("failed profile deletion stays in confirmation and displays only translated
 
 test("a stale stored password after the host-key trust step falls back to the password prompt (#52)", async () => {
   const { api, user } = setup((api) => {
-    vi.spyOn(api, "connectionsList").mockResolvedValue([{ profile: { ...newSshProfile("example"), id: "p", name: "Example", transport: "builtin" as const, port: 22 }, connected: false, connectionId: null, root: null, secretSet: true, secretStore: "keychain", pins: [] }]);
+    vi.spyOn(api, "connectionsList").mockResolvedValue([{ profile: { ...newSshProfile("example"), id: "p", name: "Example", transport: "builtin" as const, port: 22, saveSecret: true }, connected: false, connectionId: null, root: null, secretSet: false, secretStore: "none", pins: [] }]);
     return <ConnectionsDialog api={api} onClose={() => {}} />;
   });
   vi.spyOn(api, "connectionConnect").mockResolvedValue({ state: "needsTrust", fingerprint: "AA:BB" } as never);

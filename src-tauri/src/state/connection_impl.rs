@@ -166,7 +166,7 @@ impl AppState {
         lock(&self.connections.active).retain(|_, active| backend.is_connected(&active.info.id));
     }
 
-    fn entry_for(&self, profile: &ConnectionProfile) -> ConnectionEntryDto {
+    fn entry_for(&self, profile: &ConnectionProfile, probe_keychain: bool) -> ConnectionEntryDto {
         let active = lock(&self.connections.active).get(&profile.id).cloned();
         let mounted = if profile.protocol == ConnectionProtocol::System {
             profile
@@ -191,7 +191,9 @@ impl AppState {
         {
             None
         } else {
-            self.connections.vault.kind(&key, profile.save_secret)
+            self.connections
+                .vault
+                .kind(&key, probe_keychain && profile.save_secret)
         };
         ConnectionEntryDto {
             profile: ConnectionProfileDto::from(ConnectionProfile {
@@ -216,7 +218,7 @@ impl AppState {
         loaded
             .connections
             .iter()
-            .map(|profile| self.entry_for(profile))
+            .map(|profile| self.entry_for(profile, false))
             .collect()
     }
 
@@ -322,7 +324,7 @@ impl AppState {
             self.drop_connection(&profile.id);
         }
         self.shared.sink.emit(CoreEventDto::ConnectionsChanged);
-        Ok(self.entry_for(&profile))
+        Ok(self.entry_for(&profile, true))
     }
 
     /// Removes a profile together with its connection, its open trust question and its stored
@@ -437,8 +439,16 @@ impl AppState {
             return Err(invalid("OpenSSH speichert keine Antworten"));
         }
         let secret = Self::secret_from(secret)?;
-        let kind = self.connections.vault.set(&secret_key(profile_id), &secret);
+        let kind = self.store_secret(&secret_key(profile_id), &secret);
         Ok(SecretStoreDto::from(Some(kind)))
+    }
+
+    fn store_secret(&self, key: &str, secret: &Secret) -> StoreKind {
+        let kind = self.connections.vault.set(key, secret);
+        if kind == StoreKind::Session {
+            self.shared.sink.emit(CoreEventDto::SecretSessionOnly);
+        }
+        kind
     }
 
     pub fn secret_clear(&self, profile_id: &str) -> Result<(), UiError> {
@@ -624,7 +634,7 @@ impl AppState {
             provided
         };
         let key = secret_key(profile_id);
-        let secret = self.connect_secret(&profile, &key, provided.as_ref());
+        let secret = self.connect_secret(&profile, &key, provided.as_ref())?;
         let result = self.connect_dispatch(&profile, secret, confirm, &pins)?;
         log_connect_result(&profile, &result);
         // Keychain access can prompt too, so it also stays outside settings_lock.
@@ -663,24 +673,28 @@ impl AppState {
         }
     }
 
-    /// The secret to connect with: the one just provided, else the stored one (only while the
-    /// profile is set to keep one), else empty.
+    // Ask before dispatch: an empty passphrase may fail to open a key file
+    // without producing an authentication error. An explicitly empty input is valid.
     fn connect_secret(
         &self,
         profile: &ConnectionProfile,
         key: &str,
         provided: Option<&Secret>,
-    ) -> Secret {
-        provided
-            .cloned()
-            // a stored secret is only used while the profile is set to keep one
-            .or_else(|| {
-                profile
-                    .save_secret
-                    .then(|| self.connections.vault.get(key))
-                    .flatten()
-            })
-            .unwrap_or_else(|| Secret::new(""))
+    ) -> Result<Secret, UiError> {
+        if let Some(secret) = provided {
+            return Ok(secret.clone());
+        }
+        if profile.save_secret
+            && profile.protocol != ConnectionProtocol::Nfs
+            && !(profile.protocol == ConnectionProtocol::Smb && profile.guest)
+        {
+            return self
+                .connections
+                .vault
+                .get(key)
+                .ok_or_else(|| UiError::new("needsPassword", "Passwort erforderlich"));
+        }
+        Ok(Secret::new(""))
     }
 
     /// Start the transport for the profile's protocol.
@@ -766,9 +780,7 @@ impl AppState {
     ) -> Option<StoreKind> {
         if result.is_ok() && profile.transport != SshTransport::Openssh {
             match provided {
-                Some(secret) if profile.save_secret => {
-                    Some(self.connections.vault.set(key, secret))
-                }
+                Some(secret) if profile.save_secret => Some(self.store_secret(key, secret)),
                 _ => self.connections.vault.kind(key, profile.save_secret),
             }
         } else {
@@ -928,7 +940,7 @@ impl AppState {
         Ok(settings
             .connections
             .iter()
-            .map(|p| self.entry_for(p))
+            .map(|p| self.entry_for(p, false))
             .collect())
     }
     pub fn system_mount_connect(&self, id: &str) -> Result<String, UiError> {

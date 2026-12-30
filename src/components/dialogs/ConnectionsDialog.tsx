@@ -68,10 +68,9 @@ export function ConnectionsDialog({ api, onClose, entry }: { api: DualfileApi; o
       onClose();
     } else setTrust({ profile, outcome: result, askOnAuthFailure });
   }
-  // A stored secret is used without asking; the password dialog only follows when none is stored or the server rejects it.
-  const hasStoredSecret = (profile: ConnectionProfile) => !!entries.find((e) => e.profile.id === profile.id)?.secretSet;
+  // Only connect can check the keychain. A missing or rejected secret opens the prompt.
   const connectOrAsk = (profile: ConnectionProfile) => {
-    if (hasStoredSecret(profile)) void connect(profile, undefined, true);
+    if (profile.saveSecret) void connect(profile, undefined, true);
     else { setAttemptError(null); setPassword(profile); }
   };
   async function connect(profile: ConnectionProfile, secret?: string, askOnAuthFailure = false) {

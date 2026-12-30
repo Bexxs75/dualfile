@@ -62,6 +62,7 @@ const coreEventChecks: { [K in CoreEvent["type"]]: (value: Record<string, unknow
   job: value => isRecord(value.status),
   conflict: value => isRecord(value.conflict),
   dirChanged: value => typeof value.path === "string",
+  secretSessionOnly: () => true,
   connectionsChanged: () => true,
 };
 function isCoreEvent(value: unknown): value is CoreEvent {

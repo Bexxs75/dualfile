@@ -470,12 +470,13 @@ describe("Ereignisse", () => {
     emit(conflict);
     emit({ type: "dirChanged", path: "/x" });
     emit({ type: "connectionsChanged" });
+    emit({ type: "secretSessionOnly" });
     // Sidebar live updates (mounts, devices, desktop bookmarks, LAN discovery) depend on these.
     emit({ type: "placesChanged" });
     emit({ type: "discoveryChanged" });
     emit({ type: "closeSaveRequested" });
     emit({ type: "closeRequested", count: 2 });
-    expect(handler.mock.calls.map((c) => (c[0] as CoreEvent).type)).toEqual(["job", "conflict", "dirChanged", "connectionsChanged", "placesChanged", "discoveryChanged", "closeSaveRequested", "closeRequested"]);
+    expect(handler.mock.calls.map((c) => (c[0] as CoreEvent).type)).toEqual(["job", "conflict", "dirChanged", "connectionsChanged", "secretSessionOnly", "placesChanged", "discoveryChanged", "closeSaveRequested", "closeRequested"]);
     expect(handler.mock.calls[0]?.[0]).toBe(jobEvent);
   });
 

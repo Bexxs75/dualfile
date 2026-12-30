@@ -205,8 +205,25 @@ fn load_key(path: &str, passphrase: &Secret) -> TResult<PrivateKey> {
             "Die Schlüsseldatei ist nicht lesbar".into(),
         ));
     }
+    let contents = std::fs::read_to_string(path)
+        .map_err(|_| TransportError::Connection("Die Schlüsseldatei ist nicht lesbar".into()))?;
+    decode_key(&contents, passphrase)
+}
+
+fn decode_key(contents: &str, passphrase: &Secret) -> TResult<PrivateKey> {
     let pass = (!passphrase.is_empty()).then(|| passphrase.expose());
-    russh::keys::load_secret_key(path, pass).map_err(|_| {
+    russh::keys::decode_secret_key(contents, pass).map_err(|error| {
+        // With a wrong passphrase russh returns a decoder error. Check whether
+        // the same file requires a passphrase before asking the user to retry.
+        if matches!(error, russh::keys::Error::KeyIsEncrypted)
+            || (pass.is_some()
+                && matches!(
+                    russh::keys::decode_secret_key(contents, None),
+                    Err(russh::keys::Error::KeyIsEncrypted)
+                ))
+        {
+            return TransportError::Auth;
+        }
         // no library text: it could be about the key material
         TransportError::Connection(
             "Die Schlüsseldatei konnte nicht gelesen werden (Format oder Passphrase falsch)".into(),
@@ -820,7 +837,12 @@ mod tests {
         // Throwaway key generated for this test only, passphrase "testphrase".
         const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCgNCmREZ\n9JFWKmIOaYclYfAAAAGAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlz\ndHAyNTYAAABBBDojVJb9jdkNOKL18mXICzCjyYu6iuwSwTzP/QDbMVlS+n2W6LH/CFGFsJ\nt23CO2KJDIaKkDUJJIBGZ8QApFP7cAAACgsFpTfwaFlxSzwlSpxm8SuNA1UGeM1SJUjLwH\nxo+RQ9Jdsv6qKop4IlHKSSuseVgDxMJpJ/cH0rSyQsWjswZNCkPCevsKO/XTUJya4atJD6\n5Y7iL5Z7TcNE0d9y3D6tqGo+R/iytYbexTmkCZvvR4vLqFr+wR72zZlH/DhLsrjElXLuYf\nnGPuMAqxzZr8bLhior67iPfjefSdASmEN1+Gew==\n-----END OPENSSH PRIVATE KEY-----\n";
         assert!(russh::keys::decode_secret_key(KEY, Some("testphrase")).is_ok());
-        assert!(russh::keys::decode_secret_key(KEY, Some("wrong")).is_err());
+        for pass in ["wrong", ""] {
+            assert!(matches!(
+                decode_key(KEY, &Secret::new(pass)),
+                Err(TransportError::Auth)
+            ));
+        }
     }
 
     fn tempfile_in(dir: &std::path::Path, data: &[u8]) -> std::path::PathBuf {

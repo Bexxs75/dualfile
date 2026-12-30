@@ -2549,6 +2549,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       case "dirChanged":
         return reloadMatching(event.path);
       // A profile was saved, deleted or imported, possibly in the editor window.
+      case "secretSessionOnly": return toast(tr("ssh.secretSessionOnly"), "error");
       case "connectionsChanged":
         void refreshHistory();
         return void refreshConnections();
