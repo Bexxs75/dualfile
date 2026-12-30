@@ -19,6 +19,8 @@ async function setupTabs() {
   Object.defineProperty(document, "elementFromPoint", {
     configurable: true, value: (x: number) => x < 200 ? second : x < 300 ? right : x < 330 ? plus : bar,
   });
+  // fireEvent pointers are not active pointers, so jsdom (31.1+) would throw on capturing them.
+  for (const button of [first, second, right]) button.setPointerCapture = vi.fn();
   return { ...app, first, second, right, plus, state: app.runtime.store.getState };
 }
 afterEach(() => {
