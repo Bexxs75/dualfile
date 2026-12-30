@@ -13,6 +13,9 @@ updates:
       # (vitest-dev/vitest#12288). Remove once a Vitest release contains the fix.
       - dependency-name: jsdom
         versions: [">=31.3.0"]
+      # Must stay in step with the tauri crate, which is held below 2.13 (see cargo below).
+      - dependency-name: "@tauri-apps/*"
+        versions: [">=2.13.0"]
   - package-ecosystem: cargo
     directories: ["/", "/src-tauri"]
     schedule:
@@ -25,6 +28,15 @@ updates:
       # ureq 3 rejects the WebDAV methods PROPFIND, MKCOL and MOVE (crates/dualfile-remote/Cargo.toml).
       - dependency-name: ureq
         update-types: ["version-update:semver-major"]
+      # tauri 2.13 needs gtk 0.19; src-tauri uses gtk 0.18 directly. Remove together with that
+      # migration.
+      - dependency-name: tauri
+        versions: [">=2.13.0"]
+      # rustls 0.23.48 adds a deprecation and offers P-384 before X25519, changing the TLS key
+      # exchange order for FTPS and WebDAV. Held deliberately. Note: this also hides Dependabot
+      # security update PRs for these versions; check advisories by hand.
+      - dependency-name: rustls
+        versions: [">=0.23.48"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
