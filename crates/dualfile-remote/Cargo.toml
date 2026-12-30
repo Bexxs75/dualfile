@@ -21,7 +21,11 @@ rustls-native-certs = "0.8"
 # SFTP: pure Rust SSH (no OpenSSL, no libssh2). `ring` as crypto back end (already used by
 # rustls above), `rsa` for rsa-sha2 host keys and user keys; no compression, no agent code used.
 smb2 = "0.43"
-russh = { version = "0.67", default-features = false, features = ["ring", "rsa"] }
+# Since 0.66 these are optional. Without them encrypted key files, ECDSA keys and most algorithms are missing.
+russh = { version = "0.67", default-features = false, features = [
+    "ring", "rsa", "key-ecdsa", "key-encryption", "hash-sha1", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
+    "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
+] }
 russh-sftp = "3"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "rt", "net", "time", "sync", "io-util"] }
 

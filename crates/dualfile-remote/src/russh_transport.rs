@@ -797,6 +797,15 @@ mod tests {
         assert!(check_text("a\nb").is_err() && check_text("/ok").is_ok());
     }
 
+    /// Guards the russh features: an encrypted ECDSA key must stay readable.
+    #[test]
+    fn an_encrypted_ecdsa_key_file_is_readable() {
+        // Throwaway key generated for this test only, passphrase "testphrase".
+        const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCgNCmREZ\n9JFWKmIOaYclYfAAAAGAAAAAEAAABoAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlz\ndHAyNTYAAABBBDojVJb9jdkNOKL18mXICzCjyYu6iuwSwTzP/QDbMVlS+n2W6LH/CFGFsJ\nt23CO2KJDIaKkDUJJIBGZ8QApFP7cAAACgsFpTfwaFlxSzwlSpxm8SuNA1UGeM1SJUjLwH\nxo+RQ9Jdsv6qKop4IlHKSSuseVgDxMJpJ/cH0rSyQsWjswZNCkPCevsKO/XTUJya4atJD6\n5Y7iL5Z7TcNE0d9y3D6tqGo+R/iytYbexTmkCZvvR4vLqFr+wR72zZlH/DhLsrjElXLuYf\nnGPuMAqxzZr8bLhior67iPfjefSdASmEN1+Gew==\n-----END OPENSSH PRIVATE KEY-----\n";
+        assert!(russh::keys::decode_secret_key(KEY, Some("testphrase")).is_ok());
+        assert!(russh::keys::decode_secret_key(KEY, Some("wrong")).is_err());
+    }
+
     fn tempfile_in(dir: &std::path::Path, data: &[u8]) -> std::path::PathBuf {
         let path = dir.join(format!("dualfile-key-test-{}", std::process::id()));
         std::fs::write(&path, data).unwrap();
