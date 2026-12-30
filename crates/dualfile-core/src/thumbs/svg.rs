@@ -30,6 +30,7 @@ fn render_checked(data: &[u8]) -> Option<DynamicImage> {
         usvg::roxmltree::ParsingOptions {
             allow_dtd: false,
             nodes_limit: MAX_NODES,
+            entity_resolver: None,
         },
     )
     .ok()?;
@@ -165,13 +166,16 @@ fn render_checked(data: &[u8]) -> Option<DynamicImage> {
     }
     let options = usvg::Options {
         resources_dir: None,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
         ..Default::default()
     };
-    let tree = usvg::Tree::from_xmltree(&doc, &options).ok()?;
+    // Never load image data or files an SVG refers to.
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = usvg::Tree::from_xmltree(&doc, &options, &resolvers).ok()?;
     let mut dash_work = 0.0;
     check_paths(tree.root(), &mut dash_work)?;
     let size = tree.size();
