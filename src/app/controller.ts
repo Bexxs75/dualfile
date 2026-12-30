@@ -950,6 +950,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const moving = new Set<symbol>();
 
   function copyFiles(w: WinIdx, kind: OperationKind) {
+    clipboard = null;
+    pendingCopy = null;
     const pane = snapshot(w);
     const block = copyBlock(get(), w) ?? (kind === "move"
       ? isSearchPath(pane.path) ? hitWriteBlock(get(), w) : availability.writeBlock(get(), pane.path)
@@ -1093,7 +1095,8 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     try {
       const root = archiveRootOf(source);
       const { entries } = await api.list(root);
-      const plan = planPaths("copy", entries.filter((e) => e.name !== "..").map((e) => joinPath(root, e.name)), destination);
+      const children = entries.filter(e => e.name !== "..");
+      const plan = planPaths("copy", children.map(e => joinPath(root, e.name)), destination, children);
       if (!plan) { toast(tr("extract.empty"), "info"); return; }
       openTargetConfirmation({ kind: "transfer", plan: { ...plan, extract: true, archiveName: archiveBaseName(entry.name) }, from: w }, captured);
     } catch (error) {
@@ -1116,13 +1119,19 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (paths.length > 0) await duplicatePaths(paths);
   }
 
+  let latestDrop = 0;
   /** Opens the copy dialog for absolute paths dropped from outside onto `destination`: copy only, the native drop event carries no modifier keys. shortcut: Shift+drop = move is not available here. */
-  function dropPaths(sources: string[], destination: string): void {
+  async function dropPaths(sources: string[], destination: string): Promise<void> {
+    const request = ++latestDrop;
+    const { dialog, active } = get();
     const block = readOnlyTarget(destination);
     if (block) { toast(tr(block), "error"); return; }
     if (unmountedPlace(destination)) { toast(tr("sidebar.dropMount"), "error"); return; }
-    const plan = planPaths("copy", sources, destination);
-    if (plan) openTargetConfirmation({ kind: "transfer", plan: { ...plan, external: true }, from: get().active }, null);
+    // External paths have no prior identity. Request current metadata in one batch.
+    const entries = await api.refreshSearchHits(sources.map(path => [path, ""])).catch(() => []);
+    if (disposed || request !== latestDrop || get().dialog !== dialog) return;
+    const plan = planPaths("copy", sources, destination, entries.map(e => e === true ? null : e));
+    if (plan) openTargetConfirmation({ kind: "transfer", plan: { ...plan, external: true }, from: active }, null);
   }
 
   /** Pane and (directory) row under a window position, or null outside both panes. */
@@ -1159,7 +1168,13 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
     if (drag && !drag.external) { // internal drags use the HTML5 path; wry swallows the final drop, so replay it
-      if (event.type === "drop" && !internal?.handled) replayInternalDrop(event.x, event.y);
+      if (event.type === "drop") {
+        try { if (!internal?.handled) replayInternalDrop(event.x, event.y); }
+        finally {
+          // A non-drop target has no handler, and a detached source may never receive dragend.
+          if (get().drag === drag) finishDrop();
+        }
+      }
       return;
     }
     // wry can deliver drop after dragend, without a drag ID or even paths. Keep the
@@ -1188,7 +1203,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       return;
     }
     dispatch({ type: "drag", drag: null });
-    if (target) dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
+    if (target) void dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
   async function startTransfer(plan: OperationPlan, token: string, indices: number[]) {
     const id = plan.kind === "move" ? plan.clipboardId : undefined;

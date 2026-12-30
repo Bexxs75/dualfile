@@ -73,20 +73,26 @@ export function planOperation(kind: OperationKind, sourcePane: PaneSnapshot, tar
   };
 }
 
-/** Plan for absolute source paths that do not come from a pane (files dropped in from outside); sizes are unknown. */
-export function planPaths(kind: OperationKind, sources: readonly string[], destination: string): OperationPlan | null {
+/** Absolute paths outside a pane, with metadata in source order. */
+export function planPaths(kind: OperationKind, sources: readonly string[], destination: string,
+  entries: readonly (Pick<Entry, "kind" | "size"> | null)[]): OperationPlan | null {
   if (sources.length === 0) return null;
   const dest = normalizePath(destination);
+  let folders = 0, bytes = 0;
+  for (const entry of entries) {
+    if (entry?.kind === "dir") folders++;
+    else if (entry) bytes += entry.size;
+  }
   return {
     kind,
     sources: [...sources],
     sourceNames: sources.map(baseName),
     destination: dest,
     count: sources.length,
-    fileCount: sources.length,
-    folderCount: 0,
-    bytes: 0,
-    bytesIncomplete: true,
+    fileCount: sources.length - folders,
+    folderCount: folders,
+    bytes,
+    bytesIncomplete: folders > 0 || entries.length !== sources.length || entries.includes(null),
     sameFolder: sources.every((path) => parentPath(path) === dest),
     extract: kind === "copy" && sources.every(isArchivePath),
   };

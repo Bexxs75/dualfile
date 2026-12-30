@@ -5,6 +5,14 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Fixed
+
+- The copy dialog shows file sizes for files dragged in from other apps. Move previews include selected files even when moving them needs no extra disk space.
+- The drop frame clears when a native drop lands outside a drop target.
+- Space measures a folder after you click it and still toggles its selection.
+- A failed copy or cut clears the previous file selection from the clipboard.
+- A temporary read error no longer removes files left on the clipboard after a partial move.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

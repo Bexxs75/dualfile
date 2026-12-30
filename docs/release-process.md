@@ -16,10 +16,10 @@ Gilt für jede Version (Fix und Funktion). Ergänzt `docs/release-checklist.md` 
 
 ## Kurz-VM-Test
 
-Das AppImage kommt **aus dem Entwurf** (`gh release download vX.Y.Z --repo Bexxs75/dualfile --pattern '*x86_64.AppImage'`), nie lokal gebaut (glibc der VM). Die Linux-Test-VMs laufen auf ObiWan (`ssh obiwan-claude`, `/mnt/Daten2/vms`); Datei in `/mnt/Daten2/vms/austausch/` ablegen und dort je VM ausführen (ein VM zur Zeit, die Fremdshell ist fish, daher `bash datei`):
+Das AppImage kommt **aus dem Entwurf** (`gh release download vX.Y.Z --repo Bexxs75/dualfile --pattern '*x86_64.AppImage'`), nie lokal gebaut (glibc der VM). Die Linux-Test-VMs laufen auf Ahsoka (`/mnt/nvme2/vms/linux`); Datei in `/mnt/nvme2/vms/austausch/` ablegen und dort je VM ausführen (ein VM zur Zeit, die Fremdshell ist fish, daher `bash datei`):
 
-    bash /mnt/Daten2/vms/austausch/vmtest-dualfile.sh kubuntu-kde  /mnt/Daten2/vms/austausch/Dualfile-X.Y.Z-x86_64.AppImage
-    bash /mnt/Daten2/vms/austausch/vmtest-dualfile.sh ubuntu-gnome /mnt/Daten2/vms/austausch/Dualfile-X.Y.Z-x86_64.AppImage
+    bash /mnt/nvme2/vms/austausch/vmtest-dualfile.sh kubuntu-kde  /mnt/nvme2/vms/austausch/Dualfile-X.Y.Z-x86_64.AppImage
+    bash /mnt/nvme2/vms/austausch/vmtest-dualfile.sh ubuntu-gnome /mnt/nvme2/vms/austausch/Dualfile-X.Y.Z-x86_64.AppImage
 
 (`scripts/vmtest-dualfile.sh` aus dem Repo vorher dorthin kopieren.) Das Skript startet die VM, kopiert das AppImage, startet es mit leerem XDG-Ordner und prüft: genau ein Prozess `dualfile`; Screenshot des Fensters; zweiter Start endet mit Exit 0 und es bleibt bei einem Prozess (Single-Instance); Alt+F4 schließt das Fenster (Screenshot) und beendet den Prozess, sonst FAIL (die Sandbox hat das Tray-Symbol aus; nur mit eingeschaltetem Tray-Symbol und einer Leiste, die es zeigt, läuft Dualfile nach dem Schließen gewollt im Tray weiter, siehe #40); zuletzt fährt es die VM herunter und belegt das (`vm.sh <vm> status` = gestoppt). Pro VM Exit 0 und Screenshots ansehen: Fenster zeigt zwei Datei-Panes, nach Alt+F4 ist es weg.
 

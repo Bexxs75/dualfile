@@ -9,6 +9,16 @@ function pendingSize() {
   return { promise, resolve };
 }
 
+test("Space measures a clicked folder and still toggles its mark", async () => {
+  const app = await setupApp();
+  const measure = vi.spyOn(app.api, "folderSize").mockResolvedValue([3, false]);
+  await app.user.click(app.row(0, "Bilder"));
+  await app.user.keyboard(" ");
+  expect(measure).toHaveBeenCalledTimes(1);
+  expect(app.row(0, "Bilder").querySelector(".num")).toHaveTextContent("3 B");
+  expect(app.selected(0)).toEqual([]);
+});
+
 test("Space queues folders, advances and sums lower bounds without reordering until the next sort", async () => {
   const app = await setupApp({ settings: { showParentEntry: false } });
   const first = pendingSize();

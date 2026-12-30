@@ -1054,7 +1054,7 @@ describe("Datei-Zwischenablage", () => {
     expect(calls.filter(c => c === "duplicate")).toHaveLength(1);
   });
 
-  test("fehlgeschlagene Übernahme erhält die bisherige Zwischenablage", async () => {
+  test.each(["c", "x"])("fehlgeschlagenes Strg+%s leert die Zwischenablage", async key => {
     const app = await setupApp({ left: DOCS, wrap: api => ({ ...api,
       clipboardIdentities: vi.fn(api.clipboardIdentities).mockImplementationOnce(api.clipboardIdentities)
         .mockRejectedValueOnce(new CoreError("Fehler", "invalidInput")),
@@ -1062,8 +1062,11 @@ describe("Datei-Zwischenablage", () => {
     await app.user.click(app.row(0, "notizen.txt"));
     await app.user.keyboard("{Control>}c{/Control}");
     await app.user.click(app.row(0, "Änderungen.txt"));
-    await app.user.keyboard("{Control>}c{/Control}{Tab}{Control>}v{/Control}");
-    expect(state(app).dialog).toMatchObject({ plan: { sources: [DOCS + "/notizen.txt"] } });
+    await app.user.keyboard(`{Control>}${key}{/Control}`);
+    expect(screen.getByText(/Die Eingabe ist ungültig/)).toBeInTheDocument();
+    expect(app.runtime.controller.hasClipboard()).toBe(false);
+    await app.user.keyboard("{Tab}{Control>}v{/Control}");
+    expect(state(app).dialog).toBeNull();
   });
 
   test("mehr als 20.000 Einträge melden die Grenze vor dem IPC-Aufruf", async () => {
@@ -1104,6 +1107,10 @@ describe("Datei-Zwischenablage", () => {
       app.runtime.controller.closeDialog();
     });
     await app.runJobs();
+    vi.spyOn(app.api, "checkSearchSources").mockRejectedValueOnce(new CoreError("temporär", "io"));
+    await app.user.keyboard("{Control>}v{/Control}");
+    expect(state(app).dialog).toBeNull();
+    expect(app.runtime.controller.hasClipboard()).toBe(true);
     await app.base.rename(first.plan.sources[1]!, "alt.txt");
     await app.base.makeFile(DOCS, first.plan.sourceNames[1]!);
     await app.user.keyboard("{Control>}v{/Control}");

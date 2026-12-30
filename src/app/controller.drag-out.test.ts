@@ -3,6 +3,28 @@ import { createRuntime } from "./runtime";
 import { visibleEntries } from "./state";
 import { createMockApi } from "../ipc/mock";
 
+test.each([false, true])("native drop outside a handler clears the frame without dragend (HTML first: %s)", async htmlFirst => {
+  const { controller, store } = createRuntime(createMockApi());
+  try {
+    await controller.start();
+    await controller.navigateTo(0, "/home/demo/Downloads");
+    controller.dragStart(0, 1);
+    controller.dragOver(1, false, 10, 10);
+    expect(store.getState().drag?.over).toBe(1);
+    const target = document.body;
+    const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => target });
+    try {
+      if (htmlFirst) target.dispatchEvent(new MouseEvent("drop", { bubbles: true }));
+      controller.nativeDropEvent({ type: "drop", paths: [], x: 10, y: 10 });
+      expect(store.getState().drag).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(document, "elementFromPoint", original);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  } finally { controller.dispose(); }
+});
+
 test.each([
   ["Datei1.txt"],
   ["Datei1.txt", "Datei2.txt"],
@@ -100,7 +122,7 @@ test.each([
 
     const previous = store.getState().dialog;
     controller.nativeDropEvent({ type: "drop", x: 23, y: 41, paths: ["/tmp/external.txt"] });
-    expect(store.getState().dialog).not.toBe(previous);
+    await vi.waitFor(() => expect(store.getState().dialog).not.toBe(previous));
     expect(store.getState().dialog).toMatchObject({ kind: "transfer", plan: { sources: ["/tmp/external.txt"] } });
   } finally {
     controller.dispose();

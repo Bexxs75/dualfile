@@ -425,6 +425,26 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_read_errors_are_distinct_from_removed_sources() {
+        let f = fixture();
+        f.put("d/item", "old");
+        let paths = [f.p("d/item")];
+        let saved = crate::state::SearchSources {
+            root: f.p("d"),
+            identities: f.state.clipboard_identities(&paths).unwrap(),
+        };
+        // A loop makes stat fail even as root, without changing the saved file.
+        fs::rename(f.p("d"), f.p("away")).unwrap();
+        std::os::unix::fs::symlink("d", f.p("d")).unwrap();
+        let check = || f.state.check_search_sources(&paths, &saved);
+        assert_eq!(check().unwrap_err().kind, "io");
+        fs::remove_file(f.p("d")).unwrap();
+        assert_eq!(check().unwrap_err().kind, "changedSincePlan");
+        fs::rename(f.p("away"), f.p("d")).unwrap();
+        check().unwrap();
+    }
+
+    #[test]
     fn clipboard_stamps_reject_a_replacement_before_paste_and_at_planning() {
         let f = fixture();
         f.put("d/item", "old");

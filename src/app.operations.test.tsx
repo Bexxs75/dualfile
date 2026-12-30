@@ -329,6 +329,19 @@ describe("F5 / F6 Kopieren und Verschieben", () => {
 });
 
 describe("Dateien von außen ablegen", () => {
+  test("externe Dateien liefern Größe und Ordneranzahl", async () => {
+    const app = await setupApp();
+    vi.spyOn(app.api, "refreshSearchHits").mockResolvedValue([
+      { kind: "file", size: 3, identity: "id", modified: null },
+    ]);
+    await act(async () => app.runtime.controller.dropPaths(["/tmp/a"], DOWNLOADS));
+    expect(app.dialog()).toHaveTextContent("3 B");
+    expect(app.dialog()).not.toHaveTextContent("plus Ordnerinhalt");
+    expect(app.runtime.store.getState().dialog).toMatchObject({ plan: {
+      bytes: 3, bytesIncomplete: false, fileCount: 1, folderCount: 0,
+    } });
+  });
+
   test("Pfade aus dem Dateimanager öffnen den Kopierdialog; Ziel ist der Ordner unter dem Zeiger, sonst das Fenster", async () => {
     let fire: (e: NativeDropEvent) => void = () => {};
     const app = await setupApp({ left: HOME, right: DOWNLOADS, wrap: (api) => ({ ...api, onNativeDrop: (h) => { fire = h; return () => {}; } }) });
@@ -340,20 +353,20 @@ describe("Dateien von außen ablegen", () => {
     spy.mockReturnValue(app.row(0, dirName));
     act(() => fire({ type: "over", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
     expect(app.runtime.store.getState().drag).toMatchObject({ external: true, folder: { name: dirName } });
-    act(() => fire({ type: "drop", paths: ["/tmp/ext/a.txt", "/tmp/ext/b.txt"], x: 10, y: 10 }));
+    await act(async () => fire({ type: "drop", paths: ["/tmp/ext/a.txt", "/tmp/ext/b.txt"], x: 10, y: 10 }));
     expect(app.runtime.store.getState().drag).toBeNull();
     let dlg = app.runtime.store.getState().dialog;
     expect(dlg).toMatchObject({ kind: "transfer", plan: { kind: "copy", sources: ["/tmp/ext/a.txt", "/tmp/ext/b.txt"], destination: `${HOME}/${dirName}`, count: 2 } });
     act(() => app.runtime.controller.closeDialog());
     // over the pane background: the pane's own folder
     spy.mockReturnValue(app.pane(1));
-    act(() => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
+    await act(async () => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
     dlg = app.runtime.store.getState().dialog;
     expect(dlg).toMatchObject({ kind: "transfer", plan: { destination: DOWNLOADS } });
     act(() => app.runtime.controller.closeDialog());
     // an internal drag is left to the HTML5 path
     act(() => app.runtime.store.dispatch({ type: "drag", drag: { from: 0, over: null, mode: "copy", x: 0, y: 0 } }));
-    act(() => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
+    await act(async () => fire({ type: "drop", paths: ["/tmp/ext/a.txt"], x: 10, y: 10 }));
     expect(app.runtime.store.getState().dialog).toBeNull();
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
   });
@@ -361,7 +374,7 @@ describe("Dateien von außen ablegen", () => {
   test("Ablegen von außen nimmt Dateien aus mehreren Ordnern und fragt bei Konflikten einzeln", async () => {
     const app = await setupApp({ left: HOME, right: DOWNLOADS });
     await app.base.makeFile(HOME, "Datei1.txt");
-    act(() => app.runtime.controller.dropPaths([`${DOCS}/notizen.txt`, `${HOME}/Datei1.txt`], DOWNLOADS));
+    await act(async () => app.runtime.controller.dropPaths([`${DOCS}/notizen.txt`, `${HOME}/Datei1.txt`], DOWNLOADS));
     await app.user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Kopieren" }));
     await app.runJobs();
     expect(app.names(1)).toContain("notizen.txt");
@@ -370,7 +383,7 @@ describe("Dateien von außen ablegen", () => {
 
   test("Ablegen in einem Archiv wird abgelehnt", async () => {
     const app = await setupApp({ left: DOCS });
-    act(() => app.runtime.controller.dropPaths(["/tmp/ext/a.txt"], archiveRootOf(`${DOWNLOADS}/rezept-paket.tar.gz`)));
+    await act(async () => app.runtime.controller.dropPaths(["/tmp/ext/a.txt"], archiveRootOf(`${DOWNLOADS}/rezept-paket.tar.gz`)));
     expect(app.runtime.store.getState().dialog).toBeNull();
   });
 });

@@ -91,9 +91,7 @@ impl AppState {
             while !same_place(host, &root) {
                 host = host.outer().ok_or_else(invalid)?;
             }
-            if !ops::transfer::below(&root, host) || !ops::transfer::matches_search(sv, path, id) {
-                return Err(dualfile_core::Error::ChangedSincePlan(path.path().into()).into());
-            }
+            ops::transfer::validate_search(sv, &root, host, path, id)?;
         }
         Ok(())
     }

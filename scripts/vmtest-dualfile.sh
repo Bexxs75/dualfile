@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # ok/bad liefern immer 0, A && B || C ist hier gewollt
 # Kurz-VM-Test für ein Dualfile-AppImage (Entwurf aus der CI, nie lokal gebaut: glibc der VM).
-# Läuft AUF ObiWan (Linux-Test-VMs, siehe docs/release-process.md):
+# Läuft AUF Ahsoka (Linux-Test-VMs, siehe docs/release-process.md):
 #   scripts/vmtest-dualfile.sh <kubuntu-kde|ubuntu-gnome|fedora-cosmic> /pfad/Dualfile-X.Y.Z-x86_64.AppImage [Ergebnisordner]
 # Prüft: AppImage startet und zeigt ein Fenster (Screenshot), zweiter Start übergibt an die laufende
 # Instanz (Single-Instance, genau ein Prozess), Fenster schließen (Alt+F4 beendet den Prozess; Tray-Symbol ist in der Sandbox aus, siehe #40).
@@ -12,7 +12,7 @@
 # Hinweis: Das Gast-Skript wird bei jedem Lauf neu kopiert; der Skriptlauf selbst war in keiner VM getestet (siehe Issue #58).
 set -u
 VM=${1:?kubuntu-kde|ubuntu-gnome}; IMG=${2:?AppImage}; OUT=${3:-./vmtest-$VM-$(date +%Y%m%d-%H%M%S)}
-VMSH=${VMSH:-/mnt/Daten2/vms/linux/vm.sh}
+VMSH=${VMSH:-/mnt/nvme2/vms/linux/vm.sh}
 FAILS=0
 ok(){ echo "OK    [$VM] $*"; }
 bad(){ echo "FAIL  [$VM] $*"; FAILS=$((FAILS+1)); }
@@ -56,6 +56,21 @@ case "$1" in
   start) nohup "$IMG" --appimage-extract-and-run >/tmp/df1.log 2>&1 </dev/null & disown; sleep "${2:-12}"; echo "pids=[$(pids)]" ;;
   second) timeout 30 "$IMG" --appimage-extract-and-run >/tmp/df2.log 2>&1 </dev/null; echo "exit=$?"; sleep 2; echo "pids=[$(pids)]" ;;
   state) echo "pids=[$(pids)]" ;;
+  diagnose)
+    echo "Aktives Fenster (X11/XWayland):"
+    if command -v xprop >/dev/null; then
+      active=$(timeout 5 xprop -root _NET_ACTIVE_WINDOW)
+      echo "$active"
+      case "${active##* }" in
+        0x0) echo "Kein aktives X-Fenster" ;;
+        0x*) timeout 5 xprop -id "${active##* }" WM_CLASS _NET_WM_NAME WM_NAME _NET_WM_PID ;;
+      esac
+    else
+      timeout 5 xdotool getactivewindow getwindowname || echo "Aktives Fenster nicht ermittelbar"
+    fi
+    echo "window-position.json:"
+    cat "$XDG_CONFIG_HOME/com.dualfileapp.Dualfile/window-position.json" || echo "Position nicht verfügbar"
+    echo ;;
   homeclean) rmdir "$HOME/vmtest" 2>/dev/null; true ;;
   homecheck) [ -d "$HOME/vmtest" ] && { rmdir "$HOME/vmtest"; echo "home=ok"; } || echo "home=fehlt" ;;
 esac
@@ -101,7 +116,10 @@ r=$(val state)
 c=$(cnt "$r")
 if [ "$c" = "?" ]; then bad "Prozessstand nach Alt+F4 unbekannt (kein gültiger pids-Datensatz, SSH-Abfrage fehlgeschlagen?): $r"
 elif [ "$c" = 0 ]; then ok "Fenster schließen (Alt+F4): Prozess beendet"
-else bad "Prozess läuft nach Alt+F4 weiter, obwohl das Tray-Symbol in der Sandbox aus ist: $r"; fi
+else
+  bad "Prozess läuft nach Alt+F4 weiter, obwohl das Tray-Symbol in der Sandbox aus ist: $r"
+  val diagnose
+fi
 
 # Aufräumen und belegen: App beenden, VM herunterfahren, Status zeigen.
 val clean >/dev/null

@@ -55,8 +55,14 @@ SESS=""
 vm start | tail -1
 for _ in $(seq 1 60); do vm ssh true >/dev/null 2>&1 && break; sleep 5; done
 vm ssh true >/dev/null 2>&1 && ok "VM erreichbar (SSH)" || { bad "VM nicht erreichbar"; vm stop; exit 1; }
-cur(){ vm status 2>&1 | grep -o 'Type=[a-z0-9]*' | head -1 | cut -d= -f2; }
-active(){ vm status 2>&1 | grep -q 'State=active'; }
+# vm status zeigt nur die erste tester-Sitzung, auch wenn sie zu SSH gehört.
+seat_session(){
+  vm ssh 'id=$(loginctl show-seat seat0 -p ActiveSession --value) && [ -n "$id" ] &&
+    [ "$(loginctl show-session "$id" -p Name --value)" = tester ] &&
+    loginctl show-session "$id" -p Type -p State' 2>/dev/null
+}
+cur(){ seat_session | sed -n 's/^Type=//p'; }
+active(){ seat_session | grep -qx 'State=active'; }
 # Nach dem Kaltstart zuerst die Autologin-Sitzung abwarten, erst dann wechseln (sonst geht der Wechsel verloren).
 for _ in $(seq 1 40); do active && [ -n "$(cur)" ] && break; sleep 5; done
 if [ -n "$WANT" ] && [ "$(cur)" != "$WANT" ]; then
