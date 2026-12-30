@@ -4,6 +4,35 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.11.1": {
+    date: "2026-12-30",
+    de: {
+      new: [],
+      improved: [
+        "Bibliotheken mit veröffentlichten Sicherheitshinweisen sind aktualisiert, unter anderem für WebDAV und SSH.",
+      ],
+      fixed: [
+        "Shift vor dem Ziehen gedrückt halten verschiebt jetzt. Vorher startete kein Zug.",
+        "Ein gesperrter Schlüsselbund hält den Start nicht mehr auf. Gefragt wird erst beim Verbinden.",
+        "Dualfile warnt, wenn ein Passwort trotz „Speichern“ nur für diese Sitzung behalten werden kann.",
+        "Aus anderen Programmen gezogene Dateien zeigen ihre Größe, und die Leertaste misst einen angeklickten Ordner.",
+        "Die Zwischenablage für Dateien verhält sich nach Fehlern richtig, und der Ablagerahmen bleibt nicht mehr stehen.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: [
+        "Libraries with published security advisories are updated, including parts used for WebDAV and SSH.",
+      ],
+      fixed: [
+        "Holding Shift before you start dragging now moves. Before, no drag started.",
+        "A locked keychain no longer holds up the start. You are only asked when you connect.",
+        "Dualfile warns you when a password you asked to save can only be kept for the current session.",
+        "Files dragged in from other apps show their size, and Space measures a folder you clicked.",
+        "The file clipboard behaves correctly after errors, and the drop frame no longer stays behind.",
+      ],
+    },
+  },
   "0.11.0": {
     date: "2026-12-29",
     de: {

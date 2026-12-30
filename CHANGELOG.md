@@ -5,6 +5,8 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-30
+
 ### Security
 
 - Updated libraries with published security advisories, among them the XML parser used for WebDAV server responses and parts of the SSH implementation.
