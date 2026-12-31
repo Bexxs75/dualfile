@@ -57,7 +57,7 @@ const ReviewRow = memo(function ReviewRow({
       style={{ top: index * height, height }} onClick={() => choose(row.id)} onDoubleClick={() => edit(row)}>
       <div role="gridcell">
         {selectable(row) ? <input type="checkbox" tabIndex={-1} disabled={row.required || !!row.blocked} checked={checked}
-          aria-label={tr("plan.row.select", { path: row.label })} onChange={() => select(row)} /> : null}
+          aria-label={tr("plan.row.select", { path: displayPath(row.label, connections) })} onChange={() => select(row)} /> : null}
       </div>
       <div role="gridcell"><span aria-hidden="true">{symbols[row.action]} </span>{row.informational ? "" : action}</div>
       <div role="gridcell" title={source ?? row.label}>{source ?? (row.target ? "" : row.label)}</div>
