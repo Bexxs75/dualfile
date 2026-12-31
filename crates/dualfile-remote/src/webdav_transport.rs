@@ -439,7 +439,7 @@ mod tests {
         let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
         let cert_der = issued.cert.der().clone();
         let fingerprint = hex(&Sha256::digest(cert_der.as_ref()));
-        let key_der = issued.key_pair.serialize_der();
+        let key_der = issued.signing_key.serialize_der();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -578,7 +578,9 @@ mod tests {
                 .with_no_client_auth()
                 .with_single_cert(
                     vec![issued.cert.der().clone()],
-                    rustls::pki_types::PrivateKeyDer::Pkcs8(issued.key_pair.serialize_der().into()),
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(
+                        issued.signing_key.serialize_der().into(),
+                    ),
                 )
                 .unwrap(),
             );
@@ -716,7 +718,7 @@ mod tests {
         .with_no_client_auth()
         .with_single_cert(
             vec![issued.cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(issued.key_pair.serialize_der().into()),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(issued.signing_key.serialize_der().into()),
         )
         .unwrap();
         server_config.ticketer = tickets.clone();

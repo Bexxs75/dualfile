@@ -8,6 +8,14 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # jsdom 31.3 moved internals that Vitest 5.1 reads; URL.createObjectURL() then throws in tests
+      # (vitest-dev/vitest#12288). Remove once a Vitest release contains the fix.
+      - dependency-name: jsdom
+        versions: [">=31.3.0"]
+      # Must stay in step with the tauri crate, which is held below 2.13 (see cargo below).
+      - dependency-name: "@tauri-apps/*"
+        versions: [">=2.13.0"]
   - package-ecosystem: cargo
     directories: ["/", "/src-tauri"]
     schedule:
@@ -20,6 +28,19 @@ updates:
       # ureq 3 rejects the WebDAV methods PROPFIND, MKCOL and MOVE (crates/dualfile-remote/Cargo.toml).
       - dependency-name: ureq
         update-types: ["version-update:semver-major"]
+      # tauri 2.13 needs gtk 0.19; src-tauri uses gtk 0.18 directly. Remove together with that
+      # migration.
+      - dependency-name: tauri
+        versions: [">=2.13.0"]
+      # rustls 0.23.48 adds a deprecation and offers P-384 before X25519, changing the TLS key
+      # exchange order for FTPS and WebDAV. Held deliberately. Note: this also hides Dependabot
+      # security update PRs for these versions; check advisories by hand.
+      - dependency-name: rustls
+        versions: [">=0.23.48"]
+      # zbus is shared with tauri-plugin-single-instance, which is on zbus 5; a 6 here would put two
+      # D-Bus stacks into the app. Remove once the Tauri plugins use zbus 6.
+      - dependency-name: zbus
+        versions: [">=6"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

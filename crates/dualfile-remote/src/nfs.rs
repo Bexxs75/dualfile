@@ -7,9 +7,8 @@ use crate::sftp_transport::{
     OpenWrite, RawAttrs, RawEntry, RawKind, SftpFeatures, SftpHandle, SftpTransport,
 };
 use crate::transport::Timeouts;
-use nfs3_client::error::Error as NfsError;
 use nfs3_client::tokio::{TokioConnector, TokioIo};
-use nfs3_client::{Nfs3Client, Nfs3ConnectionBuilder};
+use nfs3_client::{ConnectError, MountError, Nfs3Client, Nfs3ConnectionBuilder, RpcError};
 use nfs3_types::nfs3::{self, nfs_fh3, nfsstat3, Nfs3Option, Nfs3Result};
 use nfs3_types::xdr_codec::Opaque;
 use std::collections::HashMap;
@@ -75,14 +74,14 @@ fn bounded<T>(timeout: Duration, future: impl Future<Output = TResult<T>>) -> TR
     })
 }
 
-fn run<T>(timeout: Duration, future: impl Future<Output = Result<T, NfsError>>) -> TResult<T> {
+fn run<T>(timeout: Duration, future: impl Future<Output = Result<T, RpcError>>) -> TResult<T> {
     bounded(timeout, async { future.await.map_err(map_error) })
 }
 
 /// One NFS call: transport errors and non-OK NFS statuses both become a `TransportError`.
 fn call<T, E>(
     timeout: Duration,
-    future: impl Future<Output = Result<Nfs3Result<T, E>, NfsError>>,
+    future: impl Future<Output = Result<Nfs3Result<T, E>, RpcError>>,
 ) -> TResult<T> {
     match run(timeout, future)? {
         Nfs3Result::Ok(value) => Ok(value),
@@ -90,21 +89,33 @@ fn call<T, E>(
     }
 }
 
-pub fn map_error(error: NfsError) -> TransportError {
+pub fn map_error(error: RpcError) -> TransportError {
+    match error {
+        // `ConnectionUnusable`: an earlier call was cut off (timeout), the client refuses reuse.
+        RpcError::Io(_) | RpcError::ConnectionUnusable => {
+            TransportError::Connection("NFS-Server nicht erreichbar".into())
+        }
+        RpcError::Auth(_) => TransportError::Auth,
+        _ => TransportError::Protocol("NFS".into()),
+    }
+}
+
+/// Errors while connecting: portmapper and mount service, before any NFS call.
+pub fn map_connect_error(error: ConnectError) -> TransportError {
     use nfs3_types::mount::mountstat3 as M;
     match error {
-        NfsError::Io(_) => TransportError::Connection("NFS-Server nicht erreichbar".into()),
-        NfsError::Rpc(nfs3_client::error::RpcError::Auth) => TransportError::Auth,
-        NfsError::Rpc(_) | NfsError::Xdr(_) => TransportError::Protocol("NFS".into()),
-        NfsError::Portmap(_) => TransportError::Connection("NFS-Dienst nicht verfügbar".into()),
-        NfsError::MountError(M::MNT3ERR_NOENT) => {
+        ConnectError::Io(_) => TransportError::Connection("NFS-Server nicht erreichbar".into()),
+        ConnectError::Portmap(_) => TransportError::Connection("NFS-Dienst nicht verfügbar".into()),
+        ConnectError::Mount(MountError::Rpc(error)) => map_error(error),
+        ConnectError::Mount(MountError::Denied(M::MNT3ERR_NOENT)) => {
             TransportError::status(SftpStatus::NoSuchFile, "")
         }
-        NfsError::MountError(M::MNT3ERR_ACCES | M::MNT3ERR_PERM) => {
+        ConnectError::Mount(MountError::Denied(M::MNT3ERR_ACCES | M::MNT3ERR_PERM)) => {
             TransportError::status(SftpStatus::PermissionDenied, "")
         }
-        NfsError::MountError(_) => TransportError::Protocol("NFS-Einbindung abgelehnt".into()),
-        NfsError::NfsError(status) => map_status(status),
+        ConnectError::Mount(MountError::Denied(_)) => {
+            TransportError::Protocol("NFS-Einbindung abgelehnt".into())
+        }
     }
 }
 
@@ -193,28 +204,22 @@ pub struct NfsTransport {
 impl NfsTransport {
     pub fn connect(profile: &NfsProfile, timeouts: Timeouts) -> TResult<Self> {
         profile.validate().map_err(|_| TransportError::Rejected)?;
-        let auth = nfs3_types::rpc::auth_unix {
-            stamp: 0,
-            machinename: Opaque::borrowed(b"dualfile"),
-            uid: profile.uid,
-            gid: profile.gid,
-            gids: vec![],
-        };
+        let auth =
+            nfs3_types::rpc::auth_unix::new(0, b"dualfile", profile.uid, profile.gid, Vec::new())
+                .map_err(|_| TransportError::Rejected)?;
+        let credential =
+            nfs3_types::rpc::opaque_auth::auth_unix(&auth).map_err(|_| TransportError::Rejected)?;
         // The NFS service port is fixed by the profile; the mount service is found through the
         // portmapper (111). No privileged local port (that needs root): servers that insist on
         // one need the `insecure` export option.
         let connection = bounded(timeouts.connect, async {
-            Nfs3ConnectionBuilder::new(
-                TokioConnector,
-                profile.host.trim().to_owned(),
-                profile.export.clone(),
-            )
-            .connect_from_privileged_port(false)
-            .nfs3_port(profile.port)
-            .credential(nfs3_types::rpc::opaque_auth::auth_unix(&auth))
-            .mount()
-            .await
-            .map_err(map_error)
+            Nfs3ConnectionBuilder::new(TokioConnector, profile.host.trim(), profile.export.clone())
+                .connect_from_privileged_port(false)
+                .nfs3_port(profile.port)
+                .credential(credential)
+                .mount()
+                .await
+                .map_err(map_connect_error)
         })?;
         let root = connection.root_nfs_fh3();
         let mut client = connection.into_nfs3_client();
@@ -222,7 +227,7 @@ impl NfsTransport {
         // Best effort: use the transfer sizes the server prefers.
         if let Ok(info) = call(
             timeouts.idle,
-            client.fsinfo(nfs3::FSINFO3args {
+            client.fsinfo(&nfs3::FSINFO3args {
                 fsroot: root.clone(),
             }),
         ) {
@@ -254,7 +259,7 @@ impl NfsTransport {
         let t = self.timeout;
         let found = call(
             t,
-            self.client.lookup(nfs3::LOOKUP3args {
+            self.client.lookup(&nfs3::LOOKUP3args {
                 what: nfs3::diropargs3 {
                     dir: dir.clone(),
                     name: nfs3::filename3(Opaque::borrowed(name.as_bytes())),
@@ -273,7 +278,7 @@ impl NfsTransport {
         call(
             t,
             self.client
-                .getattr(nfs3::GETATTR3args { object: fh.clone() }),
+                .getattr(&nfs3::GETATTR3args { object: fh.clone() }),
         )
         .map(|ok| ok.obj_attributes)
     }
@@ -324,7 +329,7 @@ impl NfsTransport {
         let t = self.timeout;
         let made = call(
             t,
-            self.client.create(nfs3::CREATE3args {
+            self.client.create(&nfs3::CREATE3args {
                 where_: nfs3::diropargs3 {
                     dir: dir.clone(),
                     name: nfs3::filename3(Opaque::borrowed(name.as_bytes())),
@@ -354,7 +359,7 @@ impl NfsTransport {
         let t = self.timeout;
         call(
             t,
-            self.client.rename(nfs3::RENAME3args {
+            self.client.rename(&nfs3::RENAME3args {
                 from: nfs3::diropargs3 {
                     dir: from_dir,
                     name: nfs3::filename3(Opaque::borrowed(from_name.as_bytes())),
@@ -385,7 +390,7 @@ impl SftpTransport for NfsTransport {
     fn space_free(&mut self, _path: &str) -> TResult<Option<dualfile_core::vfs::SpaceFree>> {
         let t = self.timeout;
         let root = self.root.clone();
-        let stat = call(t, self.client.fsstat(nfs3::FSSTAT3args { fsroot: root }))?;
+        let stat = call(t, self.client.fsstat(&nfs3::FSSTAT3args { fsroot: root }))?;
         Ok(Some(dualfile_core::vfs::SpaceFree {
             available: stat.abytes,
             total: stat.tbytes,
@@ -430,7 +435,7 @@ impl SftpTransport for NfsTransport {
         let dir = fh.clone();
         let page = call(
             t,
-            self.client.readdirplus(nfs3::READDIRPLUS3args {
+            self.client.readdirplus(&nfs3::READDIRPLUS3args {
                 dir: dir.clone(),
                 cookie: *cookie,
                 cookieverf: *verifier,
@@ -497,7 +502,7 @@ impl SftpTransport for NfsTransport {
         let t = self.timeout;
         let data = call(
             t,
-            self.client.read(nfs3::READ3args {
+            self.client.read(&nfs3::READ3args {
                 file,
                 offset,
                 count,
@@ -522,7 +527,7 @@ impl SftpTransport for NfsTransport {
             let part = &data[done..data.len().min(done + chunk)];
             let reply = call(
                 t,
-                self.client.write(nfs3::WRITE3args {
+                self.client.write(&nfs3::WRITE3args {
                     file: fh.clone(),
                     offset: offset + done as u64,
                     count: part.len() as u32,
@@ -559,7 +564,7 @@ impl SftpTransport for NfsTransport {
         let t = self.timeout;
         call(
             t,
-            self.client.mkdir(nfs3::MKDIR3args {
+            self.client.mkdir(&nfs3::MKDIR3args {
                 where_: nfs3::diropargs3 {
                     dir,
                     name: nfs3::filename3(Opaque::borrowed(name.as_bytes())),
@@ -577,7 +582,7 @@ impl SftpTransport for NfsTransport {
         let t = self.timeout;
         call(
             t,
-            self.client.rmdir(nfs3::RMDIR3args {
+            self.client.rmdir(&nfs3::RMDIR3args {
                 object: nfs3::diropargs3 {
                     dir,
                     name: nfs3::filename3(Opaque::borrowed(name.as_bytes())),
@@ -591,7 +596,7 @@ impl SftpTransport for NfsTransport {
         let t = self.timeout;
         call(
             t,
-            self.client.remove(nfs3::REMOVE3args {
+            self.client.remove(&nfs3::REMOVE3args {
                 object: nfs3::diropargs3 {
                     dir,
                     name: nfs3::filename3(Opaque::borrowed(name.as_bytes())),
@@ -609,7 +614,10 @@ impl SftpTransport for NfsTransport {
     fn readlink(&mut self, path: &str) -> TResult<String> {
         let (fh, _) = self.resolve(path)?;
         let t = self.timeout;
-        let link = call(t, self.client.readlink(nfs3::READLINK3args { symlink: fh }))?;
+        let link = call(
+            t,
+            self.client.readlink(&nfs3::READLINK3args { symlink: fh }),
+        )?;
         String::from_utf8(link.data.0.to_vec()).map_err(|_| TransportError::Rejected)
     }
     fn symlink(&mut self, target: &str, at: &str) -> TResult<()> {
@@ -620,7 +628,7 @@ impl SftpTransport for NfsTransport {
         let t = self.timeout;
         call(
             t,
-            self.client.symlink(nfs3::SYMLINK3args {
+            self.client.symlink(&nfs3::SYMLINK3args {
                 where_: nfs3::diropargs3 {
                     dir,
                     name: nfs3::filename3(Opaque::borrowed(name.as_bytes())),
@@ -660,7 +668,7 @@ impl SftpTransport for NfsTransport {
         let t = self.timeout;
         call(
             t,
-            self.client.setattr(nfs3::SETATTR3args {
+            self.client.setattr(&nfs3::SETATTR3args {
                 object: fh,
                 new_attributes: new,
                 guard: Nfs3Option::None,
@@ -675,9 +683,10 @@ impl SftpTransport for NfsTransport {
 
 #[cfg(test)]
 mod tests {
-    use super::{components, map_error, map_status, valid_export, NfsProfile};
+    use super::{components, map_connect_error, map_error, map_status, valid_export, NfsProfile};
     use crate::error::{SftpStatus, TransportError};
     use dualfile_core::vfs::{format_ipc_path, parse_ipc_path, Scheme, VPath};
+    use nfs3_client::{ConnectError, MountError, RpcError};
 
     fn profile() -> NfsProfile {
         NfsProfile {
@@ -746,16 +755,28 @@ mod tests {
                 ..
             }
         ));
-        let e = map_error(nfs3_client::error::Error::Io(std::io::Error::other(
-            "password-MARKER",
-        )));
-        assert!(e.is_connection_lost());
-        assert!(!e.to_string().contains("password-MARKER"));
+        let io = || std::io::Error::other("password-MARKER");
+        for e in [
+            map_error(RpcError::Io(io())),
+            map_error(RpcError::ConnectionUnusable),
+            map_connect_error(ConnectError::Io(io())),
+        ] {
+            assert!(e.is_connection_lost());
+            assert!(!e.to_string().contains("password-MARKER"));
+        }
+        let auth = nfs3_types::rpc::auth_stat::AUTH_BADCRED;
         assert!(matches!(
-            map_error(nfs3_client::error::Error::Rpc(
-                nfs3_client::error::RpcError::Auth
-            )),
+            map_error(RpcError::Auth(auth)),
             TransportError::Auth
+        ));
+        use nfs3_types::mount::mountstat3 as M;
+        let denied = |status| map_connect_error(ConnectError::Mount(MountError::Denied(status)));
+        assert!(matches!(
+            denied(M::MNT3ERR_ACCES),
+            TransportError::Status {
+                code: SftpStatus::PermissionDenied,
+                ..
+            }
         ));
     }
 }

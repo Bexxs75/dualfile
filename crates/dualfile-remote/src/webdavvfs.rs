@@ -215,19 +215,19 @@ fn parse_http_status(line: &str) -> Option<u16> {
 }
 
 /// Maps a namespace-stripped local element name to a small fixed set; everything else is ignored.
-fn local_name(name: &[u8]) -> &'static str {
-    let local = name.rsplit(|&b| b == b':').next().unwrap_or(name);
+fn local_name(name: &str) -> &'static str {
+    let local = name.rsplit(':').next().unwrap_or(name);
     match local {
-        b"multistatus" => "multistatus",
-        b"response" => "response",
-        b"prop" => "prop",
-        b"href" => "href",
-        b"status" => "status",
-        b"propstat" => "propstat",
-        b"resourcetype" => "resourcetype",
-        b"collection" => "collection",
-        b"getcontentlength" => "getcontentlength",
-        b"getetag" => "getetag",
+        "multistatus" => "multistatus",
+        "response" => "response",
+        "prop" => "prop",
+        "href" => "href",
+        "status" => "status",
+        "propstat" => "propstat",
+        "resourcetype" => "resourcetype",
+        "collection" => "collection",
+        "getcontentlength" => "getcontentlength",
+        "getetag" => "getetag",
         _ => "",
     }
 }
@@ -248,21 +248,20 @@ struct DavResponse {
 
 /// Resolves one XML general/character reference (`amp`, `#45`, `#x2d`, …) to its text. An unknown
 /// named entity or a bad numeric reference yields `None`, which the caller treats as an error.
-fn resolve_ref(name: &[u8]) -> Option<char> {
+fn resolve_ref(name: &str) -> Option<char> {
     match name {
-        b"amp" => Some('&'),
-        b"lt" => Some('<'),
-        b"gt" => Some('>'),
-        b"quot" => Some('"'),
-        b"apos" => Some('\''),
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
         _ => {
-            let rest = name.strip_prefix(b"#")?;
-            let code =
-                if let Some(hex) = rest.strip_prefix(b"x").or_else(|| rest.strip_prefix(b"X")) {
-                    u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?
-                } else {
-                    std::str::from_utf8(rest).ok()?.parse().ok()?
-                };
+            let rest = name.strip_prefix('#')?;
+            let code = if let Some(hex) = rest.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                rest.parse().ok()?
+            };
             char::from_u32(code)
         }
     }
@@ -272,7 +271,7 @@ fn resolve_ref(name: &[u8]) -> Option<char> {
 /// end tag (`end` = the start tag's raw name). Text is decoded, entity/character references are
 /// resolved (unknown ones are rejected), CDATA is taken verbatim and comments are ignored. An
 /// unexpected child element or EOF is an error — so a value is never confused with markup.
-fn read_element_text(reader: &mut quick_xml::NsReader<&[u8]>, end: &[u8]) -> Result<String> {
+fn read_element_text(reader: &mut quick_xml::NsReader<&[u8]>, end: &str) -> Result<String> {
     use quick_xml::events::Event;
     let mut out = String::new();
     let mut buf = Vec::new();
@@ -281,12 +280,9 @@ fn read_element_text(reader: &mut quick_xml::NsReader<&[u8]>, end: &[u8]) -> Res
         match reader.read_resolved_event_into(&mut buf).map(|(_, ev)| ev) {
             Err(_) => return Err(remote("Textinhalt nicht lesbar")),
             Ok(Event::Eof) => return Err(remote("unerwartetes Dateiende im Textfeld")),
-            Ok(Event::Text(t)) => {
-                out.push_str(&t.decode().map_err(|_| remote("Textkodierung ungültig"))?)
-            }
-            Ok(Event::CData(c)) => out.push_str(
-                std::str::from_utf8(&c).map_err(|_| remote("CDATA ist kein gültiges UTF-8"))?,
-            ),
+            // The reader rejects input that is not UTF-8, so text and CDATA are valid strings.
+            Ok(Event::Text(t)) => out.push_str(&t),
+            Ok(Event::CData(c)) => out.push_str(&c),
             Ok(Event::GeneralRef(r)) => {
                 let ch = resolve_ref(r.as_ref())
                     .ok_or_else(|| remote("unbekannte oder ungültige XML-Referenz"))?;
@@ -311,7 +307,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
     use quick_xml::name::{Namespace, ResolveResult};
     // Namespace-aware: only elements in the DAV: namespace are treated as protocol elements, so a
     // foreign-namespace element with a colliding local name is inert.
-    const DAV: ResolveResult = ResolveResult::Bound(Namespace(b"DAV:"));
+    const DAV: ResolveResult = ResolveResult::Bound(Namespace("DAV:"));
     // Exact DAV document paths a state transition is allowed at (the open-element stack equals one
     // of these). Matching the full path, not just a parent, keeps foreign-wrapped DAV elements inert.
     const MS: &[&str] = &["multistatus"];
@@ -372,7 +368,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
                 if elements > MAX_ELEMENTS {
                     return Err(remote("PROPFIND-Antwort hat zu viele Elemente"));
                 }
-                let qn = e.name().as_ref().to_vec();
+                let qn = e.name().as_ref().to_owned();
                 // A non-DAV element is structural filler only (pushed on the stack, no field acted on).
                 let name = if is_dav { local_name(&qn) } else { "" };
                 if matches!(name, "href" | "status" | "getcontentlength" | "getetag") {
@@ -478,7 +474,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<(Vec<DavResponse>, bool)> {
             // Character data or a reference outside the root is malformed (wrapper text, trailing
             // garbage, a stray entity after the root).
             Event::Text(t) => {
-                if stack.is_empty() && !t.decode().map(|s| s.trim().is_empty()).unwrap_or(false) {
+                if stack.is_empty() && !t.trim().is_empty() {
                     return Err(remote("Zeichendaten außerhalb der multistatus-Wurzel"));
                 }
             }

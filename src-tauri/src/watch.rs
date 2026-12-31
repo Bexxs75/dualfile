@@ -7,7 +7,9 @@ use notify_debouncer_mini::notify::event::{AccessKind, AccessMode, EventKind};
 use notify_debouncer_mini::notify::{
     self, EventHandler, RecommendedWatcher, RecursiveMode, Watcher, WatcherKind,
 };
-use notify_debouncer_mini::{new_debouncer_opt, Config, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{
+    new_debouncer_opt, Config, DebounceEventResult, DebouncedEventBatch, Debouncer,
+};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,11 +20,7 @@ pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// Which watched folders a set of changed paths concerns: the folder itself (renamed or
 /// deleted) or a direct child of it. Deeper paths belong to folders that are not watched.
-/// The empty path stands for "everything may have changed" (see `RESCAN`).
 pub fn affected_dirs(watched: &BTreeSet<PathBuf>, changed: &[PathBuf]) -> BTreeSet<PathBuf> {
-    if changed.iter().any(|path| path.as_os_str().is_empty()) {
-        return watched.clone();
-    }
     let mut result = BTreeSet::new();
     for path in changed {
         if watched.contains(path) {
@@ -60,17 +58,16 @@ fn is_change(kind: &EventKind) -> bool {
     }
 }
 
-/// After a queue overflow the system reports one `Rescan` event without paths, and the debouncer
-/// only passes on paths: it would drop it and views would stay stale. It travels through the
-/// debouncer as this placeholder path instead, which `affected_dirs` turns into all folders.
-fn for_debouncer(event: notify::Result<notify::Event>) -> Option<notify::Result<notify::Event>> {
-    match event {
-        Ok(mut event) if event.need_rescan() => {
-            event.paths = vec![PathBuf::new()];
-            Some(Ok(event))
+/// The folders a debounced batch concerns. After a queue overflow the debouncer reports
+/// `Rescan` instead of paths: then every watched folder may be stale.
+fn batch_dirs(watched: &BTreeSet<PathBuf>, batch: DebouncedEventBatch) -> BTreeSet<PathBuf> {
+    match batch {
+        DebouncedEventBatch::Events(events) => {
+            let changed: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
+            affected_dirs(watched, &changed)
         }
-        Ok(event) if !is_change(&event.kind) => None,
-        other => Some(other),
+        // `Rescan`, and any batch kind a later version adds.
+        _ => watched.clone(),
     }
 }
 
@@ -81,7 +78,8 @@ impl Watcher for ChangeWatcher {
     fn new<F: EventHandler>(mut event_handler: F, config: notify::Config) -> notify::Result<Self> {
         RecommendedWatcher::new(
             move |event: notify::Result<notify::Event>| {
-                if let Some(event) = for_debouncer(event) {
+                // Errors pass through; a rescan notice has kind `Other` and counts as a change.
+                if event.as_ref().map_or(true, |event| is_change(&event.kind)) {
                     event_handler.handle_event(event);
                 }
             },
@@ -124,15 +122,18 @@ impl WatchService {
     pub fn new(sink: Arc<dyn EventSink>, debounce: Duration) -> Result<Self, UiError> {
         let watched: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
         let shared = watched.clone();
-        let config = Config::default().with_timeout(debounce);
+        // The debouncer would by default drop all access events; keep "closed after writing",
+        // which `is_change` lets through.
+        let config = Config::default()
+            .with_timeout(debounce)
+            .with_notify_config(notify::Config::default());
         let handler = move |result: DebounceEventResult| {
             // Errors of the watcher (queue overflow, vanished folder) carry nothing the UI
             // could act on; the manual refresh stays available.
-            let Ok(events) = result else { return };
-            let changed: Vec<PathBuf> = events.into_iter().map(|event| event.path).collect();
+            let Ok(batch) = result else { return };
             let dirs = {
                 let watched = shared.lock().unwrap_or_else(|e| e.into_inner());
-                affected_dirs(&watched, &changed)
+                batch_dirs(&watched, batch)
             };
             emit_dirs(sink.as_ref(), dirs);
         };
@@ -191,12 +192,15 @@ mod tests {
     #[test]
     fn an_overflow_reloads_every_watched_folder() {
         use notify::event::Flag;
+        // The notice passes the access filter, so the debouncer gets to see it ...
         let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
-        let passed = for_debouncer(Ok(rescan)).unwrap().unwrap();
+        assert!(is_change(&rescan.kind));
+        assert!(!is_change(&EventKind::Access(AccessKind::Open(
+            AccessMode::Any
+        ))));
+        // ... and what the debouncer makes of it reloads everything.
         let watched = set(&["/a", "/b/c"]);
-        assert_eq!(affected_dirs(&watched, &passed.paths), watched);
-        let open = notify::Event::new(EventKind::Access(AccessKind::Open(AccessMode::Any)));
-        assert!(for_debouncer(Ok(open)).is_none());
+        assert_eq!(batch_dirs(&watched, DebouncedEventBatch::Rescan), watched);
     }
 
     #[test]

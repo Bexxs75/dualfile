@@ -12,7 +12,7 @@ use crate::sftp_transport::{
 use crate::trust::CertVerifier;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{Config as SftpConfig, RawSftpSession};
-use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpHandle as WireHandle, StatusCode};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -321,7 +321,7 @@ pub struct OpensshTransport {
     process: Process,
     sftp: RawSftpSession,
     features: SftpFeatures,
-    handles: HashMap<u64, String>,
+    handles: HashMap<u64, WireHandle>,
     next_handle: u64,
     idle: Duration,
 }
@@ -439,17 +439,17 @@ impl OpensshTransport {
             idle,
         })
     }
-    fn handle_text(&self, handle: SftpHandle) -> TResult<String> {
+    fn wire_handle(&self, handle: SftpHandle) -> TResult<WireHandle> {
         self.handles
             .get(&handle.0)
             .cloned()
             .ok_or_else(|| TransportError::status(SftpStatus::Failure, "Ungültiges Handle"))
     }
 
-    fn register(&mut self, text: String) -> SftpHandle {
+    fn register(&mut self, wire: WireHandle) -> SftpHandle {
         let id = self.next_handle;
         self.next_handle += 1;
-        self.handles.insert(id, text);
+        self.handles.insert(id, wire);
         SftpHandle(id)
     }
 }
@@ -482,8 +482,8 @@ impl SftpTransport for OpensshTransport {
     }
 
     fn read_dir(&mut self, handle: SftpHandle) -> TResult<Vec<RawEntry>> {
-        let text = self.handle_text(handle)?;
-        match call_eof!(self, self.sftp.readdir(text))? {
+        let wire = self.wire_handle(handle)?;
+        match call_eof!(self, self.sftp.readdir(wire))? {
             None => Ok(Vec::new()),
             Some(name) => Ok(name
                 .files
@@ -530,9 +530,9 @@ impl SftpTransport for OpensshTransport {
     }
 
     fn read(&mut self, handle: SftpHandle, offset: u64, buf: &mut [u8]) -> TResult<usize> {
-        let text = self.handle_text(handle)?;
+        let wire = self.wire_handle(handle)?;
         let want = buf.len().min(MAX_READ) as u32;
-        match call_eof!(self, self.sftp.read(text, offset, want))? {
+        match call_eof!(self, self.sftp.read(wire, offset, want))? {
             None => Ok(0),
             Some(data) => {
                 let n = data.data.len().min(buf.len());
@@ -543,27 +543,27 @@ impl SftpTransport for OpensshTransport {
     }
 
     fn write(&mut self, handle: SftpHandle, offset: u64, data: &[u8]) -> TResult<()> {
-        let text = self.handle_text(handle)?;
+        let wire = self.wire_handle(handle)?;
         let mut at = offset;
         for piece in data.chunks(WRITE_PIECE) {
-            call!(self, self.sftp.write(text.clone(), at, piece.to_vec()))?;
+            call!(self, self.sftp.write(wire.clone(), at, piece.to_vec()))?;
             at += piece.len() as u64;
         }
         Ok(())
     }
 
     fn fstat(&mut self, handle: SftpHandle) -> TResult<RawAttrs> {
-        let text = self.handle_text(handle)?;
-        let attrs = call!(self, self.sftp.fstat(text))?;
+        let wire = self.wire_handle(handle)?;
+        let attrs = call!(self, self.sftp.fstat(wire))?;
         Ok(raw_attrs(&attrs.attrs))
     }
 
     fn close(&mut self, handle: SftpHandle) -> TResult<()> {
-        let text = self
+        let wire = self
             .handles
             .remove(&handle.0)
             .ok_or_else(|| TransportError::status(SftpStatus::Failure, "Ungültiges Handle"))?;
-        call!(self, self.sftp.close(text)).map(|_| ())
+        call!(self, self.sftp.close(wire)).map(|_| ())
     }
 
     fn mkdir(&mut self, path: &str) -> TResult<()> {
