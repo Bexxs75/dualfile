@@ -1,6 +1,7 @@
 import { act, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { activeTabOf, visibleEntries } from "./app/state";
+import type { NativeDropEvent } from "./ipc/api";
 import { DOCS, DOWNLOADS, HOME, setupApp } from "./test-utils";
 
 /** #79: Spring-Loading, Pfadabschnitte als Ablageziele, Drag-Overlay. */
@@ -144,6 +145,32 @@ describe("Pfadabschnitte als Ablageziele", () => {
 });
 
 describe("Spring-Loading wechselt das Gegenüber-Fenster", () => {
+  test("Zeiger verlässt das Fenster (#191): kein Wechsel bei Zeile, Brotkrume und Seitenleiste; beim Zurückkommen wieder", async () => {
+    let fire: (e: NativeDropEvent) => void = () => {};
+    const app = await setupApp({ left: DOCS, right: DOWNLOADS, wrap: api => ({ ...api, onNativeDrop: h => { fire = h; return () => {}; } }) });
+    vi.useFakeTimers();
+    startDrag(app, 0, "notizen.txt");
+    for (const target of [() => crumb(app, 1), () => place("xdg:home")]) {
+      over(target());
+      expect(target()).toHaveClass("spring-loading");
+      act(() => fire({ type: "left", paths: [], x: 0, y: 0 }));
+      expect(target()).not.toHaveClass("spring-loading");
+      expect(dragOf(app)).toMatchObject({ over: null, folder: null, hover: null });
+      await advance(3000);
+      expect(pathOf(app, 1)).toBe(DOWNLOADS);
+    }
+    over(crumb(app, 1));
+    await advance(1250);
+    expect(pathOf(app, 1)).toBe(HOME);
+    over(app.row(1, "Bilder"));
+    act(() => fire({ type: "left", paths: [], x: 0, y: 0 }));
+    await advance(3000);
+    expect(pathOf(app, 1)).toBe(HOME);
+    over(app.row(1, "Bilder"));
+    await advance(1250);
+    expect(pathOf(app, 1)).toBe(`${HOME}/Bilder`);
+  });
+
   test("Ordnerzeile: kein Wechsel vor Ablauf, danach wechselt das Gegenüber-Fenster in den Ordner", async () => {
     const app = await setupApp({ left: DOCS, right: HOME });
     vi.useFakeTimers();

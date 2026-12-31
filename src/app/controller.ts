@@ -1178,6 +1178,15 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   }
   function nativeDropEvent(event: NativeDropEvent): void {
     const drag = get().drag;
+    if (event.type === "left") {
+      // Nothing is under the pointer any more: no spring-loading and no target until the next dragover.
+      // The drop itself only needs the drag's source, so this is harmless when it comes just before one.
+      if (drag && !drag.external) {
+        cancelSpring();
+        dispatch({ type: "drag", drag: { ...drag, over: null, folder: null, hover: null, spring: null } });
+      }
+      return;
+    }
     if (drag && !drag.external) { // internal drags use the HTML5 path; wry swallows the final drop, so replay it
       if (event.type === "drop") {
         try { if (!internal?.handled) replayInternalDrop(event.x, event.y); }

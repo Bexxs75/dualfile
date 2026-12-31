@@ -325,6 +325,7 @@ fn open_path(path: &str) -> Option<std::os::fd::OwnedFd> {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use tauri::Emitter;
     use gtk::glib::translate::{from_glib, from_glib_borrow, IntoGlib, ToGlibPtr};
     use gtk::prelude::*;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -550,11 +551,18 @@ mod linux {
         }
         let _ = STATE.set(state.clone());
         refresh_portal();
+        let emitter = window.clone();
         let _ = window.with_webview(move |webview| {
             let widget: gtk::Widget = webview.inner().clone().upcast();
             // Wayland: the first motion after an own drop can list no targets; WebKit would latch onto
             // that and drop nothing. Swallow only this motion (runs before WebKit's handler).
             widget.connect_drag_motion(|_, context, _, _, _| context.list_targets().is_empty());
+            // forgejo #191: WebKit's dragleave does not say that the pointer left the window, so spring-loading
+            // would go on. wry's `leave` only follows drags with a uri-list (not archive or remote entries):
+            // GTK's own signal comes for every drag. It also precedes a drop, which the frontend allows for.
+            widget.connect_drag_leave(move |_, _, _| {
+                let _ = emitter.emit("drag-left", ());
+            });
             let hover = state.clone();
             widget.connect_button_press_event(move |_, event| {
                 let over = hover.over_entry.load(Ordering::Relaxed);

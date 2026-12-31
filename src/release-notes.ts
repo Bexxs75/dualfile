@@ -12,6 +12,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       fixed: [
         "Beim Ziehen in Browser, Mail- oder Office-Programme wird kein Link auf eine interne Platzhalteradresse mehr mitgegeben.",
         "XFCE: Dateien nach Thunar ziehen kopiert sie jetzt, statt sie zu verschieben. Zum Verschieben Umschalt schon vor dem Ziehen halten.",
+        "Ein Ordner öffnet sich nicht mehr von selbst, nachdem du Dateien aus dem Dualfile-Fenster herausgezogen hast.",
       ],
     },
     en: {
@@ -20,6 +21,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       fixed: [
         "Dragging into browsers, mail or office programs no longer offers a link to an internal placeholder address.",
         "XFCE: dragging files into Thunar now copies them instead of moving them. To move, hold Shift before you start dragging.",
+        "A folder no longer opens by itself after you drag files out of the Dualfile window.",
       ],
     },
   },

@@ -72,7 +72,8 @@ export class CoreError extends Error {
 export interface TerminalOutput { id: number; data: string }
 export interface TerminalExit { id: number; code: number | null }
 
-export interface NativeDropEvent { type: "over" | "drop" | "leave"; paths: string[]; x: number; y: number }
+/** "left": the pointer of any drag, also an own one, left the webview (GTK signal, also sent right before a drop). */
+export interface NativeDropEvent { type: "over" | "drop" | "leave" | "left"; paths: string[]; x: number; y: number }
 
 export interface DualfileApi extends SystemApi {
   terminalOpen(cwd: string | undefined, rows: number, cols: number): Promise<number>;
