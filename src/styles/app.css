@@ -179,6 +179,8 @@ code { font-family: var(--font-mono); font-size: .92em; }
 
 /* Meldungen */
 .toasts { position: absolute; right: 8px; bottom: 8px; left: auto; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; z-index: 40; max-width: 90%; pointer-events: none; }
+/* A full-size dialog has its buttons bottom right and leaves the top centre free (forgejo #193). */
+body:has(.dlg.full) .toasts:not(.own-undo) { top: 8px; bottom: auto; right: 50%; translate: 50% 0; align-items: center; width: max-content; max-width: min(560px, calc(100% - 160px)); }
 .toast { background: #212932; color: #d9dee4; padding: 8px 14px; border-radius: 8px; box-shadow: 0 6px 24px #0006; pointer-events: auto; cursor: pointer; }
 .toast.error { background: var(--warn); color: #fff; }
 
