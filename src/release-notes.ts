@@ -12,7 +12,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       fixed: [
         "Der Dialog „Plan prüfen“ hat wieder Abstand zum Fensterrand und lässt sich in kleinen Fenstern scrollen.",
         "Der Rückgängig-Hinweis verdeckt nicht mehr die Knöpfe von „Plan prüfen“.",
-        "„Plan prüfen“ zeigt bei Server- und Archivpfaden den Verbindungsnamen, und die erste Spaltenüberschrift ist lesbar.",
+        "„Plan prüfen“ zeigt Server- und Archivpfade jetzt in lesbarer Form, und die erste Spaltenüberschrift ist lesbar.",
       ],
     },
     en: {
@@ -21,7 +21,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
       fixed: [
         "The plan review dialog has space around its content again and scrolls in small windows.",
         "The undo notice no longer covers the buttons of the plan review dialog.",
-        "The plan review dialog shows server and archive paths with the connection name, and the first column heading is readable.",
+        "The plan review dialog now shows server and archive paths in readable form, and the first column heading is readable.",
       ],
     },
   },
