@@ -5,10 +5,17 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-31
+
+### Changed
+
+- Updated many of the libraries Dualfile is built on, among them those for FTP, SFTP, SMB, NFS and WebDAV connections, 7z archives and SVG thumbnails.
+
 ### Fixed
 
 - Dragging files into browsers, mail or office programs no longer offers them a link to an internal placeholder address.
 - XFCE: dragging files into Thunar now copies them instead of moving them. Hold Shift before you start dragging to move.
+- A folder no longer opens by itself after you drag files out of the Dualfile window.
 
 ## [0.11.2] - 2026-12-30
 

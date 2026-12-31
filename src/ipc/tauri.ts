@@ -190,7 +190,11 @@ export function createTauriApi(): DualfileApi {
       }).then((unlisten) => {
         if (active) stop = unlisten; else unlisten();
       }).catch(() => console.error("native drop events unavailable"));
-      return () => { active = false; stop?.(); };
+      let stopLeft: (() => void) | undefined;
+      void listen("drag-left", () => { if (active) handler({ type: "left", paths: [], x: 0, y: 0 }); }).then((unlisten) => {
+        if (active) stopLeft = unlisten; else unlisten();
+      }).catch(() => console.error("drag leave events unavailable"));
+      return () => { active = false; stop?.(); stopLeft?.(); };
     },
     list: (path) => call("list", { path }),
     homeDir: () => call("home_dir"),
