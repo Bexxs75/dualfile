@@ -325,10 +325,10 @@ fn open_path(path: &str) -> Option<std::os::fd::OwnedFd> {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use tauri::Emitter;
     use gtk::glib::translate::{from_glib, from_glib_borrow, IntoGlib, ToGlibPtr};
     use gtk::prelude::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
 
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     /// The document portal was seen on the session bus (asked off the GTK thread, see `refresh_portal`).
