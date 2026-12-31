@@ -171,12 +171,16 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
-    // drag_out.rs stands in front of GTK's gtk_drag_begin_with_coordinates (forgejo #186). The dynamic
-    // linker only finds a definition in the program if it is in the dynamic symbol table.
+    // drag_out.rs stands in front of GTK's gtk_drag_begin_with_coordinates (forgejo #186) and GDK's
+    // gdk_drag_context_get_actions (#188). The dynamic linker only finds a definition in the program if it is
+    // in the dynamic symbol table.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
-        println!(
-            "cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=gtk_drag_begin_with_coordinates"
-        );
+        for symbol in [
+            "gtk_drag_begin_with_coordinates",
+            "gdk_drag_context_get_actions",
+        ] {
+            println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol={symbol}");
+        }
     }
     tauri_build::try_build(
         tauri_build::Attributes::new()

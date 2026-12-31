@@ -18,6 +18,8 @@ pub struct DragOut {
     over_entry: std::sync::atomic::AtomicBool,
     /// The last left press was on a file entry: the drag that follows carries files.
     file_press: std::sync::atomic::AtomicBool,
+    /// Shift was down at that press, before `press_state` hid it from WebKit.
+    shift_press: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -59,6 +61,14 @@ fn local_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
         })
         .unzip();
     (!uris.is_empty()).then_some((paths, uris))
+}
+
+/// The frontend's stand-in URL (entryInteraction.ts) in data WebKit filled in. WebKit derives several targets
+/// from it (text/html, its custom pasteboard data ...), some of them as UTF-16.
+fn contains_placeholder(data: &[u8]) -> bool {
+    const ASCII: &[u8] = b"dualfile-drag:";
+    let utf16: Vec<u8> = ASCII.iter().flat_map(|&byte| [byte, 0]).collect();
+    data.windows(ASCII.len()).any(|w| w == ASCII) || data.windows(utf16.len()).any(|w| w == utf16)
 }
 
 fn existing_selection(paths: &[String]) -> Option<(Vec<&str>, Vec<String>)> {
@@ -126,6 +136,43 @@ fn press_state(
     } else {
         state
     }
+}
+
+/// Thunar moves a file dropped on the same disk whenever the source allows moving; other file managers copy or
+/// ask (#188). So on XFCE a file drag offers no MOVE, unless Shift was held at the press: that asks for a move.
+fn drag_actions(
+    actions: gtk::gdk::DragAction,
+    xfce: bool,
+    shift_at_press: bool,
+) -> gtk::gdk::DragAction {
+    use gtk::gdk::DragAction;
+    if xfce && !shift_at_press && actions.contains(DragAction::COPY) {
+        actions - DragAction::MOVE
+    } else {
+        actions
+    }
+}
+
+/// Without MOVE in the offer, GTK has no action left when Shift is pressed during the drag, and Dualfile's own
+/// windows would refuse the drop. They are told MOVE is possible then. Other programs are separate processes and
+/// still see an empty offer.
+fn actions_for_own_window(
+    actions: gtk::gdk::DragAction,
+    xfce: bool,
+    own_file_drag: bool,
+) -> gtk::gdk::DragAction {
+    if xfce && own_file_drag && actions.is_empty() {
+        gtk::gdk::DragAction::MOVE
+    } else {
+        actions
+    }
+}
+
+/// `XDG_CURRENT_DESKTOP` is a colon-separated list.
+fn is_xfce(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("XFCE"))
 }
 
 /// WebKitGTK can retain the Shift mask from before key release. Query the pointer
@@ -278,7 +325,7 @@ fn open_path(path: &str) -> Option<std::os::fd::OwnedFd> {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use gtk::glib::translate::{from_glib_borrow, ToGlibPtr};
+    use gtk::glib::translate::{from_glib, from_glib_borrow, IntoGlib, ToGlibPtr};
     use gtk::prelude::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -289,7 +336,8 @@ mod linux {
     static STATE: std::sync::OnceLock<Arc<DragOut>> = std::sync::OnceLock::new();
 
     const URI_LIST: &std::ffi::CStr = c"text/uri-list";
-    const NETSCAPE_URL: &std::ffi::CStr = c"_NETSCAPE_URL";
+    /// Targets WebKit adds for the placeholder URL: they can only carry that one URL, not the files.
+    const URL_TARGETS: [&std::ffi::CStr; 2] = [c"_NETSCAPE_URL", c"text/html"];
     const PORTAL_TARGETS: [&std::ffi::CStr; 2] = [
         c"application/vnd.portal.filetransfer",
         c"application/vnd.portal.files",
@@ -326,22 +374,67 @@ mod linux {
         changed
     }
 
-    /// Takes `_NETSCAPE_URL` off the list of a file drag (forgejo #189). WebKit adds it because the drag
-    /// carries a URL; it can only name ONE file, and Caja and Nemo prefer it over `text/uri-list`: Caja
-    /// copied just the first of several files, Nemo created a link file. Returns whether the list changed.
+    /// Takes `_NETSCAPE_URL` and `text/html` off the list of a file drag (forgejo #189, #187). WebKit adds
+    /// them because the drag carries a URL. `_NETSCAPE_URL` can only name ONE file, and Caja and Nemo prefer it
+    /// over `text/uri-list`: Caja copied just the first of several files, Nemo created a link file.
+    /// `text/html` is a link to the frontend's placeholder URL. Returns whether the list changed.
     ///
     /// # Safety
     /// `list` must be null or a valid `GtkTargetList`.
-    pub(super) unsafe fn remove_single_url_target(list: *mut gtk::ffi::GtkTargetList) -> bool {
+    pub(super) unsafe fn remove_url_targets(list: *mut gtk::ffi::GtkTargetList) -> bool {
         if list.is_null() {
             return false;
         }
-        let atom = gtk::gdk::ffi::gdk_atom_intern_static_string(NETSCAPE_URL.as_ptr());
-        if gtk::ffi::gtk_target_list_find(list, atom, std::ptr::null_mut()) == 0 {
-            return false;
+        let mut changed = false;
+        for name in URL_TARGETS {
+            let atom = gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr());
+            if gtk::ffi::gtk_target_list_find(list, atom, std::ptr::null_mut()) != 0 {
+                gtk::ffi::gtk_target_list_remove(list, atom);
+                changed = true;
+            }
         }
-        gtk::ffi::gtk_target_list_remove(list, atom);
-        true
+        changed
+    }
+
+    /// Only drags that began on a file entry of the main window carry files.
+    fn file_drag() -> bool {
+        STATE
+            .get()
+            .is_some_and(|state| state.file_press.load(Ordering::Relaxed))
+    }
+
+    fn on_xfce() -> bool {
+        static XFCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *XFCE.get_or_init(|| {
+            std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| is_xfce(&desktop))
+        })
+    }
+
+    type GetActions =
+        unsafe extern "C" fn(*mut gtk::gdk::ffi::GdkDragContext) -> gtk::gdk::ffi::GdkDragAction;
+
+    /// Stands in front of GDK's function of the same name (forgejo #188): WebKit asks it which actions a drag
+    /// over its view may use. See `actions_for_own_window`.
+    ///
+    /// # Safety
+    /// Called by GDK users with the arguments of `gdk_drag_context_get_actions`.
+    #[no_mangle]
+    pub unsafe extern "C" fn gdk_drag_context_get_actions(
+        context: *mut gtk::gdk::ffi::GdkDragContext,
+    ) -> gtk::gdk::ffi::GdkDragAction {
+        static REAL: std::sync::OnceLock<Option<GetActions>> = std::sync::OnceLock::new();
+        let real = REAL.get_or_init(|| {
+            let found = libc::dlsym(libc::RTLD_NEXT, c"gdk_drag_context_get_actions".as_ptr());
+            // SAFETY: the next definition after the program is GDK's, with this signature.
+            (!found.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, GetActions>(found))
+        });
+        let Some(real) = real else {
+            return 0;
+        };
+        let actions = real(context);
+        // A source widget means the drag started in this process.
+        let own = file_drag() && !gtk::ffi::gtk_drag_get_source_widget(context).is_null();
+        actions_for_own_window(from_glib(actions), on_xfce(), own).into_glib()
     }
 
     type DragBegin = unsafe extern "C" fn(
@@ -383,12 +476,13 @@ mod linux {
             return std::ptr::null_mut();
         };
         // Only drags that began on a file entry of the main window carry files.
-        let files = STATE
-            .get()
-            .is_some_and(|state| state.file_press.load(Ordering::Relaxed));
-        if files {
-            // Independent of the portal: this target misleads Caja and Nemo on every desktop.
-            remove_single_url_target(targets);
+        let mut actions = actions;
+        if let Some(state) = STATE.get().filter(|_| file_drag()) {
+            let shift = state.shift_press.load(Ordering::Relaxed);
+            actions = drag_actions(from_glib(actions), on_xfce(), shift).into_glib();
+
+            // Independent of the portal: these targets mislead drop targets on every desktop.
+            remove_url_targets(targets);
             if PORTAL.load(Ordering::Relaxed) {
                 add_portal_targets(targets);
             } else {
@@ -411,16 +505,17 @@ mod linux {
         let selection: gtk::glib::translate::Borrowed<gtk::SelectionData> = from_glib_borrow(data);
         let paths = state.get();
         let target = selection.target();
+        // Never hand out the frontend's placeholder URL (dualfile-drag:out), whatever the target: blank it first,
+        // the branches below then put the real files in.
+        if contains_placeholder(&selection.data()) {
+            selection.set(&target, 8, b"");
+        }
         let Some((paths, uris)) = existing_selection(&paths) else {
-            // Never hand out the frontend's placeholder URI (dualfile-drag:out).
-            if matches!(target.name().as_str(), "text/uri-list" | "_NETSCAPE_URL") {
-                selection.set(&target, 8, b"");
-            }
             return;
         };
         match target.name().as_str() {
             // WebKit fills this from the placeholder URL; give the first real file instead. A file drag no
-            // longer offers this target (`remove_single_url_target`); this only serves a drag whose press
+            // longer offers this target (`remove_url_targets`); this only serves a drag whose press
             // was not seen on a file entry.
             "_NETSCAPE_URL" => {
                 let name = paths[0].rsplit('/').next().unwrap_or_default();
@@ -440,7 +535,7 @@ mod linux {
                     Ok(key) => {
                         selection.set(&selection.target(), 8, key.as_bytes());
                     }
-                    // This target keeps WebKit's data; URI list and plain text still work.
+                    // URI list and plain text still work.
                     Err(error) => eprintln!("drag-out: portal transfer failed: {error}"),
                 }
             }
@@ -466,6 +561,10 @@ mod linux {
                 hover
                     .file_press
                     .store(event.button() == 1 && over, Ordering::Relaxed);
+                hover.shift_press.store(
+                    event.state().contains(gtk::gdk::ModifierType::SHIFT_MASK),
+                    Ordering::Relaxed,
+                );
                 let next = press_state(event.state(), event.button(), over);
                 if next != event.state() {
                     let raw: *const gtk::gdk::ffi::GdkEvent = ToGlibPtr::to_glib_none(&**event).0;
@@ -510,6 +609,10 @@ pub use linux::install;
 mod tests {
     use super::*;
 
+    /// GDK's atom table has no lock: tests that intern atoms must not run at the same time.
+    #[cfg(target_os = "linux")]
+    static ATOMS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn shift_is_hidden_only_from_a_left_press_on_an_entry() {
         use gtk::gdk::ModifierType as M;
@@ -519,9 +622,34 @@ mod tests {
         assert_eq!(press_state(held, 3, true), held);
     }
 
+    #[test]
+    fn xfce_file_drags_offer_no_move_unless_shift_was_held_at_the_press() {
+        use gtk::gdk::DragAction as A;
+        let both = A::COPY | A::MOVE;
+        assert_eq!(drag_actions(both, true, false), A::COPY);
+        assert_eq!(drag_actions(both, true, true), both);
+        assert_eq!(drag_actions(both, false, false), both);
+        // Nothing would be left to offer.
+        assert_eq!(drag_actions(A::MOVE, true, false), A::MOVE);
+
+        // Shift during the drag leaves GTK without an action: Dualfile's own windows still move.
+        let none = A::empty();
+        assert_eq!(actions_for_own_window(none, true, true), A::MOVE);
+        assert_eq!(actions_for_own_window(none, true, false), none);
+        assert_eq!(actions_for_own_window(none, false, true), none);
+        assert_eq!(actions_for_own_window(A::COPY, true, true), A::COPY);
+
+        assert!(is_xfce("XFCE"));
+        assert!(is_xfce("X-Custom:xfce"));
+        for other in ["KDE", "ubuntu:GNOME", "MATE", "X-Cinnamon", ""] {
+            assert!(!is_xfce(other), "{other}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn portal_targets_follow_the_uri_list_and_are_never_doubled() {
+        let _atoms = ATOMS.lock().unwrap_or_else(|e| e.into_inner());
         use gtk::ffi::*;
         let atom = |name: &'static std::ffi::CStr| unsafe {
             gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
@@ -576,7 +704,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn single_url_target_is_removed_and_the_rest_stays() {
+    fn url_targets_are_removed_and_the_rest_stays() {
+        let _atoms = ATOMS.lock().unwrap_or_else(|e| e.into_inner());
         use gtk::ffi::*;
         let atom = |name: &'static std::ffi::CStr| unsafe {
             gtk::gdk::ffi::gdk_atom_intern_static_string(name.as_ptr())
@@ -591,21 +720,46 @@ mod tests {
             gtk_target_list_add(files, atom(c"text/html"), 0, 2);
             gtk_target_list_add(files, atom(c"text/uri-list"), 0, 3);
             gtk_target_list_add(files, atom(c"_NETSCAPE_URL"), 0, 4);
-            assert!(linux::remove_single_url_target(files));
+            assert!(linux::remove_url_targets(files));
             assert!(!has(files, c"_NETSCAPE_URL"));
-            for kept in [c"text/plain", c"text/html", c"text/uri-list"] {
+            assert!(!has(files, c"text/html"));
+            for kept in [c"text/plain", c"text/uri-list"] {
                 assert!(has(files, kept));
             }
             // Removing it does not stand in the way of the portal targets, in either order.
             assert!(linux::add_portal_targets(files));
-            assert!(!linux::remove_single_url_target(files));
+            assert!(!linux::remove_url_targets(files));
             assert!(has(files, c"application/vnd.portal.filetransfer"));
             assert!(has(files, c"application/vnd.portal.files"));
             assert!(!has(files, c"_NETSCAPE_URL"));
             gtk_target_list_unref(files);
 
-            assert!(!linux::remove_single_url_target(std::ptr::null_mut()));
+            // Either of the two alone is removed as well.
+            for only in [c"text/html", c"_NETSCAPE_URL"] {
+                let list = gtk_target_list_new(std::ptr::null(), 0);
+                gtk_target_list_add(list, atom(only), 0, 1);
+                assert!(linux::remove_url_targets(list));
+                assert!(!has(list, only));
+                gtk_target_list_unref(list);
+            }
+
+            assert!(!linux::remove_url_targets(std::ptr::null_mut()));
         }
+    }
+
+    #[test]
+    fn placeholder_is_found_in_every_form_webkit_hands_out() {
+        assert!(contains_placeholder(b"dualfile-drag:out"));
+        assert!(contains_placeholder(
+            br#"<a href="dualfile-drag:out">dualfile-drag:out</a>"#
+        ));
+        let utf16: Vec<u8> = "x dualfile-drag:out"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(contains_placeholder(&utf16));
+        assert!(!contains_placeholder(b"file:///home/t/dualfile-drag.txt"));
+        assert!(!contains_placeholder(b""));
     }
 
     #[test]
