@@ -304,12 +304,12 @@ Run on the built AppImage: Plasma 5 and 6 Wayland, GNOME Wayland, one X11 sessio
 - **Extra memory:** another WebKit process while the window is open, the same as the editor.
 
 ## Critical Files for Implementation
-- /mnt/claude/projekte/dualfile/src-tauri/src/connection_editor.rs
-- /mnt/claude/projekte/dualfile/src-tauri/src/lib.rs
-- /mnt/claude/projekte/dualfile/src/components/dialogs/SettingsDialog.tsx
-- /mnt/claude/projekte/dualfile/src/components/dialogs/SystemDialogs.tsx
-- /mnt/claude/projekte/dualfile/src/app/controller.ts
-- New files: /mnt/claude/projekte/dualfile/src-tauri/src/settings_window.rs, /mnt/claude/projekte/dualfile/src/app/settingsWindow.ts, /mnt/claude/projekte/dualfile/src/SettingsWindow.tsx, /mnt/claude/projekte/dualfile/src-tauri/capabilities/settings-window.json
+- src-tauri/src/connection_editor.rs
+- src-tauri/src/lib.rs
+- src/components/dialogs/SettingsDialog.tsx
+- src/components/dialogs/SystemDialogs.tsx
+- src/app/controller.ts
+- New files: src-tauri/src/settings_window.rs, src/app/settingsWindow.ts, src/SettingsWindow.tsx, src-tauri/capabilities/settings-window.json
 ## Amendments after Codex review (2026-11-16, mandatory before building)
 
 Codex (gpt-6-astra) confirmed the `emit_to` finding (tauri 2.12.5 `src/manager/mod.rs:567`, `src/event/listener.rs:350`: JS `listen()` defaults to `EventTarget::Any`), so the Channel stays. Verdict: not ready until these are fixed:

@@ -17,7 +17,9 @@ for issue in "$@"; do
   [[ $issue =~ ^[1-9][0-9]*$ ]] || usage
 done
 
-base=http://100.112.48.77:3000/api/v1/repos/dualfile_filemanager/dualfile
+# API-Adresse des internen Issue-Trackers: nicht im Repo, sondern aus Umgebung oder lokaler Datei.
+base=${DUALFILE_ISSUES_API:-$(cat "$HOME/.config/forgejo/dualfile-api" 2>/dev/null || true)}
+[[ -n $base ]] || { echo "DUALFILE_ISSUES_API fehlt (oder ~/.config/forgejo/dualfile-api)" >&2; exit 1; }
 request() {
   local method=$1 url=$base/$2
   if $dry; then

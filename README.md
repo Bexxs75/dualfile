@@ -17,7 +17,7 @@
 ## Why Dualfile
 
 - **Move files safely.** Copy and move run as background jobs, moves between drives and to or from servers are read back and compared before the source is deleted, and Undo checks every item before it touches anything, then lists what was restored and what was skipped and why.
-- **One view for everything you work with.** Local folders, archives (ZIP, 7Z, TAR, RAR) and servers (SFTP, FTP/FTPS, SMB, WebDAV) open in the same two panes, so copying between local folders and servers is just F5.
+- **One view for everything you work with.** Local folders, archives (ZIP, 7Z, TAR, RAR) and servers (SFTP, FTP/FTPS, SMB, WebDAV, NFS) open in the same two panes, so copying between local folders and servers is just F5.
 - **Keyboard first, at home on modern Linux.** Function keys, rebindable shortcuts and a command palette; runs on Wayland and X11 with KDE Plasma and GNOME. MIT-licensed, with a Rust core.
 
 <p align="center"><img src="docs/screenshots/demo.gif" alt="Dualfile demo: photos are selected in the left pane with Space, F5 copies them to an SFTP server in the right pane, and the copy runs as a background job with progress while the user keeps working."></p>
@@ -55,8 +55,8 @@ The layout and the keys will feel familiar: two panes, F3 view, F4 edit, F5 copy
 
 **Start programs and your own tools**
 
-- Start programs, AppImages and scripts that have the execute permission with a double click or Enter. Dualfile asks first and shows the full path (this can be switched off), and offers to add the missing permission to a downloaded AppImage or program. Local files only; not in the Flatpak version (0.9.1).
-- Your own tools: run external programs with files and folders from both panes, with placeholders such as `%fl`, `%dr` or `%mc` and an optional key. Local files only; not in the Flatpak version yet (0.9.0, 0.9.1).
+- Start programs, AppImages and scripts that have the execute permission with a double click or Enter. Dualfile asks first and shows the full path (this can be switched off), and offers to add the missing permission to a downloaded AppImage or program. Local files only (0.9.1).
+- Your own tools: run external programs with files and folders from both panes, with placeholders such as `%fl`, `%dr` or `%mc` and an optional key. Local files only (0.9.0, 0.9.1).
 - Your own toolbar buttons with an icon and a text for any command, including your tools, bookmarks and saved filters (0.9.0).
 
 **Connect and compare**
@@ -69,9 +69,12 @@ The layout and the keys will feel familiar: two panes, F3 view, F4 edit, F5 copy
 
 **Find and look**
 
+- Mark a folder with Space to see its size in the size column (local drives only, 0.10.0).
+- Copy, cut and paste files with Ctrl+C, Ctrl+X and Ctrl+V or the context menu (0.11.0).
+- Optionally select entries with the right mouse button (0.10.0).
 - Thumbnail view with three sizes, remembered per folder; previews for common image formats, SVG, TIFF, RAW (embedded JPEG) and, if ffmpeg is installed, video (0.5.0, 0.5.1).
 - Internal viewer with text, hex and image/media modes, and a quick view (0.1.0).
-- Find files by name and content (Ctrl+Shift+S). Results open in their own tab where you can sort, filter, open, view and compare them; copying, moving or deleting from the results and searching on servers are not possible yet (0.9.0).
+- Find files by name and content (Ctrl+Shift+S). Results open in their own tab where you can sort, filter, open, view and compare them; local results can also be copied, renamed, moved, trashed, deleted or dragged out; searching on servers is not possible yet (0.9.0, 0.10.0, 0.11.0).
 - Filter chips (type, size, modified, extension) with saved filters; duplicate-file and similar-image search; disk usage by file type (0.2.0, 0.5.3, 0.6.0).
 - File properties show the kind of file and, on request, check it against the content (0.8.0).
 - Shared exclusion rules for duplicates, disk usage, similar images and folder comparison (0.6.0).
@@ -84,7 +87,7 @@ The layout and the keys will feel familiar: two panes, F3 view, F4 edit, F5 copy
 - Command palette (`Ctrl+K`), rebindable shortcuts, bookmarks, and an embedded terminal below the panes (Ctrl+`) (0.2.0, 0.2.2).
 - Places sidebar with mounts, XDG folders, bookmarks, connections and removable devices (0.3.5).
 - Optional setting to open folders from other programs, such as "Show in folder" in a browser, in Dualfile (0.4.14, 0.4.15).
-- Themes (Slate, Paper, Workshop, White, Spaceship), accent colors, font and density settings, per-pane tint; English and German interface.
+- Eleven themes (Slate, Paper, Workshop, White, Spaceship, Graphite, Silver, Comet, Cream, Mocha, Nebula), accent colors, font and density settings, per-pane tint; English and German interface.
 - A system check for optional helper programs, with install commands for your distribution (0.8.0).
 - A log file for troubleshooting with an anonymizing viewer (Settings → Info & Help).
 
