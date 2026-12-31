@@ -102,7 +102,7 @@ export function PlanReviewDialog({ kind, rows, deselected, onSelection, onClose,
         {tr(`plan.confirm.${kind}`, { count: executable.length })}
       </button> : null}
     </>}>
-    <div ref={anchor}>
+    <div ref={anchor} className="plan-content">
       {notice ? <p>{notice}</p> : null}
       {limitTime ? <p className="muted">{tr("plan.limit.time", { count: rows.length })}</p> : null}
       {limit ? <p className="muted">{tr("plan.limit", { count: rows.length })}</p> : null}

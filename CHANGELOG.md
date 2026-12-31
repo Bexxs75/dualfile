@@ -5,6 +5,10 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+### Fixed
+
+- The plan review dialog has space between its content and the window edge again, and scrolls in small windows.
+
 ## [0.11.3] - 2026-12-31
 
 ### Changed
