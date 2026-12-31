@@ -65,7 +65,7 @@ npm run typecheck && npm test && npm run build && cargo fmt --check && cargo cli
 Erster Versuch: Exit 127 bei `sh: 1: tsc: not found` (kein `node_modules`).
 Offline-Installation mit leerem temporärem Cache: `ENOTCACHED` für `xmlchars`.
 Danach erfolgreiche Installation aus dem vorhandenen npm-Cache mit
-`npm ci --offline --cache /home/thebexxs/.npm --logs-dir /tmp/dualfile-vorschau-a-npm-logs --ignore-scripts`:
+`npm ci --offline --cache ~/.npm --logs-dir /tmp/dualfile-vorschau-a-npm-logs --ignore-scripts`:
 `added 117 packages, and audited 124 packages in 5s`, `found 0 vulnerabilities`.
 Die exakte Prüfkette wurde anschließend erneut gestartet; Ergebnis folgt unten.
 

@@ -414,14 +414,14 @@ mod tests {
     #[test]
     fn mockup_line_is_fully_anonymized() {
         let home_ctx = AnonContext {
-            home: "/home/andreas".into(),
-            user: "andreas".into(),
-            hostname: "anakin".into(),
+            home: "/home/alex".into(),
+            user: "alex".into(),
+            hostname: "myhost".into(),
             hosts: vec![],
         };
         assert_eq!(
             anonymize(
-                "ERROR Kopieren /home/andreas/Dokumente/bericht.pdf → smb://192.168.2.40/daten/bericht.pdf",
+                "ERROR Kopieren /home/alex/Dokumente/bericht.pdf → smb://192.168.2.40/daten/bericht.pdf",
                 &home_ctx
             ),
             "ERROR Kopieren ~/Dokumente/bericht.pdf → smb://<server-1>/daten/bericht.pdf"

@@ -13,7 +13,8 @@ t() {
   else echo "FAIL  $1 (erwartet $2, war $3)"; FAIL=1; fi
 }
 run() { "$HERE/close-release-issues.sh" --dry-run "$@" >"$T/out" 2>"$T/err"; echo $?; }
-base=http://100.112.48.77:3000/api/v1/repos/dualfile_filemanager/dualfile
+base=http://tracker.invalid/api/v1/repos/dualfile_filemanager/dualfile
+export DUALFILE_ISSUES_API=$base
 t "Stabil" 0 "$(run dualfile v0.7.1 130 131)"
 t "Kommentar, Schließen je Issue, zuletzt Meilenstein" "$(cat <<EXPECTED
 GET $base/milestones?state=open&page=1

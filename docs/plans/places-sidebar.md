@@ -1,6 +1,6 @@
 # Plan: Places sidebar for Dualfile (revised: fstab, network shares, icon rail)
 
-Read-only investigation of `/mnt/claude/projekte/dualfile` at 0.3.4 (`bc59641`). All paths below are relative to that repo root. I changed nothing.
+Read-only investigation of the repository at 0.3.4 (`bc59641`). All paths below are relative to that repo root. I changed nothing.
 
 ---
 
