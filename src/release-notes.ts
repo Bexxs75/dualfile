@@ -4,6 +4,25 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.11.3": {
+    date: "2026-12-31",
+    de: {
+      new: [],
+      improved: ["Viele Bibliotheken aktualisiert, unter anderem für FTP-, SFTP-, SMB-, NFS- und WebDAV-Verbindungen, 7z-Archive und SVG-Vorschaubilder."],
+      fixed: [
+        "Beim Ziehen in Browser, Mail- oder Office-Programme wird kein Link auf eine interne Platzhalteradresse mehr mitgegeben.",
+        "XFCE: Dateien nach Thunar ziehen kopiert sie jetzt, statt sie zu verschieben. Zum Verschieben Umschalt schon vor dem Ziehen halten.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: ["Updated many libraries, among them those for FTP, SFTP, SMB, NFS and WebDAV connections, 7z archives and SVG thumbnails."],
+      fixed: [
+        "Dragging into browsers, mail or office programs no longer offers a link to an internal placeholder address.",
+        "XFCE: dragging files into Thunar now copies them instead of moving them. To move, hold Shift before you start dragging.",
+      ],
+    },
+  },
   "0.11.2": {
     date: "2026-12-30",
     de: {
