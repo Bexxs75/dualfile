@@ -153,6 +153,21 @@ fn drag_actions(
     }
 }
 
+/// Without MOVE in the offer, GTK has no action left when Shift is pressed during the drag, and Dualfile's own
+/// windows would refuse the drop. They are told MOVE is possible then. Other programs are separate processes and
+/// still see an empty offer.
+fn actions_for_own_window(
+    actions: gtk::gdk::DragAction,
+    xfce: bool,
+    own_file_drag: bool,
+) -> gtk::gdk::DragAction {
+    if xfce && own_file_drag && actions.is_empty() {
+        gtk::gdk::DragAction::MOVE
+    } else {
+        actions
+    }
+}
+
 /// `XDG_CURRENT_DESKTOP` is a colon-separated list.
 fn is_xfce(desktop: &str) -> bool {
     desktop
@@ -381,6 +396,47 @@ mod linux {
         changed
     }
 
+    /// Only drags that began on a file entry of the main window carry files.
+    fn file_drag() -> bool {
+        STATE
+            .get()
+            .is_some_and(|state| state.file_press.load(Ordering::Relaxed))
+    }
+
+    fn on_xfce() -> bool {
+        static XFCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *XFCE.get_or_init(|| {
+            std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| is_xfce(&desktop))
+        })
+    }
+
+    type GetActions =
+        unsafe extern "C" fn(*mut gtk::gdk::ffi::GdkDragContext) -> gtk::gdk::ffi::GdkDragAction;
+
+    /// Stands in front of GDK's function of the same name (forgejo #188): WebKit asks it which actions a drag
+    /// over its view may use. See `actions_for_own_window`.
+    ///
+    /// # Safety
+    /// Called by GDK users with the arguments of `gdk_drag_context_get_actions`.
+    #[no_mangle]
+    pub unsafe extern "C" fn gdk_drag_context_get_actions(
+        context: *mut gtk::gdk::ffi::GdkDragContext,
+    ) -> gtk::gdk::ffi::GdkDragAction {
+        static REAL: std::sync::OnceLock<Option<GetActions>> = std::sync::OnceLock::new();
+        let real = REAL.get_or_init(|| {
+            let found = libc::dlsym(libc::RTLD_NEXT, c"gdk_drag_context_get_actions".as_ptr());
+            // SAFETY: the next definition after the program is GDK's, with this signature.
+            (!found.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, GetActions>(found))
+        });
+        let Some(real) = real else {
+            return 0;
+        };
+        let actions = real(context);
+        // A source widget means the drag started in this process.
+        let own = file_drag() && !gtk::ffi::gtk_drag_get_source_widget(context).is_null();
+        actions_for_own_window(from_glib(actions), on_xfce(), own).into_glib()
+    }
+
     type DragBegin = unsafe extern "C" fn(
         *mut gtk::ffi::GtkWidget,
         *mut gtk::ffi::GtkTargetList,
@@ -421,16 +477,9 @@ mod linux {
         };
         // Only drags that began on a file entry of the main window carry files.
         let mut actions = actions;
-        if let Some(state) = STATE
-            .get()
-            .filter(|state| state.file_press.load(Ordering::Relaxed))
-        {
-            static XFCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let xfce = *XFCE.get_or_init(|| {
-                std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| is_xfce(&desktop))
-            });
+        if let Some(state) = STATE.get().filter(|_| file_drag()) {
             let shift = state.shift_press.load(Ordering::Relaxed);
-            actions = drag_actions(from_glib(actions), xfce, shift).into_glib();
+            actions = drag_actions(from_glib(actions), on_xfce(), shift).into_glib();
 
             // Independent of the portal: these targets mislead drop targets on every desktop.
             remove_url_targets(targets);
@@ -582,6 +631,13 @@ mod tests {
         assert_eq!(drag_actions(both, false, false), both);
         // Nothing would be left to offer.
         assert_eq!(drag_actions(A::MOVE, true, false), A::MOVE);
+
+        // Shift during the drag leaves GTK without an action: Dualfile's own windows still move.
+        let none = A::empty();
+        assert_eq!(actions_for_own_window(none, true, true), A::MOVE);
+        assert_eq!(actions_for_own_window(none, true, false), none);
+        assert_eq!(actions_for_own_window(none, false, true), none);
+        assert_eq!(actions_for_own_window(A::COPY, true, true), A::COPY);
 
         assert!(is_xfce("XFCE"));
         assert!(is_xfce("X-Custom:xfce"));
