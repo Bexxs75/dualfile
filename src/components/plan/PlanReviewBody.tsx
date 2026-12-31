@@ -3,6 +3,7 @@ import { useAppState, useLanguage, useT } from "../../app/context";
 import { formatBytes } from "../../i18n";
 import { filterRows, moveCurrent, selectable, setAll, summarize, toggle, type PlanFilter, type PlanRow, type PlanSelection } from "../../state/planReview";
 import { rowHeights } from "../../themes/tokens";
+import { displayPath } from "../../state/paths";
 import { rowWindow } from "../FileList";
 import { PlanPreviewPane } from "./PlanPreviewPane";
 
@@ -38,6 +39,10 @@ const ReviewRow = memo(function ReviewRow({
 }) {
   const tr = useT();
   const language = useLanguage();
+  // Server and archive paths are shown with the connection name, never in their stored form.
+  const connections = useAppState(state => state.remoteConnections);
+  const source = row.source === undefined ? undefined : displayPath(row.source, connections);
+  const target = row.target === undefined ? undefined : displayPath(row.target, connections);
   const action = tr(row.action === "rename" || row.action === "keep" || row.action === "move" ? `plan.action.${row.action}` : `sync.kind.${row.action}`);
   const size = row.size === undefined ? (row.editName !== undefined ? "?" : "") : formatBytes(row.size, language);
   const conflict = row.blocked ? row.blocked.detail ?? tr(`plan.conflict.${row.blocked.code}`) : null;
@@ -47,7 +52,7 @@ const ReviewRow = memo(function ReviewRow({
   const status = [stateText, row.note].filter(Boolean).join(" · ");
   return (
     <div role="row" id={id} aria-rowindex={index + 2} aria-selected={selectable(row) ? checked : undefined}
-      aria-label={tr("plan.row.label", { action, source: row.source ?? row.label, target: row.target ?? "", size, status, selection: selectable(row) ? tr(checked ? "plan.filter.selected" : "plan.filter.deselected") : "" })}
+      aria-label={tr("plan.row.label", { action, source: source ?? row.label, target: target ?? "", size, status, selection: selectable(row) ? tr(checked ? "plan.filter.selected" : "plan.filter.deselected") : "" })}
       className={`plan-row ${row.danger ? "danger" : ""}`} data-active={active} data-kind={row.action}
       style={{ top: index * height, height }} onClick={() => choose(row.id)} onDoubleClick={() => edit(row)}>
       <div role="gridcell">
@@ -55,9 +60,9 @@ const ReviewRow = memo(function ReviewRow({
           aria-label={tr("plan.row.select", { path: row.label })} onChange={() => select(row)} /> : null}
       </div>
       <div role="gridcell"><span aria-hidden="true">{symbols[row.action]} </span>{row.informational ? "" : action}</div>
-      <div role="gridcell" title={row.source ?? row.label}>{row.source ?? (row.target ? "" : row.label)}</div>
-      <div role="gridcell" title={row.target}>{row.editName !== undefined && <button type="button" className="tb small" tabIndex={-1}
-        aria-label={tr("plan.row.edit")} title={tr("plan.row.edit")} onClick={() => edit(row)}>✎</button>}{row.target}</div>
+      <div role="gridcell" title={source ?? row.label}>{source ?? (row.target ? "" : row.label)}</div>
+      <div role="gridcell" title={target}>{row.editName !== undefined && <button type="button" className="tb small" tabIndex={-1}
+        aria-label={tr("plan.row.edit")} title={tr("plan.row.edit")} onClick={() => edit(row)}>✎</button>}{target}</div>
       <div role="gridcell">{size}</div>
       <div role="gridcell" title={status}>
         {conflict ? <span className="field-error"><span aria-hidden="true">⚠ </span>{status}</span> : row.unassigned ? <span><span aria-hidden="true">– </span>{status}</span> : status}

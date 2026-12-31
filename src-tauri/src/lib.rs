@@ -178,6 +178,8 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         window_state::track(window.app_handle(), *position);
     }
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        // Forgejo #180: tells a lost close request from one that hangs later.
+        log::info!("Schließen des Hauptfensters angefragt");
         // Here the window is still shown, whether it then closes or hides to the tray.
         window_state::save(window.app_handle());
         if *system::INSTALLING.read().unwrap_or_else(|e| e.into_inner()) {

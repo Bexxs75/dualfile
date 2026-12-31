@@ -900,7 +900,7 @@ html.editor-window-root body { padding: 0; }
 .plan-body { container-type: inline-size; }
 .plan-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .5rem; }
 .plan-grid { overflow: auto; height: min(45vh, 36rem); border: 1px solid var(--line); }
-.plan-header, .plan-row { display: grid; grid-template-columns: 2rem 1fr 1.4fr 1.4fr .7fr 1.5fr; align-items: center; gap: .4rem; padding-inline: .5rem; min-width: 34rem; }
+.plan-header, .plan-row { display: grid; grid-template-columns: 4.5rem 1fr 1.4fr 1.4fr .7fr 1.5fr; align-items: center; gap: .4rem; padding-inline: .5rem; min-width: 34rem; }
 .plan-header { position: sticky; top: 0; z-index: 1; background: var(--raised); }
 .plan-row { position: absolute; inset-inline: 0; border-bottom: 1px solid var(--line-soft); }
 .plan-row > *, .plan-header > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

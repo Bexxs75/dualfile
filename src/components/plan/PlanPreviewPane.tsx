@@ -3,7 +3,7 @@ import { useAppState, useController, useLanguage, useT } from "../../app/context
 import { ThumbLoader } from "../../app/thumbLoader";
 import { formatBytes, formatDate } from "../../i18n";
 import { extension, groupsByExtension } from "../../state/fileGroup";
-import { baseName, isArchivePath, isTrashPath, parentPath, parseRemotePath } from "../../state/paths";
+import { baseName, displayPath, isArchivePath, isTrashPath, parentPath, parseRemotePath } from "../../state/paths";
 import type { PlanRow } from "../../state/planReview";
 import { THUMB_EXTENSIONS, VIDEO_PREVIEWS, type ThumbState } from "../../state/thumbs";
 
@@ -13,6 +13,8 @@ const supported = (path: string) => THUMB_EXTENSIONS.has(extension(path)) || VID
 export function PlanPreviewPane({ row }: { row: PlanRow | undefined }) {
   const tr = useT();
   const language = useLanguage();
+  const connections = useAppState(state => state.remoteConnections);
+  const shown = (path: string | undefined) => path === undefined ? "" : displayPath(path, connections);
   const { api } = useController();
   const maxMb = useAppState(state => state.settings.thumbMaxFileMb ?? 256);
   const { action, sourcePath, targetPath, size, modified, targetSize, targetModified } = row ?? {};
@@ -59,7 +61,7 @@ export function PlanPreviewPane({ row }: { row: PlanRow | undefined }) {
     <aside className="plan-preview" aria-label={tr("plan.preview.title")}>
       <strong>{tr("plan.preview.title")}</strong>
       {row?.note ? <p>{row.note}</p> : null}
-      {(row?.action === "rename" || row?.action === "move") && row.target ? <p>{row.source} → {row.target}</p> : null}
+      {(row?.action === "rename" || row?.action === "move") && row.target ? <p>{shown(row.source)} → {shown(row.target)}</p> : null}
       {items.map(item => {
         const result = results?.items === items ? results.values.get(item.side) : undefined;
         const status = row?.previewAllowed === false || !local(item.path) ? "remote_off" : !supported(item.path) || row?.kind !== "file" ? "unsupported" : result?.kind ?? "loading";
@@ -67,7 +69,7 @@ export function PlanPreviewPane({ row }: { row: PlanRow | undefined }) {
         return (
           <section key={item.side}>
             <p><strong>{tr(`plan.preview.${item.side}`)}</strong> {baseName(item.path)}</p>
-            <p>{parentPath(item.path)}</p>
+            <p>{shown(parentPath(item.path))}</p>
             <p>{[item.size === undefined ? tr("plan.preview.unknown") : formatBytes(item.size, language),
               item.modified == null ? tr("plan.preview.unknown") : formatDate(item.modified, language),
               tr(`plan.type.${group === "other" || !group ? "file" : group}`)].join(" · ")}</p>
