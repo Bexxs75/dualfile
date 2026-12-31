@@ -9,6 +9,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 - The plan review dialog has space between its content and the window edge again, and scrolls in small windows.
 - The undo notice no longer covers the buttons of the plan review dialog.
+- The plan review dialog shows server and archive paths with the connection name, and the first column heading is readable.
 
 ## [0.11.3] - 2026-12-31
 

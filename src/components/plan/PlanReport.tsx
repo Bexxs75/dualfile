@@ -1,5 +1,5 @@
-import { baseName } from "../../state/paths";
-import { useT } from "../../app/context";
+import { baseName, displayPath } from "../../state/paths";
+import { useAppState, useT } from "../../app/context";
 import type { JobStatus } from "../../ipc/types";
 import { failureReason } from "../../state/operations";
 import type { PlanRow } from "../../state/planReview";
@@ -37,10 +37,11 @@ export function jobResults(
 
 export function PlanReport({ results, undo, details = false }: { results: readonly RowResult[]; undo: boolean; details?: boolean }) {
   const tr = useT();
+  const connections = useAppState(state => state.remoteConnections);
   const totals = { done: 0, skipped: 0, failed: 0, notStarted: 0 };
   for (const result of results) totals[result.outcome]++;
   const list = <ul className="names">{results.map(row => (
-    <li key={row.id}><code>{row.label}</code> – {row.moved ? tr("sort.moved") : tr(`plan.report.${row.outcome}` as TranslationKey)}{row.reason ? ` (${row.reason})` : ""}</li>
+    <li key={row.id}><code>{displayPath(row.label, connections)}</code> – {row.moved ? tr("sort.moved") : tr(`plan.report.${row.outcome}` as TranslationKey)}{row.reason ? ` (${row.reason})` : ""}</li>
   ))}</ul>;
   return <div>
     {details ? <details open><summary>{tr("plan.report.details")}</summary><p role="status">{tr("plan.report.summary", totals)}</p>{list}</details> : <><p role="status">{tr("plan.report.summary", totals)}</p>{list}</>}
