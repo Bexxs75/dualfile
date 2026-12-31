@@ -4,6 +4,27 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.11.4": {
+    date: "2026-12-31",
+    de: {
+      new: [],
+      improved: [],
+      fixed: [
+        "Der Dialog „Plan prüfen“ hat wieder Abstand zum Fensterrand und lässt sich in kleinen Fenstern scrollen.",
+        "Der Rückgängig-Hinweis verdeckt nicht mehr die Knöpfe von „Plan prüfen“.",
+        "„Plan prüfen“ zeigt bei Server- und Archivpfaden den Verbindungsnamen, und die erste Spaltenüberschrift ist lesbar.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: [],
+      fixed: [
+        "The plan review dialog has space around its content again and scrolls in small windows.",
+        "The undo notice no longer covers the buttons of the plan review dialog.",
+        "The plan review dialog shows server and archive paths with the connection name, and the first column heading is readable.",
+      ],
+    },
+  },
   "0.11.3": {
     date: "2026-12-31",
     de: {
