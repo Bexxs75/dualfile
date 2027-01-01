@@ -204,7 +204,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     if (key.startsWith("bookmark:")) return;
     updateSettings(s => ({ ...s, sidebarHidden: hidden ? [...new Set([...(s.sidebarHidden ?? []), key])].slice(0, 500) : (s.sidebarHidden ?? []).filter(v => v !== key) }));
   }
-  async function openPlace(key: string, target: "active" | "other" | "tab" = "active") {
+  async function openPlace(key: string, target: "active" | "other" | "tab" = "active", releasePhone = false) {
     const state = get();
     if (key.startsWith("filter:")) { applySavedFilter(key.slice(7)); return; }
     const place = buildPlaces(state.places, state.connections, state.settings, state.home, true).flatMap(s => s.entries).find(e => e.key === key);
@@ -216,11 +216,17 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
       dispatch({ type: "dialog", dialog: { kind: "placeConfirm", action: "mount", key, busy: true } });
       try {
         if (key.startsWith("fstab:") && place.path) await api.fstabMount(place.path);
-        else if (place.deviceKey) destination = await api.deviceMount(place.deviceKey);
+        else if (place.deviceKey) destination = await api.deviceMount(releasePhone ? `release:${place.deviceKey}` : place.deviceKey);
         await refreshPlaces();
       }
-      catch (error) { placeFailure(error); return; }
-      finally { dispatch({ type: "dialog", dialog: null }); }
+      catch (error) {
+        // KDE keeps phones to itself: offer to free it instead of only reporting the failure.
+        const held = error instanceof CoreError && error.kind === "phoneHeldByKde";
+        dispatch({ type: "dialog", dialog: held ? { kind: "placeConfirm", action: "releasePhone", key, target } : null });
+        if (!held) placeFailure(error);
+        return;
+      }
+      dispatch({ type: "dialog", dialog: null });
     }
     if (key.startsWith("trash:")) { if (target === "other") showBoth(); openTrash(target === "other" ? otherWindow(state.active) : state.active); return; }
     const w = target === "other" ? otherWindow(state.active) : state.active;
@@ -265,7 +271,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const unmountedPlace = (path: string) => availability.unmountedPlace(get(), path);
   function placeFailure(error: unknown) {
     const code = error instanceof CoreError ? error.kind : "notPermitted";
-    const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout", phoneFailed: "sidebar.errorPhone", phoneHeldByKde: "sidebar.errorPhoneKde" } as const;
+    const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout", phoneFailed: "sidebar.errorPhone" } as const;
     toast(tr(keys[code as keyof typeof keys] ?? "sidebar.errorPermission"), "error");
   }
   const remoteConnected = (id: string): boolean => get().connections.some(e => e.connected && (e.profile.id === id || e.connectionId === id));
@@ -363,6 +369,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     const dialog = get().dialog;
     if (dialog?.kind !== "placeConfirm" || dialog.busy) return;
     dispatch({ type: "dialog", dialog: null });
+    if (dialog.action === "releasePhone") { if (dialog.key) await openPlace(dialog.key, dialog.target, true); return; }
     if (["unmount", "eject", "powerOff"].includes(dialog.action) && dialog.key) { await unmountPlace(dialog.key, true, dialog.action as "unmount" | "eject" | "powerOff"); return; }
     try {
       if (dialog.action !== "emptyTrash") return;

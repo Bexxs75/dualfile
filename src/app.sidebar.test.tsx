@@ -710,3 +710,16 @@ test("drag a server folder, restart disconnected, reconnect to the folder and un
   await restarted.user.click(pin);
   expect(restarted.runtime.store.getState().settings.bookmarks[1]?.path).toBe(path);
 });
+
+test.each([true, false])("a phone held by KDE is only freed after confirming (%s)", async confirm => {
+  const app = await setupApp();
+  const mount = vi.spyOn(app.api, "deviceMount").mockRejectedValueOnce(new CoreError("phoneHeldByKde", "phoneHeldByKde")).mockResolvedValue(DOCS);
+  act(() => app.base.devPlug({ name: "Phone", path: "", kind: "removable", source: "device", mounted: false,
+    deviceActions: { key: "phone:x", removable: true, encrypted: false, optical: false } }));
+  await app.user.click(await screen.findByRole("treeitem", { name: /^Phone/ }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(mount).toHaveBeenCalledTimes(1);
+  await app.user.click(within(dialog).getByRole("button", { name: confirm ? "Freigeben und öffnen" : "Abbrechen" }));
+  if (confirm) await waitFor(() => expect(mount).toHaveBeenLastCalledWith("release:phone:x"));
+  expect(mount).toHaveBeenCalledTimes(confirm ? 2 : 1);
+});
