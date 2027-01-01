@@ -452,6 +452,11 @@ fn list_phones() -> Result<Vec<system_places::SystemPlace>, dualfile_core::appen
         &output,
     )))
 }
+fn is_kde(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("KDE"))
+}
 /// Prefix of the device key that `device_mount` routes to [`mount_phone`].
 pub(crate) const PHONE_KEY: &str = "phone:";
 fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
@@ -489,7 +494,14 @@ pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
         // GVfs does not say why: locked phone, no file transfer mode, or held by another program.
         Err(HelperError::Failed(_)) => {
             log::warn!("gio could not mount a phone");
-            mount_error("phoneFailed")
+            // KDE's own MTP service keeps the phone to itself, even with Dolphin closed.
+            mount_error(
+                if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| is_kde(&d)) {
+                    "phoneHeldByKde"
+                } else {
+                    "phoneFailed"
+                },
+            )
         }
         Err(error) => helper_error(error),
         Ok(()) => mount_error("timeout"),
@@ -1993,5 +2005,15 @@ mod review_mount_tests {
         assert!(cache.get(expires).is_none());
         cache.store(1, expires, ROOT.into());
         assert_eq!(cache.get(expires).as_deref(), Some(ROOT));
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    #[test]
+    fn kde_is_found_in_the_desktop_list() {
+        assert!(super::is_kde("KDE"));
+        assert!(super::is_kde("plasma:kde"));
+        assert!(!super::is_kde("XFCE"));
     }
 }

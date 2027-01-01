@@ -419,6 +419,7 @@ const de = {
   "sidebar.trashNoAccess": "{count} Papierkorb-Ordner übersprungen, weil du sie nicht öffnen darfst (Rechte {modes}); ihr Inhalt wurde nicht gelöscht.",
   "sidebar.errorBusy": "Laufwerk wird noch verwendet. Laufende oder wartende Aufträge zuerst beenden.",
   "sidebar.errorPhone": "Das Telefon ließ sich nicht öffnen. Telefon entsperren, „Dateiübertragung“ wählen und andere Programme schließen, die darauf zugreifen.",
+  "sidebar.errorPhoneKde": "Das Telefon ließ sich nicht öffnen. Vermutlich hält KDE es belegt. Abhilfe steht im Wiki unter „Seitenleiste → Smartphones“. Sonst: Telefon entsperren und „Dateiübertragung“ wählen.",
   "sidebar.errorPermission": "Die Einbindung ist nicht erlaubt. Bitte die Systemberechtigungen prüfen.",
   "sidebar.errorMissing": "Die Einbindung ist nicht mehr vorhanden.",
   "sidebar.errorHelper": "Das erforderliche Systemprogramm ist nicht installiert.",

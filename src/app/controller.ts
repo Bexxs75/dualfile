@@ -265,7 +265,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
   const unmountedPlace = (path: string) => availability.unmountedPlace(get(), path);
   function placeFailure(error: unknown) {
     const code = error instanceof CoreError ? error.kind : "notPermitted";
-    const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout", phoneFailed: "sidebar.errorPhone" } as const;
+    const keys = { busy: "sidebar.errorBusy", notPermitted: "sidebar.errorPermission", permissionDenied: "sidebar.errorPermission", notFound: "sidebar.errorMissing", helperMissing: "sidebar.errorHelper", polkitDismissed: "sidebar.errorDismissed", timeout: "sidebar.errorTimeout", phoneFailed: "sidebar.errorPhone", phoneHeldByKde: "sidebar.errorPhoneKde" } as const;
     toast(tr(keys[code as keyof typeof keys] ?? "sidebar.errorPermission"), "error");
   }
   const remoteConnected = (id: string): boolean => get().connections.some(e => e.connected && (e.profile.id === id || e.connectionId === id));

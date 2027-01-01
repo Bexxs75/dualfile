@@ -420,6 +420,7 @@ const en: Record<keyof typeof de, string> = {
   "sidebar.trashNoAccess": "{count} trash folder(s) skipped because they cannot be opened (permissions {modes}); their contents were not deleted.",
   "sidebar.errorBusy": "Mount is busy. Finish running or queued jobs first.",
   "sidebar.errorPhone": "The phone could not be opened. Unlock it, choose file transfer and close other programs that are using it.",
+  "sidebar.errorPhoneKde": "The phone could not be opened. KDE is probably holding it. See “Sidebar → Smartphones” in the wiki. Otherwise unlock the phone and choose file transfer.",
   "sidebar.errorPermission": "Mount operation is not permitted. Check system permissions.",
   "sidebar.errorMissing": "The mount is no longer available.",
   "sidebar.errorHelper": "The required system helper is not installed.",
