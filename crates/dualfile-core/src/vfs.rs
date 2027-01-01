@@ -1024,7 +1024,10 @@ impl LocalWrite {
         }
         result
     }
-    fn commit_inner(&mut self, unchanged: Option<&mut dyn FnMut() -> Result<()>>) -> Result<()> {
+    fn commit_inner(
+        &mut self,
+        mut unchanged: Option<&mut dyn FnMut() -> Result<()>>,
+    ) -> Result<()> {
         self.sealed = true;
         if let Some(file) = &self.file {
             file.sync_all()
@@ -1032,6 +1035,11 @@ impl LocalWrite {
             #[cfg(test)]
             if let Some(hook) = AFTER_SYNC.get() {
                 hook(&self.target);
+            }
+            // Asked before the permissions of the target are taken over: those of a file put
+            // there meanwhile must not open up the new content.
+            if let Some(unchanged) = unchanged.as_deref_mut() {
+                unchanged()?;
             }
             #[cfg(unix)]
             if !self.own_mode {
@@ -1047,14 +1055,14 @@ impl LocalWrite {
                     .map_err(|e| from_io("Dateirechte setzen", &self.temp, e))?;
             }
         }
+        // Asked once more, now that nothing slow is left. The rename itself cannot be bound to
+        // the answer, so the moment between the two remains.
+        if let Some(unchanged) = unchanged {
+            unchanged()?;
+        }
         let file = self.file.as_ref().ok_or(Error::Disconnected)?;
         if !names(&self.temp, file) {
             return Err(Error::ChangedSincePlan(self.temp.clone()));
-        }
-        // Asked only now: writing the content out can take long. The rename itself cannot be
-        // bound to the answer, so the moment between the two remains.
-        if let Some(unchanged) = unchanged {
-            unchanged()?;
         }
         if self.mode == WriteMode::Replace {
             fs::rename(&self.temp, &self.target)
@@ -1796,6 +1804,51 @@ mod tests {
             assert_eq!(fs::read(&temp).unwrap(), b"foreign");
             assert!(!target.path().exists());
         }
+    }
+
+    #[test]
+    fn a_refused_replace_never_takes_over_the_permissions_of_the_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = VPath::local(dir.path().join("x")).unwrap();
+        let temp = dir.path().join(".x.dualfile-part");
+        fs::write(target.path(), "put there meanwhile").unwrap();
+        fs::set_permissions(target.path(), fs::Permissions::from_mode(0o666)).unwrap();
+        let mut writer = LocalVfs.create_write(&target, WriteMode::Replace).unwrap();
+        writer.write_all(b"private").unwrap();
+        let mut seen = Vec::new();
+        let result = writer.commit_over(None, &mut || {
+            seen.push(fs::metadata(&temp).unwrap().permissions().mode() & 0o777);
+            Err(Error::Exists(target.path().to_path_buf()))
+        });
+        assert!(matches!(result, Err(Error::Exists(_))));
+        assert_eq!(seen, [0o600]);
+        assert_eq!(fs::read(target.path()).unwrap(), b"put there meanwhile");
+    }
+
+    #[test]
+    fn a_staged_file_exchanged_during_the_last_check_is_not_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = VPath::local(dir.path().join("x")).unwrap();
+        let temp = dir.path().join(".x.dualfile-part");
+        fs::write(target.path(), "old").unwrap();
+        let mut writer = LocalVfs.create_write(&target, WriteMode::Replace).unwrap();
+        writer.write_all(b"own").unwrap();
+        let mut asked = 0;
+        let result = writer.commit_over(None, &mut || {
+            asked += 1;
+            // Only the last question comes right before the rename.
+            if asked == 2 {
+                fs::remove_file(&temp).unwrap();
+                fs::write(&temp, "foreign").unwrap();
+            }
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::ChangedSincePlan(_))));
+        drop(writer);
+        assert_eq!(asked, 2);
+        assert_eq!(fs::read(&temp).unwrap(), b"foreign");
+        assert_eq!(fs::read(target.path()).unwrap(), b"old");
     }
 
     #[test]
