@@ -157,24 +157,29 @@ export function ConnectionsDialog({ api, onClose, entry }: { api: DualfileApi; o
     {hosts.map((host) => <label className="ssh-host" key={host}><input type="checkbox" disabled={busy} checked={selected.includes(host)} onChange={(e) => setSelected((items) => e.target.checked ? [...items, host] : items.filter((item) => item !== host))} />{host}</label>)}
     {error && <p role="alert">{error}</p>}
   </Modal>;
-  return <Modal title={tr("ssh.connections")} onClose={onClose} footer={<>
-    <button className="tb" disabled={busy} onClick={() => edit()}>{tr("ssh.new")}</button>
-    <button className="tb" disabled={busy} onClick={() => { setSelected([]); setError(""); void api.sshHostsList().then(setHosts).catch(fail); }}>{tr("ssh.import")}</button>
-    <button className="tb" disabled={busy} onClick={() => { setError(""); void openSystem(); }}>{tr("system.import")}</button>
-    <button className="tb" onClick={onClose}>{tr("action.close")}</button>
+  return <Modal title={tr("ssh.connections")} className="connections" onClose={onClose} footer={<>
+    <button className="tb primary" disabled={busy} onClick={() => edit()}>{tr("ssh.new")}</button>
+    <button className="tb ssh-close" onClick={onClose}>{tr("action.close")}</button>
   </>}>
     {entries.length === 0 && places.length > 0 && <p>{tr("system.hint")}</p>}
-    {entries.map(({ profile, connected }) => <div className="ssh-entry" key={profile.id}>
-      <strong>{profile.name}</strong><span>{profile.protocol === "system" ? tr("system.type") : profile.protocol.toUpperCase()} · {profile.host}</span>
-      <button className="tb" disabled={busy} onClick={() => edit(profile)}>{tr("ssh.edit")}</button>
-      {connected && profile.protocol !== "system" ? <button className="tb" disabled={busy} onClick={() => { void disconnect(profile); }}>{tr("ssh.disconnect")}</button>
-        : <button className="tb" disabled={busy} onClick={() => { if (profile.protocol === "system" || profile.transport === "openssh" || (profile.protocol === "smb" && profile.guest) || profile.protocol === "nfs") void connect(profile); else connectOrAsk(profile); }}>{tr("ssh.connect")}</button>}
-      {profile.protocol === "system" && connected && <>
-        <button className="tb" disabled={busy} onClick={() => { setBusy(true); void controller.unmountPlace(`conn:${profile.id}`).then(refresh).catch(fail).finally(() => setBusy(false)); }}>{tr("system.unmount")}</button>
-      </>}
-      <button className="tb" disabled={busy} onClick={() => { setAttemptError(null); setError(""); setDeleting(profile); }}>{tr("ssh.delete")}</button>
+    {entries.length > 0 && <div>{entries.map(({ profile, connected }) => <div className="ssh-entry" key={profile.id}>
+      <div className="ssh-entry-name">
+        <strong>{profile.name}</strong>
+        <span className="muted">{profile.protocol === "system" ? tr("system.type") : profile.protocol.toUpperCase()} · {profile.host}</span>
+      </div>
+      <div className="ssh-entry-actions">
+        {profile.protocol === "system" && connected && <button className="tb" disabled={busy} onClick={() => { setBusy(true); void controller.unmountPlace(`conn:${profile.id}`).then(refresh).catch(fail).finally(() => setBusy(false)); }}>{tr("system.unmount")}</button>}
+        {connected && profile.protocol !== "system" ? <button className="tb" disabled={busy} onClick={() => { void disconnect(profile); }}>{tr("ssh.disconnect")}</button>
+          : <button className="tb" disabled={busy} onClick={() => { if (profile.protocol === "system" || profile.transport === "openssh" || (profile.protocol === "smb" && profile.guest) || profile.protocol === "nfs") void connect(profile); else connectOrAsk(profile); }}>{tr("ssh.connect")}</button>}
+        <button className="tb" disabled={busy} onClick={() => edit(profile)}>{tr("ssh.edit")}</button>
+        <button className="tb" disabled={busy} onClick={() => { setAttemptError(null); setError(""); setDeleting(profile); }}>{tr("ssh.delete")}</button>
+      </div>
       {attemptError?.id === profile.id && <p className="ssh-attempt-error" role="alert">{attemptError.text}</p>}
-    </div>)}
+    </div>)}</div>}
+    <div className="ssh-import">
+      <button className="tb small" disabled={busy} onClick={() => { setSelected([]); setError(""); void api.sshHostsList().then(setHosts).catch(fail); }}>{tr("ssh.import")}</button>
+      <button className="tb small" disabled={busy} onClick={() => { setError(""); void openSystem(); }}>{tr("system.import")}</button>
+    </div>
     {busy && <p role="status">{tr("ssh.connecting")}</p>}
     {error && <p role="alert">{error}</p>}
   </Modal>;
