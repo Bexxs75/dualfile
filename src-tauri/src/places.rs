@@ -360,6 +360,10 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
     if !complete {
         if let Some(previous) = previous {
             for mount in &previous.network_mounts {
+                // Unmounted phones come from `gio`, not from this probe.
+                if mount.scheme == "mtp" && mount.mounted_at.is_none() {
+                    continue;
+                }
                 if !network_mounts
                     .iter()
                     .any(|m| m.mounted_at == mount.mounted_at && m.url == mount.url)
@@ -368,6 +372,17 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
                 }
             }
         }
+    }
+    match list_phones() {
+        Ok(phones) => network_mounts.extend(phones.into_iter().map(unmounted_phone)),
+        // A busy helper is not evidence that the phone was unplugged.
+        Err(_) => network_mounts.extend(
+            previous
+                .iter()
+                .flat_map(|p| &p.network_mounts)
+                .filter(|m| m.scheme == "mtp" && m.mounted_at.is_none())
+                .cloned(),
+        ),
     }
     Some(Snapshot {
         home,
@@ -427,6 +442,51 @@ fn public_mount(mut mount: system_places::SystemPlace) -> Option<NetworkMount> {
         mount_key,
         can_unmount,
     })
+}
+fn list_phones() -> Result<Vec<system_places::SystemPlace>, dualfile_core::appenv::HelperError> {
+    let mut command = dualfile_core::packaging::host_command("gio");
+    command.args(["mount", "-li"]).env("LC_ALL", "C");
+    let output =
+        dualfile_core::appenv::capture_isolated(command, Duration::from_millis(750), 256 * 1024)?;
+    Ok(system_places::unmounted_phones(&String::from_utf8_lossy(
+        &output,
+    )))
+}
+/// Prefix of the device key that `device_mount` routes to [`mount_phone`].
+pub(crate) const PHONE_KEY: &str = "phone:";
+fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
+    NetworkMount {
+        mount_key: format!("{PHONE_KEY}{}", mount_key(&place)),
+        can_unmount: false,
+        place,
+    }
+}
+/// Mounts a phone through GVfs and returns its folder. The URL comes from a fresh listing,
+/// never from the request.
+pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
+    let phone = list_phones()
+        .map_err(helper_error)?
+        .into_iter()
+        .map(unmounted_phone)
+        .find(|phone| phone.mount_key == key)
+        .ok_or_else(|| mount_error("notFound"))?;
+    let mut command = dualfile_core::packaging::host_command("gio");
+    command.args(["mount", "--", &phone.url]);
+    let result = dualfile_core::appenv::run_isolated(command, Duration::from_secs(30));
+    // A timeout or error does not prove failure; the folder does. Give GVfs time to publish it.
+    for _ in 0..20 {
+        let found = fresh_mounts()?.into_iter().find(|m| m.url == phone.url);
+        if let Some(path) = found.and_then(|m| m.mounted_at) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        if result.is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(result
+        .err()
+        .map_or_else(|| mount_error("timeout"), helper_error))
 }
 trait SpaceProbe: Send + Sync {
     fn measure(&self, path: &str) -> Option<SpaceFree>;

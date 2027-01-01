@@ -55,6 +55,10 @@ export function buildPlaces(snapshot: PlacesSnapshot | null, connections: readon
     const key = `mount:${m.mountedAt ?? m.url}`;
     if (remote.some(e => e.key === key)) continue;
     const phone = m.scheme === "mtp";
+    if (phone && !m.mountedAt) {
+      devices.push({ key, deviceKey: m.mountKey, canMount: true, name: `${m.name} · MTP`, icon: "usb", state: "unmounted", reason: "sidebar.unmountedHelp" });
+      continue;
+    }
     (phone ? devices : remote).push({ key, canSave: !phone && !!m.mountKey, mountKey: m.mountKey, canUnmount: m.canUnmount, name: `${m.name} · ${m.scheme.toUpperCase()}`, path: m.mountedAt ?? undefined, icon: phone ? "usb" : "network", state: "mounted", disabled: !m.mountedAt, reason: m.mountedAt ? undefined : "sidebar.redactedMount" });
   }
   // Desktop bookmarks come last in the section. One that is already saved as a connection is

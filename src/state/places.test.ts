@@ -118,3 +118,10 @@ test("phones are listed under devices, can be unmounted but not saved", async ()
   expect(devices!.entries.find(e => e.path === mountedAt)).toMatchObject({ name: "Google Pixel 7 · MTP", icon: "usb", canSave: false, canUnmount: true });
   expect(remote!.entries.some(e => e.path === mountedAt)).toBe(false);
 });
+
+test("unmounted phones can be mounted from the devices section", async () => {
+  const snapshot = await createMockApi().placesSnapshot();
+  snapshot.networkMounts = [{ mountKey: "phone:x", canUnmount: false, sources: ["mounted"], name: "Pixel 7", scheme: "mtp", host: "Google_Pixel_7", port: null, user: null, path: "/", url: "mtp://Google_Pixel_7/", mountedAt: null }];
+  const [, , devices] = buildPlaces(snapshot, [], defaultSettings, snapshot.home);
+  expect(devices!.entries.find(e => e.key === "mount:mtp://Google_Pixel_7/")).toMatchObject({ name: "Pixel 7 · MTP", deviceKey: "phone:x", canMount: true, state: "unmounted" });
+});

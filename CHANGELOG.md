@@ -6,7 +6,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 ## [Unreleased]
 
 ### Added
-- Mounted smartphones (MTP) appear under Devices in the sidebar and can be unmounted there.
+- Smartphones (MTP) appear under Devices in the sidebar and can be mounted and unmounted there.
 
 ## [0.11.4] - 2026-12-31
 

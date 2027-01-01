@@ -563,7 +563,7 @@ fn mounts_with(
         }
         let get = |key| fields.get(key).copied().unwrap_or("");
         if kind == "mtp" {
-            push(&mut out, phone(get("host"), path.clone()));
+            push(&mut out, phone(get("host"), Some(path.clone())));
             continue;
         }
         if decode(get("user")).is_none_or(|u| u.contains([':', '@'])) {
@@ -633,7 +633,7 @@ fn mounts_with(
 }
 /// A mounted phone. Not built by `parse_url`: MTP host names are case sensitive and desktop
 /// bookmarks must not offer them for import.
-fn phone(host: &str, mounted_at: PathBuf) -> Option<SystemPlace> {
+fn phone(host: &str, mounted_at: Option<PathBuf>) -> Option<SystemPlace> {
     if host.is_empty()
         || !host
             .bytes()
@@ -650,8 +650,39 @@ fn phone(host: &str, mounted_at: PathBuf) -> Option<SystemPlace> {
         user: None,
         path: "/".into(),
         url: format!("mtp://{host}/"),
-        mounted_at: Some(mounted_at),
+        mounted_at,
     })
+}
+/// Phones that are plugged in but not mounted, from `LC_ALL=C gio mount -li`. A mounted
+/// volume has its `Mount(` line indented below it.
+pub fn unmounted_phones(listing: &str) -> Vec<SystemPlace> {
+    let mut out = Vec::new();
+    let mut volume: Option<(usize, &str, Option<&str>)> = None;
+    // The empty last line closes the last volume.
+    for line in listing.lines().chain([""]) {
+        let text = line.trim_start();
+        let indent = line.len() - text.len();
+        let nested = volume.is_some_and(|v| indent > v.0);
+        if text.starts_with("Mount(") && nested {
+            volume = None;
+        } else if let Some(root) = text.strip_prefix("activation_root=mtp://") {
+            if let Some(v) = &mut volume {
+                v.2 = root.strip_suffix('/');
+            }
+        } else if !nested {
+            if let Some((_, name, Some(host))) = volume.take() {
+                let mut found = phone(host, None);
+                if let Some(place) = &mut found {
+                    place.name = name.chars().filter(|c| !c.is_control()).take(90).collect();
+                }
+                push(&mut out, found);
+            }
+            if text.starts_with("Volume(") {
+                volume = text.split_once(": ").map(|(_, name)| (indent, name, None));
+            }
+        }
+    }
+    out
 }
 /// GVfs names a phone `Vendor_Model_Serial`, or only by its USB address (percent encoded).
 fn phone_name(host: &str) -> String {
@@ -764,6 +795,20 @@ mod tests {
         assert_eq!(found[0].mounted_at.as_ref(), Some(&dir));
         assert!(discover(&paths).is_empty());
         assert!(parse_url("mtp://phone/", "gnome", "").is_none());
+    }
+    #[test]
+    fn only_unmounted_mtp_volumes_are_listed() {
+        let listing = "Drive(0): disk\n  Volume(0): data\n    Type: GUnixVolume\n\
+Volume(1): Pixel 7\n  Type: GProxyVolume\n  activation_root=mtp://Google_Pixel_7/\n  can_mount=1\n\
+Volume(2): Galaxy\n  activation_root=mtp://SAMSUNG_Galaxy/\n  Mount(0): Galaxy -> mtp://SAMSUNG_Galaxy/\n    can_unmount=1\n\
+Volume(3): Camera\n  activation_root=gphoto2://Canon/\n\
+Volume(4): Nokia\n  activation_root=mtp://Nokia_3310/\n\
+Mount(0): share -> smb://nas/share/\n";
+        let found = unmounted_phones(listing);
+        let urls: Vec<_> = found.iter().map(|p| p.url.as_str()).collect();
+        assert_eq!(urls, ["mtp://Google_Pixel_7/", "mtp://Nokia_3310/"]);
+        assert_eq!(found[0].name, "Pixel 7");
+        assert!(found[0].mounted_at.is_none());
     }
     #[test]
     fn phone_names_drop_only_serials() {
