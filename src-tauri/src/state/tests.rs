@@ -2538,7 +2538,7 @@ fn transfer_keeps_the_verify_mode_of_its_preview() {
     f.state.save_settings(&settings).unwrap();
     let id = f
         .state
-        .run_transfer(dto["token"].as_str().unwrap(), &[0])
+        .run_transfer(dto["token"].as_str().unwrap(), &[0], &[])
         .unwrap();
     f.finish(id);
     assert_eq!(std::fs::metadata(f.p("out/a")).unwrap().ino(), inode);
@@ -2677,7 +2677,7 @@ fn a_folder_with_a_drive_mounted_inside_says_what_lies_where_and_can_be_undone()
         let job = if way == "plan" {
             let plan = f.state.plan_transfer(&[f.p("src/tree")], &dest, true, None);
             let token = plan.unwrap()["token"].as_str().unwrap().to_owned();
-            f.state.run_transfer(&token, &[0]).unwrap()
+            f.state.run_transfer(&token, &[0], &[]).unwrap()
         } else {
             let mut settings = f.state.load_settings().settings;
             settings.verify_policy = match way {
