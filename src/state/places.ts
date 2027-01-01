@@ -52,7 +52,8 @@ export function buildPlaces(snapshot: PlacesSnapshot | null, connections: readon
   }
   for (const m of snapshot?.networkMounts ?? []) {
     if (connections.some(e => (m.mountedAt && e.root === m.mountedAt) || (e.profile.protocol === "system" && e.profile.systemUrl === m.url))) continue;
-    const key = `mount:${m.mountedAt ?? m.url}`;
+    // A phone keeps one key in both states, so that hiding it survives mounting.
+    const key = `mount:${m.scheme === "mtp" ? m.url : m.mountedAt ?? m.url}`;
     if (remote.some(e => e.key === key)) continue;
     const phone = m.scheme === "mtp";
     if (phone && !m.mountedAt) {

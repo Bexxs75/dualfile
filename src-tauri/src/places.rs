@@ -384,6 +384,7 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
                 .cloned(),
         ),
     }
+    drop_stale_phones(&mut network_mounts);
     Some(Snapshot {
         home,
         user_dirs,
@@ -457,6 +458,15 @@ fn is_kde(desktop: &str) -> bool {
         .split(':')
         .any(|name| name.eq_ignore_ascii_case("KDE"))
 }
+/// A cached "not mounted" row must not survive next to the same phone found mounted.
+fn drop_stale_phones(mounts: &mut Vec<NetworkMount>) {
+    let mounted: std::collections::HashSet<String> = mounts
+        .iter()
+        .filter(|m| m.scheme == "mtp" && m.mounted_at.is_some())
+        .map(|m| m.url.clone())
+        .collect();
+    mounts.retain(|m| m.mounted_at.is_some() || !mounted.contains(&m.url));
+}
 /// Prefix of the device key that `device_mount` routes to [`mount_phone`].
 pub(crate) const PHONE_KEY: &str = "phone:";
 fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
@@ -480,7 +490,13 @@ pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
     let result = dualfile_core::appenv::run_isolated(command, Duration::from_secs(30));
     // A timeout or error does not prove failure; the folder does. Give GVfs time to publish it.
     for _ in 0..20 {
-        let found = fresh_mounts()?.into_iter().find(|m| m.url == phone.url);
+        // Partial results count: a slow network share must not hide a mounted phone.
+        let (mounts, _) = system_places::probe_mounts(
+            &system_places::DiscoveryPaths::system(),
+            places_pool::mount_checks(),
+            Duration::from_millis(750),
+        );
+        let found = mounts.into_iter().find(|m| m.url == phone.url);
         if let Some(path) = found.and_then(|m| m.mounted_at) {
             return Ok(path.to_string_lossy().into_owned());
         }
@@ -2015,5 +2031,29 @@ mod phone_tests {
         assert!(super::is_kde("KDE"));
         assert!(super::is_kde("plasma:kde"));
         assert!(!super::is_kde("XFCE"));
+    }
+}
+
+#[cfg(test)]
+mod phone_snapshot_tests {
+    use super::*;
+    #[test]
+    fn a_mounted_phone_replaces_its_cached_unmounted_row() {
+        let place = dualfile_core::system_places::unmounted_phones(
+            "Volume(0): Phone\n  activation_root=mtp://Phone/\n",
+        )
+        .remove(0);
+        let mut mounted = place.clone();
+        mounted.mounted_at = Some("/run/user/1000/gvfs/mtp:host=Phone".into());
+        let mut rows = vec![
+            unmounted_phone(place.clone()),
+            public_mount(mounted).unwrap(),
+        ];
+        drop_stale_phones(&mut rows);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].mounted_at.is_some());
+        let mut alone = vec![unmounted_phone(place)];
+        drop_stale_phones(&mut alone);
+        assert_eq!(alone.len(), 1);
     }
 }

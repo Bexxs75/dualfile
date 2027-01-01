@@ -125,3 +125,14 @@ test("unmounted phones can be mounted from the devices section", async () => {
   const [, , devices] = buildPlaces(snapshot, [], defaultSettings, snapshot.home);
   expect(devices!.entries.find(e => e.key === "mount:mtp://Google_Pixel_7/")).toMatchObject({ name: "Pixel 7 · MTP", deviceKey: "phone:x", canMount: true, state: "unmounted" });
 });
+
+test("a hidden phone stays hidden across mounting", async () => {
+  const snapshot = await createMockApi().placesSnapshot();
+  const phone = { mountKey: "k", canUnmount: true, sources: ["mounted"], name: "Pixel 7", scheme: "mtp", host: "Pixel_7", port: null, user: null, path: "/", url: "mtp://Pixel_7/" };
+  for (const mountedAt of [null, "/run/user/1000/gvfs/mtp:host=Pixel_7"]) {
+    snapshot.networkMounts = [{ ...phone, mountedAt }];
+    const hidden = { ...defaultSettings, sidebarHidden: ["mount:mtp://Pixel_7/"] };
+    const entries = buildPlaces(snapshot, [], hidden, snapshot.home).flatMap(s => s.entries);
+    expect(entries.some(e => e.name === "Pixel 7 · MTP")).toBe(false);
+  }
+});
