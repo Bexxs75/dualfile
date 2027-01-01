@@ -484,9 +484,16 @@ pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(result
-        .err()
-        .map_or_else(|| mount_error("timeout"), helper_error))
+    use dualfile_core::appenv::HelperError;
+    Err(match result {
+        // GVfs does not say why: locked phone, no file transfer mode, or held by another program.
+        Err(HelperError::Failed(_)) => {
+            log::warn!("gio could not mount a phone");
+            mount_error("phoneFailed")
+        }
+        Err(error) => helper_error(error),
+        Ok(()) => mount_error("timeout"),
+    })
 }
 trait SpaceProbe: Send + Sync {
     fn measure(&self, path: &str) -> Option<SpaceFree>;

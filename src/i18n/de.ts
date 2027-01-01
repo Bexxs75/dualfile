@@ -418,6 +418,7 @@ const de = {
   "sidebar.trashSkipped": "{count} Papierkorb-Ordner übersprungen, weil sie anderen Schreibzugriff erlauben (Rechte {modes}).",
   "sidebar.trashNoAccess": "{count} Papierkorb-Ordner übersprungen, weil du sie nicht öffnen darfst (Rechte {modes}); ihr Inhalt wurde nicht gelöscht.",
   "sidebar.errorBusy": "Laufwerk wird noch verwendet. Laufende oder wartende Aufträge zuerst beenden.",
+  "sidebar.errorPhone": "Das Telefon ließ sich nicht öffnen. Telefon entsperren, „Dateiübertragung“ wählen und andere Programme schließen, die darauf zugreifen.",
   "sidebar.errorPermission": "Die Einbindung ist nicht erlaubt. Bitte die Systemberechtigungen prüfen.",
   "sidebar.errorMissing": "Die Einbindung ist nicht mehr vorhanden.",
   "sidebar.errorHelper": "Das erforderliche Systemprogramm ist nicht installiert.",

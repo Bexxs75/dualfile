@@ -419,6 +419,7 @@ const en: Record<keyof typeof de, string> = {
   "sidebar.trashSkipped": "{count} trash folder(s) skipped because they allow write access to others (permissions {modes}).",
   "sidebar.trashNoAccess": "{count} trash folder(s) skipped because they cannot be opened (permissions {modes}); their contents were not deleted.",
   "sidebar.errorBusy": "Mount is busy. Finish running or queued jobs first.",
+  "sidebar.errorPhone": "The phone could not be opened. Unlock it, choose file transfer and close other programs that are using it.",
   "sidebar.errorPermission": "Mount operation is not permitted. Check system permissions.",
   "sidebar.errorMissing": "The mount is no longer available.",
   "sidebar.errorHelper": "The required system helper is not installed.",
