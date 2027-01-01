@@ -52,9 +52,15 @@ export function buildPlaces(snapshot: PlacesSnapshot | null, connections: readon
   }
   for (const m of snapshot?.networkMounts ?? []) {
     if (connections.some(e => (m.mountedAt && e.root === m.mountedAt) || (e.profile.protocol === "system" && e.profile.systemUrl === m.url))) continue;
-    const key = `mount:${m.mountedAt ?? m.url}`;
+    // A phone keeps one key in both states, so that hiding it survives mounting.
+    const key = `mount:${m.scheme === "mtp" ? m.url : m.mountedAt ?? m.url}`;
     if (remote.some(e => e.key === key)) continue;
-    remote.push({ key, canSave: !!m.mountKey, mountKey: m.mountKey, canUnmount: m.canUnmount, name: `${m.name} · ${m.scheme.toUpperCase()}`, path: m.mountedAt ?? undefined, icon: "network", state: "mounted", disabled: !m.mountedAt, reason: m.mountedAt ? undefined : "sidebar.redactedMount" });
+    const phone = m.scheme === "mtp";
+    if (phone && !m.mountedAt) {
+      devices.push({ key, deviceKey: m.mountKey, canMount: true, name: `${m.name} · MTP`, icon: "usb", state: "unmounted", reason: "sidebar.unmountedHelp" });
+      continue;
+    }
+    (phone ? devices : remote).push({ key, canSave: !phone && !!m.mountKey, mountKey: m.mountKey, canUnmount: m.canUnmount, name: `${m.name} · ${m.scheme.toUpperCase()}`, path: m.mountedAt ?? undefined, icon: phone ? "usb" : "network", state: "mounted", disabled: !m.mountedAt, reason: m.mountedAt ? undefined : "sidebar.redactedMount" });
   }
   // Desktop bookmarks come last in the section. One that is already saved as a connection is
   // shown by that connection only (same comparison as the import dialog); mounted ones were

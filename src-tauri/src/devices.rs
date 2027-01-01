@@ -490,6 +490,9 @@ pub async fn device_mount(
 ) -> Result<String, UiError> {
     crate::places::main_only(window.label())?;
     tauri::async_runtime::spawn_blocking(move || {
+        if device_key.starts_with(crate::places::PHONE_KEY) {
+            return crate::places::mount_phone(&device_key);
+        }
         action(&device_key, Action::Mount, None)?.ok_or_else(|| mount_error("notFound"))
     })
     .await

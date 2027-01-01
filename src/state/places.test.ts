@@ -109,3 +109,30 @@ test("desktop bookmarks appear once as disconnected system places and never show
   expect(remote([], hidden).some(e => e.key === "system:k-Team")).toBe(false);
   expect(remote([], hidden, true).find(e => e.key === "system:k-Team")?.hidden).toBe(true);
 });
+
+test("phones are listed under devices, can be unmounted but not saved", async () => {
+  const snapshot = await createMockApi().placesSnapshot();
+  const mountedAt = "/run/user/1000/gvfs/mtp:host=Google_Pixel_7";
+  snapshot.networkMounts = [{ mountKey: "k", canUnmount: true, sources: ["mounted"], name: "Google Pixel 7", scheme: "mtp", host: "Google_Pixel_7", port: null, user: null, path: "/", url: "mtp://Google_Pixel_7/", mountedAt }];
+  const [, remote, devices] = buildPlaces(snapshot, [], defaultSettings, snapshot.home);
+  expect(devices!.entries.find(e => e.path === mountedAt)).toMatchObject({ name: "Google Pixel 7 · MTP", icon: "usb", canSave: false, canUnmount: true });
+  expect(remote!.entries.some(e => e.path === mountedAt)).toBe(false);
+});
+
+test("unmounted phones can be mounted from the devices section", async () => {
+  const snapshot = await createMockApi().placesSnapshot();
+  snapshot.networkMounts = [{ mountKey: "phone:x", canUnmount: false, sources: ["mounted"], name: "Pixel 7", scheme: "mtp", host: "Google_Pixel_7", port: null, user: null, path: "/", url: "mtp://Google_Pixel_7/", mountedAt: null }];
+  const [, , devices] = buildPlaces(snapshot, [], defaultSettings, snapshot.home);
+  expect(devices!.entries.find(e => e.key === "mount:mtp://Google_Pixel_7/")).toMatchObject({ name: "Pixel 7 · MTP", deviceKey: "phone:x", canMount: true, state: "unmounted" });
+});
+
+test("a hidden phone stays hidden across mounting", async () => {
+  const snapshot = await createMockApi().placesSnapshot();
+  const phone = { mountKey: "k", canUnmount: true, sources: ["mounted"], name: "Pixel 7", scheme: "mtp", host: "Pixel_7", port: null, user: null, path: "/", url: "mtp://Pixel_7/" };
+  for (const mountedAt of [null, "/run/user/1000/gvfs/mtp:host=Pixel_7"]) {
+    snapshot.networkMounts = [{ ...phone, mountedAt }];
+    const hidden = { ...defaultSettings, sidebarHidden: ["mount:mtp://Pixel_7/"] };
+    const entries = buildPlaces(snapshot, [], hidden, snapshot.home).flatMap(s => s.entries);
+    expect(entries.some(e => e.name === "Pixel 7 · MTP")).toBe(false);
+  }
+});

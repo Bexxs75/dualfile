@@ -360,6 +360,10 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
     if !complete {
         if let Some(previous) = previous {
             for mount in &previous.network_mounts {
+                // Unmounted phones come from `gio`, not from this probe.
+                if mount.scheme == "mtp" && mount.mounted_at.is_none() {
+                    continue;
+                }
                 if !network_mounts
                     .iter()
                     .any(|m| m.mounted_at == mount.mounted_at && m.url == mount.url)
@@ -369,6 +373,18 @@ fn discover(previous: Option<&Snapshot>) -> Option<Snapshot> {
             }
         }
     }
+    match list_phones() {
+        Ok(phones) => network_mounts.extend(phones.into_iter().map(unmounted_phone)),
+        // A busy helper is not evidence that the phone was unplugged.
+        Err(_) => network_mounts.extend(
+            previous
+                .iter()
+                .flat_map(|p| &p.network_mounts)
+                .filter(|m| m.scheme == "mtp" && m.mounted_at.is_none())
+                .cloned(),
+        ),
+    }
+    drop_stale_phones(&mut network_mounts);
     Some(Snapshot {
         home,
         user_dirs,
@@ -418,12 +434,93 @@ fn public_mount(mut mount: system_places::SystemPlace) -> Option<NetworkMount> {
     {
         mount.mounted_at = None;
     }
-    mount.name = format!("{}{}", mount.host, mount.path);
+    if mount.scheme != "mtp" {
+        mount.name = format!("{}{}", mount.host, mount.path);
+    }
     strip_account(&mut mount);
     Some(NetworkMount {
         place: mount,
         mount_key,
         can_unmount,
+    })
+}
+fn list_phones() -> Result<Vec<system_places::SystemPlace>, dualfile_core::appenv::HelperError> {
+    let mut command = dualfile_core::packaging::host_command("gio");
+    command.args(["mount", "-li"]).env("LC_ALL", "C");
+    let output =
+        dualfile_core::appenv::capture_isolated(command, Duration::from_millis(750), 256 * 1024)?;
+    Ok(system_places::unmounted_phones(&String::from_utf8_lossy(
+        &output,
+    )))
+}
+fn is_kde(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("KDE"))
+}
+/// A cached "not mounted" row must not survive next to the same phone found mounted.
+fn drop_stale_phones(mounts: &mut Vec<NetworkMount>) {
+    let mounted: std::collections::HashSet<String> = mounts
+        .iter()
+        .filter(|m| m.scheme == "mtp" && m.mounted_at.is_some())
+        .map(|m| m.url.clone())
+        .collect();
+    mounts.retain(|m| m.mounted_at.is_some() || !mounted.contains(&m.url));
+}
+/// Prefix of the device key that `device_mount` routes to [`mount_phone`].
+pub(crate) const PHONE_KEY: &str = "phone:";
+fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
+    NetworkMount {
+        mount_key: format!("{PHONE_KEY}{}", mount_key(&place)),
+        can_unmount: false,
+        place,
+    }
+}
+/// Mounts a phone through GVfs and returns its folder. The URL comes from a fresh listing,
+/// never from the request.
+pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
+    let phone = list_phones()
+        .map_err(helper_error)?
+        .into_iter()
+        .map(unmounted_phone)
+        .find(|phone| phone.mount_key == key)
+        .ok_or_else(|| mount_error("notFound"))?;
+    let mut command = dualfile_core::packaging::host_command("gio");
+    command.args(["mount", "--", &phone.url]);
+    let result = dualfile_core::appenv::run_isolated(command, Duration::from_secs(30));
+    // A timeout or error does not prove failure; the folder does. Give GVfs time to publish it.
+    for _ in 0..20 {
+        // Partial results count: a slow network share must not hide a mounted phone.
+        let (mounts, _) = system_places::probe_mounts(
+            &system_places::DiscoveryPaths::system(),
+            places_pool::mount_checks(),
+            Duration::from_millis(750),
+        );
+        let found = mounts.into_iter().find(|m| m.url == phone.url);
+        if let Some(path) = found.and_then(|m| m.mounted_at) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        if result.is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    use dualfile_core::appenv::HelperError;
+    Err(match result {
+        // GVfs does not say why: locked phone, no file transfer mode, or held by another program.
+        Err(HelperError::Failed(_)) => {
+            log::warn!("gio could not mount a phone");
+            // KDE's own MTP service keeps the phone to itself, even with Dolphin closed.
+            mount_error(
+                if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| is_kde(&d)) {
+                    "phoneHeldByKde"
+                } else {
+                    "phoneFailed"
+                },
+            )
+        }
+        Err(error) => helper_error(error),
+        Ok(()) => mount_error("timeout"),
     })
 }
 trait SpaceProbe: Send + Sync {
@@ -1924,5 +2021,39 @@ mod review_mount_tests {
         assert!(cache.get(expires).is_none());
         cache.store(1, expires, ROOT.into());
         assert_eq!(cache.get(expires).as_deref(), Some(ROOT));
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    #[test]
+    fn kde_is_found_in_the_desktop_list() {
+        assert!(super::is_kde("KDE"));
+        assert!(super::is_kde("plasma:kde"));
+        assert!(!super::is_kde("XFCE"));
+    }
+}
+
+#[cfg(test)]
+mod phone_snapshot_tests {
+    use super::*;
+    #[test]
+    fn a_mounted_phone_replaces_its_cached_unmounted_row() {
+        let place = dualfile_core::system_places::unmounted_phones(
+            "Volume(0): Phone\n  activation_root=mtp://Phone/\n",
+        )
+        .remove(0);
+        let mut mounted = place.clone();
+        mounted.mounted_at = Some("/run/user/1000/gvfs/mtp:host=Phone".into());
+        let mut rows = vec![
+            unmounted_phone(place.clone()),
+            public_mount(mounted).unwrap(),
+        ];
+        drop_stale_phones(&mut rows);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].mounted_at.is_some());
+        let mut alone = vec![unmounted_phone(place)];
+        drop_stale_phones(&mut alone);
+        assert_eq!(alone.len(), 1);
     }
 }
