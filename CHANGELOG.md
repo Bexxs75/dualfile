@@ -5,10 +5,6 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
-### Fixed
-
-- Overwriting from the copy and move plan replaces only the file that was shown: the target is checked again right before it is replaced, past any cached listing and on WebDAV bound to its revision. Pipes, sockets and device files are never offered for overwriting. Holding Space approves one row only, and a choice that no longer applies does not count towards the space needed.
-
 ## [0.12.2] - 2027-01-01
 
 ### Added
