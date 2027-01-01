@@ -4,6 +4,27 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.12.2": {
+    date: "2027-01-01",
+    de: {
+      new: [
+        "Im Kopier- und Verschiebeplan kannst du eine vorhandene Datei überschreiben: in ihrer Zeile „Überschreiben“ wählen. Ohne diese Wahl wird nichts ersetzt.",
+      ],
+      improved: [
+        "Der Verbindungsdialog ist aufgeräumt: eine Zeile je Verbindung, die Knöpfe untereinander ausgerichtet, die Importe unter der Liste.",
+      ],
+      fixed: [],
+    },
+    en: {
+      new: [
+        "The copy and move plan can overwrite an existing file: choose \"Overwrite\" in its row. Nothing is replaced unless you choose it.",
+      ],
+      improved: [
+        "The connections dialog is tidier: one row per connection, buttons aligned, imports below the list.",
+      ],
+      fixed: [],
+    },
+  },
   "0.12.1": {
     date: "2027-01-01",
     de: {

@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "dualfile"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "base64 0.23.1",
  "dualfile-core",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "dualfile-core"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -1426,14 +1426,14 @@ dependencies = [
 
 [[package]]
 name = "dualfile-platform"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "dualfile-plugin"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "base64ct",
  "dualfile-core",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "dualfile-remote"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "dualfile-core",
  "jiff 1.1.1",
