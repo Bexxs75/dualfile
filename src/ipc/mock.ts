@@ -1462,7 +1462,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         }
         if (answer.resolution === "keepBoth") {
           finalName = keepBothName(name, (candidate) => target.children?.has(candidate) ?? false);
-        } else { job.undoReplaced = true; target.children?.delete(name); } // ausdrücklich bestätigt
+        } else {
+          job.undoReplaced = true;
+          // A reviewed replace keeps the old file until the new one takes its place.
+          if (!job.reviewedReplace?.has(sourcePath)) target.children?.delete(name);
+        } // ausdrücklich bestätigt
       }
     }
 
@@ -1794,13 +1798,17 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!search.identities[i] || hitIdentity(path) !== search.identities[i]) throw new CoreError(path, "changedSincePlan");
     });
   }
-  type Observation = { root?: string; path: string; node: Node | null; stamp: string; row: Preview["rows"][number]; replace?: boolean };
+  type Observation = { root?: string; path: string; node: Node | null; stamp: string; row: Preview["rows"][number]; replace?: boolean; seen?: string };
   type Review = { destination: string; parent: Node; moving: boolean; items: Observation[] };
   const transferPlans = new Map<string, Review>();
   let nextTransfer = 0;
   const skipTransfer = (job: Job, path: string, message: string) => publish(job.id, {
     skipped: [...statusOf(job.id).skipped, path], warnings: [...statusOf(job.id).warnings, { path, message }],
   });
+  function targetStamp(destination: string, name: string): string {
+    const node = find(join(destination, name));
+    return node ? stamp(node) : "";
+  }
   function observe(path: string, destination: string, name: string, node: Node | null): Preview["rows"][number] {
     const target = join(destination, name);
     const dir = !!node?.children;
@@ -1927,6 +1935,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             if (!node || node !== expected.node || stamp(node) !== expected.stamp) { skipTransfer(job, path, "sourceChanged"); continue; }
             if (excludedTree(expected, targetPath)) { skipTransfer(job, path, "excluded"); continue; }
             const conflict = observe(path, targetPath, expected.row.name, node).conflict;
+            if (expected.replace && targetStamp(targetPath, expected.row.name) !== expected.seen) { skipTransfer(job, path, "targetChanged"); continue; }
             if (find(targetPath) !== target || (conflict && !(expected.replace && conflict === "targetExists"))) { skipTransfer(job, path, conflict === "excluded" ? conflict : "targetChanged"); continue; }
           }
           if (!node || !parent) {
@@ -3023,7 +3032,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const node = find(path);
         const item = { root: search && resolvePath(search.root), path, node, stamp: node ? stamp(node) : "", row: observe(path, destination, basename(path), node) };
         if (search && excludedTree(item, destination)) item.row.conflict = "excluded";
-        return item;
+        return { ...item, seen: targetStamp(destination, item.row.name) };
       });
       return previewTransfer({ destination, parent: needDir(destination), moving, items });
     },
@@ -3031,7 +3040,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const plan = takeTransfer(token);
       const item = plan.items[index];
       if (!item) throw new CoreError("Ungültige Zeile", "invalidInput");
-      if (name !== item.row.name) item.row = observe(item.path, plan.destination, name, item.node);
+      if (name !== item.row.name) {
+        item.row = observe(item.path, plan.destination, name, item.node);
+        item.seen = targetStamp(plan.destination, name);
+      }
       if (item.root && excludedTree(item, plan.destination)) item.row.conflict = "excluded";
       return previewTransfer(plan);
     },
