@@ -723,3 +723,15 @@ test.each([true, false])("a phone held by KDE is only freed after confirming (%s
   if (confirm) await waitFor(() => expect(mount).toHaveBeenLastCalledWith("release:phone:x"));
   expect(mount).toHaveBeenCalledTimes(confirm ? 2 : 1);
 });
+test("the KDE question gets the focus after a slow mount", async () => {
+  const app = await setupApp();
+  let fail = (_: unknown) => {};
+  vi.spyOn(app.api, "deviceMount").mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  act(() => app.base.devPlug({ name: "Phone", path: "", kind: "removable", source: "device", mounted: false,
+    deviceActions: { key: "phone:x", removable: true, encrypted: false, optical: false } }));
+  await app.user.click(await screen.findByRole("treeitem", { name: /^Phone/ }));
+  const busy = await screen.findByRole("alertdialog");
+  act(() => fail(new CoreError("phoneHeldByKde", "phoneHeldByKde")));
+  await within(busy.ownerDocument.body).findByRole("button", { name: "Freigeben und öffnen" });
+  expect(screen.getByRole("button", { name: "Abbrechen" })).toHaveFocus();
+});
