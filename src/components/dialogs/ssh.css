@@ -4,9 +4,16 @@
 .ssh-note { padding: 10px; border: 1px solid; border-radius: 5px; overflow-wrap: anywhere; }
 .ssh-warning, .ssh-info { background: var(--panel2); color: var(--fg); border-color: var(--line); }
 .ssh-warning { border-color: var(--warn); }
-.ssh-actions, .ssh-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ssh-actions { justify-content: flex-end; }
-.ssh-entry { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.ssh-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.dlg.connections { width: min(660px, 100%); }
+.ssh-entry { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.ssh-entry-name { display: grid; flex: 1 1 12rem; min-width: 0; }
+.ssh-entry-name > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Equal columns, aligned to the right: the buttons of all rows stand under one another. */
+.ssh-entry-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 7rem; gap: 6px; margin-left: auto; }
+.ssh-entry-actions .tb { justify-content: center; }
+.ssh-import { display: flex; gap: 8px; flex-wrap: wrap; }
+.dlg.connections footer .ssh-close { margin-left: auto; }
 .ssh-host { display: block; padding: 5px; }
 
 .ssh-profile label.ssh-check { display: flex; align-items: center; gap: 8px; }
