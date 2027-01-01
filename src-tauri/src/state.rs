@@ -1691,7 +1691,10 @@ impl AppState {
         // delete plan and its confirmation).
         reject_remote(&items, MSG_NO_REMOTE_TRASH)?;
         // A phone (MTP through GVfs) has no trash either; the job would fail with "not found".
-        if items.iter().any(|p| p.path().to_string_lossy().contains("/gvfs/mtp:host=")) {
+        if items
+            .iter()
+            .any(|p| p.path().to_string_lossy().contains("/gvfs/mtp:host="))
+        {
             return Err(UiError::new("unsupported", MSG_NO_REMOTE_TRASH));
         }
         reject_roots(&items)?;
