@@ -5,9 +5,11 @@ export type PlanConflictCode = "samePath" | "insideSource" | "excluded" | "noSpa
 export function transferSpace(preview: import("../ipc/types").TransferPreview, deselected?: PlanSelection, replaced?: PlanSelection) {
   let size = 0, required = 0;
   for (const [i, row] of preview.rows.entries()) {
-    if ((row.conflict && !replaced?.has(String(i))) || deselected?.has(String(i))) continue;
+    // A choice to replace counts only while the row can still be replaced.
+    const replace = !!row.replaceable && !!replaced?.has(String(i));
+    if ((row.conflict && !replace) || deselected?.has(String(i))) continue;
     size += row.size ?? 0;
-    if (row.needsSpace || replaced?.has(String(i))) required += row.size ?? 0;
+    if (row.needsSpace || replace) required += row.size ?? 0;
   }
   return { size, fits: preview.available == null || required <= preview.available };
 }

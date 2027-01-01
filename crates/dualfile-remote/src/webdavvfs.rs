@@ -551,6 +551,8 @@ struct WebdavWrite {
     mode: WriteMode,
     buf: Vec<u8>,
     state: CommitState,
+    /// Set by `commit_over`: the PUT replaces this revision only.
+    over: Option<String>,
 }
 impl std::io::Write for WebdavWrite {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
@@ -573,10 +575,12 @@ impl WriteFinish for WebdavWrite {
             CommitState::Failed => return Err(remote("WebDAV-PUT ist bereits fehlgeschlagen")),
             CommitState::Pending => {}
         }
-        let headers: &[(&str, &str)] = if self.mode == WriteMode::NoReplace {
-            &[("If-None-Match", "*")]
-        } else {
-            &[]
+        let over = self.over.take();
+        let headers: &[(&str, &str)] = match &over {
+            _ if self.mode == WriteMode::NoReplace => &[("If-None-Match", "*")],
+            // The server compares and replaces in one step; a changed file answers 412.
+            Some(revision) => &[("If-Match", revision)],
+            None => &[],
         };
         // Consume the buffer and mark failed up front: a transport error or bad status then leaves
         // the write in the Failed state, so a retry cannot resend an empty body.
@@ -592,6 +596,15 @@ impl WriteFinish for WebdavWrite {
             }
             s => Err(status_to_err(s, &self.vpath)),
         }
+    }
+    fn commit_over(
+        &mut self,
+        revision: Option<&str>,
+        unchanged: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        unchanged()?;
+        self.over = revision.map(str::to_owned);
+        self.commit()
     }
 }
 
@@ -815,6 +828,7 @@ impl Vfs for WebdavVfs {
             mode,
             buf: Vec::new(),
             state: CommitState::Pending,
+            over: None,
         }))
     }
     fn mkdir(&self, p: &VPath) -> Result<()> {
@@ -1041,6 +1055,40 @@ mod tests {
             vfs(vec![(405, vec![])]).mkdir(&vpath("/da")).unwrap_err(),
             Error::Exists(_)
         ));
+    }
+
+    #[test]
+    fn a_put_over_a_known_file_is_bound_to_its_revision() {
+        use std::io::Write;
+        let (v, t) = vfs_t(vec![(412, vec![])]);
+        let mut w = v
+            .create_write(&vpath("/da.txt"), WriteMode::Replace)
+            .unwrap();
+        w.write_all(b"neu").unwrap();
+        let mut asked = 0;
+        let result = w.commit_over(Some("\"abc\""), &mut || {
+            asked += 1;
+            Ok(())
+        });
+        // 412: the file has another revision by now. Nothing was replaced.
+        assert!(matches!(result.unwrap_err(), Error::Exists(_)));
+        assert_eq!(asked, 1);
+        let call = t.calls.lock().unwrap()[0].clone();
+        assert_eq!(call.method, "PUT");
+        assert!(call
+            .headers
+            .iter()
+            .any(|(k, val)| k == "If-Match" && val == "\"abc\""));
+        // A file that already differs is not even sent.
+        let (v, t) = vfs_t(vec![]);
+        let mut w = v
+            .create_write(&vpath("/da.txt"), WriteMode::Replace)
+            .unwrap();
+        let refused = w.commit_over(Some("\"abc\""), &mut || {
+            Err(Error::Exists("/da.txt".into()))
+        });
+        assert!(matches!(refused.unwrap_err(), Error::Exists(_)));
+        assert!(t.calls.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub(super) struct Stamp {
     modified: Option<std::time::SystemTime>,
     link: Option<String>,
     local: Option<(u64, u64, i64, i64)>,
+    /// `Vfs::revision` of the target of a replace, where the server names one.
+    revision: Option<String>,
 }
 
 fn metadata(path: &Path) -> Result<std::fs::Metadata> {
@@ -44,6 +46,7 @@ impl Stamp {
             modified: entry.modified,
             link: entry.link_target.clone(),
             local,
+            revision: None,
         })
     }
 
@@ -53,7 +56,29 @@ impl Stamp {
 
     // Only successful operations in this job can account for a new ctime.
     pub(super) fn matches(&self, vfs: &dyn Vfs, path: &VPath, touched: &Touched) -> bool {
-        let Some(mut now) = stamp(vfs, path) else {
+        self.same(stamp(vfs, path), touched)
+    }
+
+    /// `matches` for the file a reviewed replace may take away.
+    fn is_target(&self, vfs: &dyn Vfs, path: &VPath, touched: &Touched) -> bool {
+        self.same(target_stamp(vfs, path), touched)
+    }
+
+    /// `Exists` unless the file of the plan still lies at `path`.
+    pub(super) fn unchanged_target(&self, vfs: &dyn Vfs, path: &VPath) -> Result<()> {
+        if self.is_target(vfs, path, &Touched::new()) {
+            Ok(())
+        } else {
+            Err(Error::Exists(path.path().to_path_buf()))
+        }
+    }
+
+    pub(super) fn revision(&self) -> Option<&str> {
+        self.revision.as_deref()
+    }
+
+    fn same(&self, now: Option<Self>, touched: &Touched) -> bool {
+        let Some(mut now) = now else {
             return false;
         };
         if let Some(inode) = self.inode() {
@@ -103,6 +128,20 @@ fn read_stamp(vfs: &dyn Vfs, path: &VPath) -> Result<Stamp> {
         ));
     }
     Stamp::from_entry(path, &entry)
+}
+
+/// What a reviewed replace may take away: read past every cache, with the revision where the
+/// server names one, and locally a regular file. `None`: nothing to recognise again later.
+fn target_stamp(vfs: &dyn Vfs, path: &VPath) -> Option<Stamp> {
+    let entry = vfs.stat_fresh(path).ok().filter(|e| e.error.is_none())?;
+    // Locally a pipe, a socket and a device are listed as files too.
+    if path.scheme() == Scheme::Local && !metadata(path.path()).ok()?.is_file() {
+        return None;
+    }
+    let mut stamp = Stamp::from_entry(path, &entry).ok()?;
+    // An error: the server has revisions but vouches for none here, so nothing is replaced.
+    stamp.revision = vfs.revision(path).ok()?;
+    Some(stamp)
 }
 
 fn marked(vfs: &dyn Vfs, dir: &VPath, set: &ExclusionSet, root: &ScanRoot) -> bool {
@@ -556,7 +595,7 @@ impl Plan {
                 .destination
                 .join(&row.name)
                 .ok()
-                .and_then(|path| stamp(dv, &path));
+                .and_then(|path| target_stamp(dv, &path));
         }
     }
 
@@ -784,7 +823,7 @@ impl Plan {
             };
             // A row to replace needs the very file of the plan; any other needs a free name.
             let target_unchanged = || match &row.target {
-                Some(seen) if row.replace => seen.matches(dv, &dst, &touched),
+                Some(seen) if row.replace => seen.is_target(dv, &dst, &touched),
                 _ => matches!(dv.stat(&dst), Err(Error::NotFound(_))),
             };
             let expected = row.replace.then_some("targetExists");
@@ -1211,6 +1250,48 @@ mod tests {
             fs::read_to_string(root.join("out/a")).unwrap(),
             "edited during copy"
         );
+    }
+
+    #[test]
+    fn a_target_changed_while_the_copy_is_written_out_is_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "new").unwrap();
+        fs::write(root.join("out/a"), "old").unwrap();
+        let mut p = plan(root, &["a"], "out", false);
+        assert!(p.overwrite(&[0]) && p.select(&[0]));
+        crate::vfs::AFTER_SYNC.set(Some(|target| {
+            fs::write(target, "edited during sync").unwrap()
+        }));
+        let report = run(&p);
+        crate::vfs::AFTER_SYNC.set(None);
+        assert_eq!(report.warnings[0].1, "targetChanged");
+        assert_eq!(
+            fs::read_to_string(root.join("out/a")).unwrap(),
+            "edited during sync"
+        );
+        assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn pipes_and_sockets_are_never_replaced() {
+        use rustix::fs::{mknodat, FileType, Mode, CWD};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        for name in ["pipe", "socket"] {
+            fs::write(root.join(name), "new").unwrap();
+        }
+        let mode = Mode::from_raw_mode(0o600);
+        mknodat(CWD, root.join("out/pipe"), FileType::Fifo, mode, 0).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(root.join("out/socket")).unwrap();
+        let mut p = plan(root, &["pipe", "socket"], "out", false);
+        for (i, row) in p.rows.iter().enumerate() {
+            assert_eq!(row.conflict, Some("targetExists"), "{i}");
+            assert!(!row.replaceable, "{i}");
+        }
+        assert!(!p.overwrite(&[0]) && !p.overwrite(&[1]));
     }
 
     #[test]
