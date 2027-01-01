@@ -1976,7 +1976,7 @@ const de = {
   "plan.row.reset": "Zurücksetzen",
   "plan.row.exclude": "Diese Zeile abwählen",
   "plan.row.overwrite": "Überschreiben",
-  "plan.row.keepTarget": "Nicht überschreiben",
+  "plan.row.keepTarget": "Behalten",
   "plan.row.label": "{action} {source} → {target}, {size}, {status}, {selection}",
   "plan.status.blocked": "Wird nicht ausgeführt: {reason}",
   "plan.status.changed": "Geändert",

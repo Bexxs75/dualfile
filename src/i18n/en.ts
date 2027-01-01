@@ -1979,7 +1979,7 @@ const en: Record<keyof typeof de, string> = {
   "plan.row.reset": "Reset",
   "plan.row.exclude": "Exclude this row",
   "plan.row.overwrite": "Overwrite",
-  "plan.row.keepTarget": "Do not overwrite",
+  "plan.row.keepTarget": "Keep old",
   "plan.row.label": "{action} {source} → {target}, {size}, {status}, {selection}",
   "plan.status.blocked": "Will not run: {reason}",
   "plan.status.changed": "Edited",

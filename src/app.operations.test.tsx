@@ -31,7 +31,7 @@ describe("F5 / F6 Kopieren und Verschieben", () => {
     const button = await screen.findByRole("button", { name: "Überschreiben" });
     expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(21);
     await app.user.click(button);
-    expect(screen.getByRole("button", { name: "Nicht überschreiben" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Behalten" })).toBeInTheDocument();
     await app.user.click(within(app.alertDialog()).getByRole("button", { name: "Kopieren: 1" }));
     await app.runJobs();
     expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(1200);

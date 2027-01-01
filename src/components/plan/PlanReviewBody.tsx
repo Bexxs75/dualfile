@@ -67,12 +67,13 @@ const ReviewRow = memo(function ReviewRow({
         aria-label={tr("plan.row.edit")} title={tr("plan.row.edit")} onClick={() => edit(row)}>✎</button>}{target}</div>
       <div role="gridcell">{size}</div>
       <div role="gridcell" title={status}>
+        {/* First in the cell: behind a long status it would be cut off. */}
+        {row.replaceable && overwrite ? <button type="button" tabIndex={-1} className="tb small" onClick={event => { event.stopPropagation(); overwrite(row.id); }}>
+          {tr(row.action === "replace" ? "plan.row.keepTarget" : "plan.row.overwrite")}</button> : null}
         {conflict ? <span className="field-error"><span aria-hidden="true">⚠ </span>{status}</span> : row.unassigned ? <span><span aria-hidden="true">– </span>{status}</span> : status}
         {row.changed && reset ? <button type="button" tabIndex={-1} className="tb small" onClick={() => reset(row.id)}>{tr("plan.row.reset")}</button> : null}
         {row.keeperEligible && keeper ? <button type="button" tabIndex={-1} className="tb small" onClick={() => keeper(row.id)}>{tr("plan.keeper.make")}</button> : null}
         {row.blocked?.code === "nameDuplicate" && exclude && !deselected ? <button type="button" tabIndex={-1} className="tb small" onClick={() => exclude(row.id)}>{tr("plan.row.exclude")}</button> : null}
-        {row.replaceable && overwrite ? <button type="button" tabIndex={-1} className="tb small" onClick={event => { event.stopPropagation(); overwrite(row.id); }}>
-          {tr(row.action === "replace" ? "plan.row.keepTarget" : "plan.row.overwrite")}</button> : null}
       </div>
     </div>
   );
