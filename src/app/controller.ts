@@ -1232,11 +1232,11 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     dispatch({ type: "drag", drag: null });
     if (target) void dropPaths(event.paths, target.folder?.path ?? activeTabOf(get(), target.w).path);
   }
-  async function startTransfer(plan: OperationPlan, token: string, indices: number[]) {
+  async function startTransfer(plan: OperationPlan, token: string, indices: number[], overwrite: number[] = []) {
     const id = plan.kind === "move" ? plan.clipboardId : undefined;
     if (id) moving.add(id);
     try {
-      const job = await api.runTransfer(token, indices);
+      const job = await api.runTransfer(token, indices, overwrite);
       trackSources(job, indices.map(i => plan.sources[i]!), id);
       return job;
     } catch (error) {
@@ -1245,7 +1245,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
   }
 
-  async function runReviewedTransfer(plan: OperationPlan, token: string, indices: number[]): Promise<number | null> {
+  async function runReviewedTransfer(plan: OperationPlan, token: string, indices: number[], overwrite: number[] = []): Promise<number | null> {
     const dialog = get().dialog;
     if (dialog?.kind !== "transfer" || dialog.plan !== plan || !confirmTargets(dialog)) return null;
     if (unmountedPlace(plan.destination) || readOnlyPlace(plan.destination)) {
@@ -1254,7 +1254,7 @@ export function createController(api: DualfileApi, store: AppStore, options: Con
     }
     await flushExclusions();
     if (get().dialog !== dialog || !confirmTargets(dialog)) return null;
-    const id = await startTransfer(plan, token, indices);
+    const id = await startTransfer(plan, token, indices, overwrite);
     dispatch({ type: "jobKind", id, kind: plan.kind, destination: plan.destination });
     return id;
   }

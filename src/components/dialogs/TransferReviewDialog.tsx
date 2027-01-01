@@ -15,22 +15,25 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
   const always = useAppState(s => s.settings.transferReview === "always");
   const [preview, setPreview] = useState<TransferPreview>(initial ?? { token: "", rows: [] });
   const [off, setOff] = useState(new Set<string>());
+  const [replaced, setReplaced] = useState(new Set<string>());
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string>();
   const rows = preview.rows.map((row, i): PlanRow => {
     const id = String(i);
     const source = plan.sources[i]!;
     const target = joinPath(plan.destination, row.name);
+    const replace = !!row.replaceable && replaced.has(id);
+    const conflict = replace ? null : row.conflict;
     return {
-      id, action: plan.kind, label: source, source, sourcePath: source, target, targetPath: target,
+      id, action: replace ? "replace" : plan.kind, replaceable: row.replaceable, label: source, source, sourcePath: source, target, targetPath: target,
       editName: row.name, previewAllowed: false, editable: !editing, changed: row.name !== plan.sourceNames[i],
-      size: row.size ?? undefined, kind: row.kind, danger: false, required: false,
-      blocked: row.conflict ? { code: row.conflict } : null,
-      note: row.conflict ? undefined : off.has(id) ? tr("plan.filter.deselected") : tr(`plan.transfer.${plan.kind}`),
+      size: row.size ?? undefined, kind: row.kind, danger: replace, required: false,
+      blocked: conflict ? { code: conflict } : null,
+      note: conflict ? undefined : off.has(id) ? tr("plan.filter.deselected") : tr(`plan.transfer.${replace ? "replace" : plan.kind}`),
     };
   });
 
-  const { size, fits } = transferSpace(preview, off);
+  const { size, fits } = transferSpace(preview, off, replaced);
   const space = preview.available == null ? ""
     : tr("sort.space", { size: formatBytes(size, language), free: formatBytes(preview.available, language) });
 
@@ -40,6 +43,8 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
     try {
       await controller.flushExclusions();
       setPreview(await controller.api.editTransfer(preview.token, Number(id), value));
+      // A new name is a new target: the choice to replace does not carry over.
+      setReplaced(before => new Set([...before].filter(other => other !== id)));
     } catch (failure) {
       setError(controller.describeError(failure));
     } finally {
@@ -47,13 +52,25 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
     }
   }
 
+  function toggleReplace(id: string) {
+    const toggle = (before: Set<string>) => {
+      const next = new Set(before);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    };
+    setReplaced(toggle);
+    // A row chosen for replacing is also chosen for running.
+    setOff(before => new Set([...before].filter(other => other !== id)));
+  }
+
   return <PlanReviewDialog kind={plan.kind} rows={rows} deselected={off} onSelection={setOff}
     loading={!initial || editing ? tr("plan.conflict.pending") : undefined} error={error ?? (fits ? undefined : tr("error.noSpace"))}
     notice={initial ? [tr("plan.transfer.notice"), space].filter(Boolean).join(" · ") : undefined} limit={!!initial && rows.length < plan.sources.length}
-    onClose={() => controller.closeDialog()} onEdit={edit} onReset={id => void edit(id, plan.sourceNames[Number(id)]!)}
+    onClose={() => controller.closeDialog()} onEdit={edit} onOverwrite={toggleReplace} onReset={id => void edit(id, plan.sourceNames[Number(id)]!)}
     onRun={async (selected, attempt) => {
       if (!attempt.beginJob()) return null;
-      const id = await controller.runReviewedTransfer(plan, preview.token, selected.map(row => Number(row.id)));
+      const id = await controller.runReviewedTransfer(plan, preview.token, selected.map(row => Number(row.id)),
+        selected.filter(row => row.action === "replace").map(row => Number(row.id)));
       if (id === null) return null;
       attempt.started(id);
       const status = await controller.waitForJob(id);

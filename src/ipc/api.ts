@@ -169,7 +169,7 @@ export interface DualfileApi extends SystemApi {
   checkSearchSources(sources: string[], search: import("./types").SearchSources): Promise<void>;
   planTransfer(sources: string[], destination: string, moving: boolean, search?: import("./types").SearchSources): Promise<import("./types").TransferPreview>;
   editTransfer(token: string, index: number, name: string): Promise<import("./types").TransferPreview>;
-  runTransfer(token: string, indices: number[]): Promise<number>;
+  runTransfer(token: string, indices: number[], overwrite?: number[]): Promise<number>;
   copy(sources: string[], destination: string, newFolder?: string, search?: import("./types").SearchSources): Promise<number>; // Auftragsnummer
   /** „Hier duplizieren“: legt je Quelle eine Kopie im selben Ordner unter freiem Namen an (`name_copy`, `name_copy2`, …), ohne Rückfrage. */
   duplicate(sources: string[]): Promise<number>;

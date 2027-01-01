@@ -111,7 +111,7 @@ fn marked(vfs: &dyn Vfs, dir: &VPath, set: &ExclusionSet, root: &ScanRoot) -> bo
     })
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct Row {
     #[serde(skip)]
     pub source: VPath,
@@ -121,6 +121,13 @@ pub struct Row {
     protected: bool,
     #[serde(skip)]
     observed: Option<&'static str>,
+    /// What lay at the target when it was checked; only that file may be replaced.
+    #[serde(skip)]
+    target: Option<Stamp>,
+    /// Chosen in the plan dialog: replace the file at the target.
+    #[serde(skip)]
+    replace: bool,
+    pub replaceable: bool,
     pub name: String,
     pub size: Option<u64>,
     pub kind: &'static str,
@@ -128,6 +135,13 @@ pub struct Row {
     /// False only if this row is certain to be renamed in place.
     #[serde(rename = "needsSpace")]
     pub needs_space: bool,
+}
+
+struct Replace;
+impl ConflictResolver for Replace {
+    fn resolve(&self, _: &Conflict) -> Resolution {
+        Resolution::Overwrite
+    }
 }
 
 #[cfg(test)]
@@ -422,9 +436,12 @@ impl Plan {
                 size,
                 kind,
                 observed: None,
+                target: None,
+                replace: false,
+                replaceable: false,
                 conflict: None,
             };
-            row.observed = plan.check(&row, dv, &set);
+            plan.observe(&mut row, dv, &set);
             plan.rows.push(row);
         }
         plan.summarize();
@@ -474,7 +491,9 @@ impl Plan {
             let protected =
                 target_blocked || self.search_excluded(row, sv, &set, settings, &job, &mut cache);
             self.rows[i].protected = protected;
-            self.rows[i].observed = self.check(&self.rows[i], dv, &set);
+            let mut row = self.rows[i].clone();
+            self.observe(&mut row, dv, &set);
+            self.rows[i] = row;
         }
         self.summarize();
         true
@@ -521,9 +540,23 @@ impl Plan {
         }
         row.name = name;
         let set = ExclusionSet::compile(settings, &self.roots).0;
-        self.rows[index].observed = self.check(&self.rows[index], dv, &set);
+        let mut row = self.rows[index].clone();
+        self.observe(&mut row, dv, &set);
+        self.rows[index] = row;
         self.summarize();
         true
+    }
+
+    fn observe(&self, row: &mut Row, dv: &dyn Vfs, set: &ExclusionSet) {
+        row.observed = self.check(row, dv, set);
+        row.target = None;
+        if row.observed == Some("targetExists") {
+            row.target = self
+                .destination
+                .join(&row.name)
+                .ok()
+                .and_then(|path| stamp(dv, &path));
+        }
     }
 
     fn summarize(&mut self) {
@@ -540,6 +573,12 @@ impl Plan {
             {
                 row.conflict = Some("noSpace");
             }
+            row.replaceable = row.conflict == Some("targetExists")
+                && row.kind == "file"
+                && row
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| t.kind == EntryKind::File);
         }
     }
 
@@ -608,6 +647,21 @@ impl Plan {
             Err(Error::NotFound(_)) => None,
             Err(_) => Some("targetUnverified"),
         }
+    }
+
+    /// Lets these rows replace the file that is already there. Call before `select`.
+    pub fn overwrite(&mut self, indices: &[usize]) -> bool {
+        if indices
+            .iter()
+            .any(|&i| !self.rows.get(i).is_some_and(|r| r.replaceable))
+        {
+            return false;
+        }
+        for &i in indices {
+            self.rows[i].replace = true;
+            self.rows[i].conflict = None;
+        }
+        true
     }
 
     pub fn select(&mut self, indices: &[usize]) -> bool {
@@ -716,7 +770,17 @@ impl Plan {
                 skip(&mut report, "sourceChanged");
                 continue;
             }
-            if let Some(reason) = self.check(row, dv, &set) {
+            let Ok(dst) = self.destination.join(&row.name) else {
+                skip(&mut report, "nameInvalid");
+                continue;
+            };
+            // A row to replace needs the very file of the plan; any other needs a free name.
+            let target_unchanged = || match &row.target {
+                Some(seen) if row.replace => seen.matches(dv, &dst, &touched),
+                _ => matches!(dv.stat(&dst), Err(Error::NotFound(_))),
+            };
+            let expected = row.replace.then_some("targetExists");
+            if let Some(reason) = self.check(row, dv, &set).filter(|r| Some(*r) != expected) {
                 skip(
                     &mut report,
                     if reason == "targetExists" {
@@ -727,10 +791,6 @@ impl Plan {
                 );
                 continue;
             }
-            let Ok(dst) = self.destination.join(&row.name) else {
-                skip(&mut report, "nameInvalid");
-                continue;
-            };
             let scan = if row.kind == "dir" {
                 scan_names_inner(
                     sv,
@@ -755,12 +815,14 @@ impl Plan {
                 skip(&mut report, "sourceChanged");
                 continue;
             }
-            if !self.parent_matches(dv) || !matches!(dv.stat(&dst), Err(Error::NotFound(_))) {
+            if !self.parent_matches(dv) || !target_unchanged() {
                 skip(&mut report, "targetChanged");
                 continue;
             }
             // Preserve local file identity and permissions on a same-device move.
+            // A row to replace takes the copy path, which checks for the same file on both sides.
             if self.moving
+                && !row.replace
                 && verify == VerifyMode::Off
                 && sv.is_local()
                 && dv.is_local()
@@ -796,8 +858,13 @@ impl Plan {
                 continue;
             }
             let mut part = OpReport::default();
-            let checked = job.with_checked_names(scan);
-            copy_one(sv, src, dv, &dst, None, &checked, &mut part);
+            let mut checked = job.with_checked_names(scan);
+            checked.replacing = row.replace.then(|| dst.clone());
+            let resolver: Option<&dyn ConflictResolver> =
+                row.replace.then_some(&Replace as &dyn ConflictResolver);
+            copy_one(sv, src, dv, &dst, resolver, &checked, &mut part);
+            // Undo must know: the old file is gone.
+            report.replaced |= part.replaced;
             let mut removing = false;
             if self.moving
                 && !part.cancelled
@@ -1066,6 +1133,59 @@ mod tests {
             change(&mut other);
             assert!(!other.matches(&LocalVfs, &path, &touched));
         }
+    }
+
+    #[test]
+    fn an_existing_file_is_replaced_only_when_asked() {
+        for moving in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            fs::create_dir(root.join("out")).unwrap();
+            fs::write(root.join("a"), "new").unwrap();
+            fs::write(root.join("out/a"), "old content").unwrap();
+            let mut p = plan(root, &["a"], "out", moving);
+            assert!(p.rows[0].replaceable && !p.select(&[0]));
+            assert!(p.overwrite(&[0]) && p.select(&[0]));
+            let report = run(&p);
+            assert_eq!((report.done.len(), report.replaced), (1, true));
+            assert!(
+                report.created.is_empty(),
+                "undo must not delete the replaced name"
+            );
+            assert_eq!(fs::read_to_string(root.join("out/a")).unwrap(), "new");
+            assert_eq!(root.join("a").exists(), !moving);
+        }
+    }
+
+    #[test]
+    fn a_target_changed_after_the_plan_is_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("out")).unwrap();
+        fs::write(root.join("a"), "new").unwrap();
+        fs::write(root.join("out/a"), "old").unwrap();
+        let mut p = plan(root, &["a"], "out", false);
+        assert!(p.overwrite(&[0]) && p.select(&[0]));
+        fs::write(root.join("out/a"), "edited meanwhile").unwrap();
+        let report = run(&p);
+        assert_eq!(report.warnings[0].1, "targetChanged");
+        assert_eq!(
+            fs::read_to_string(root.join("out/a")).unwrap(),
+            "edited meanwhile"
+        );
+    }
+
+    #[test]
+    fn folders_are_never_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("out/d")).unwrap();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join("f"), "x").unwrap();
+        fs::create_dir(root.join("out/f")).unwrap();
+        let mut p = plan(root, &["d", "f"], "out", false);
+        assert!(!p.rows[0].replaceable && !p.rows[1].replaceable);
+        assert!(!p.overwrite(&[0]) && !p.overwrite(&[1]) && !p.overwrite(&[9]));
     }
 
     #[test]

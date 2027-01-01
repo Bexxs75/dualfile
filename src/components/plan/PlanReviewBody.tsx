@@ -21,12 +21,13 @@ interface ReviewProps {
   onReset?: (id: string) => void;
   onKeeper?: (id: string) => void;
   onExclude?: (id: string) => void;
+  onOverwrite?: (id: string) => void;
   gridLabel?: string;
   filters?: readonly PlanFilter[];
 }
 
 const ReviewRow = memo(function ReviewRow({
-  row, active, checked, deselected, id, index, height, edit, choose, select, reset, keeper, exclude,
+  row, active, checked, deselected, id, index, height, edit, choose, select, reset, keeper, exclude, overwrite,
 }: {
   row: PlanRow; active: boolean; checked: boolean; id: string; index: number; height: number;
   deselected: boolean;
@@ -36,6 +37,7 @@ const ReviewRow = memo(function ReviewRow({
   reset?: (id: string) => void;
   keeper?: (id: string) => void;
   exclude?: (id: string) => void;
+  overwrite?: (id: string) => void;
 }) {
   const tr = useT();
   const language = useLanguage();
@@ -69,6 +71,8 @@ const ReviewRow = memo(function ReviewRow({
         {row.changed && reset ? <button type="button" tabIndex={-1} className="tb small" onClick={() => reset(row.id)}>{tr("plan.row.reset")}</button> : null}
         {row.keeperEligible && keeper ? <button type="button" tabIndex={-1} className="tb small" onClick={() => keeper(row.id)}>{tr("plan.keeper.make")}</button> : null}
         {row.blocked?.code === "nameDuplicate" && exclude && !deselected ? <button type="button" tabIndex={-1} className="tb small" onClick={() => exclude(row.id)}>{tr("plan.row.exclude")}</button> : null}
+        {row.replaceable && overwrite ? <button type="button" tabIndex={-1} className="tb small" onClick={event => { event.stopPropagation(); overwrite(row.id); }}>
+          {tr(row.action === "replace" ? "plan.row.keepTarget" : "plan.row.overwrite")}</button> : null}
       </div>
     </div>
   );
@@ -118,6 +122,7 @@ export function PlanReviewBody(props: ReviewProps) {
   const reset = useCallback((id: string) => latest.current.onReset?.(id), []);
   const keeper = useCallback((id: string) => latest.current.onKeeper?.(id), []);
   const exclude = useCallback((id: string) => latest.current.onExclude?.(id), []);
+  const overwrite = useCallback((id: string) => latest.current.onOverwrite?.(id), []);
   const choose = useCallback((id: string) => {
     grid.current?.focus({ preventScroll: true });
     latest.current.onCurrent(id);
@@ -145,7 +150,8 @@ export function PlanReviewBody(props: ReviewProps) {
       onSelection(setAll(visible, deselected, !event.shiftKey));
     } else if (current && event.key === " ") {
       event.preventDefault();
-      if (current.blocked) setNotice(tr("plan.status.blocked", { reason: current.blocked.detail ?? tr(`plan.conflict.${current.blocked.code}`) }));
+      if (current.replaceable && props.onOverwrite) overwrite(current.id);
+      else if (current.blocked) setNotice(tr("plan.status.blocked", { reason: current.blocked.detail ?? tr(`plan.conflict.${current.blocked.code}`) }));
       else onSelection(toggle(current, deselected));
     } else if (current && (event.key === "Enter" || event.key === "F2")) {
       event.preventDefault();
@@ -198,7 +204,7 @@ export function PlanReviewBody(props: ReviewProps) {
                 const row = visible[i]!;
                 return <ReviewRow key={row.id} id={rowId(row.id)} row={row} index={i} height={height} edit={edit} choose={choose} select={select}
                   reset={props.onReset ? reset : undefined} keeper={onKeeper ? keeper : undefined}
-                  exclude={props.onExclude ? exclude : undefined} deselected={deselected.has(row.id)}
+                  exclude={props.onExclude ? exclude : undefined} overwrite={props.onOverwrite ? overwrite : undefined} deselected={deselected.has(row.id)}
                   active={i === index} checked={selectable(row) && !row.blocked && (row.required || !deselected.has(row.id))} />;
               })}
             </div>

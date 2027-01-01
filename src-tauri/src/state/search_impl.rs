@@ -286,7 +286,7 @@ mod tests {
                         .plan_transfer(&paths, &f.p("out"), true, Some(&search))
                         .unwrap();
                     f.state
-                        .run_transfer(plan["token"].as_str().unwrap(), &[0, 1])
+                        .run_transfer(plan["token"].as_str().unwrap(), &[0, 1], &[])
                         .unwrap()
                 }
                 _ => f.state.trash_checked(&paths, Some(&search)).unwrap(),
@@ -350,7 +350,7 @@ mod tests {
         let moved = f
             .finish(
                 f.state
-                    .run_transfer(preview["token"].as_str().unwrap(), &[0])
+                    .run_transfer(preview["token"].as_str().unwrap(), &[0], &[])
                     .unwrap(),
             )
             .report
@@ -522,7 +522,7 @@ mod tests {
         let index = paths.iter().position(|p| p.ends_with("b.txt")).unwrap();
         let job = f
             .state
-            .run_transfer(dto["token"].as_str().unwrap(), &[index])
+            .run_transfer(dto["token"].as_str().unwrap(), &[index], &[])
             .unwrap();
         let status = f.finish(job);
         let report = status.report.unwrap();
@@ -554,7 +554,7 @@ mod tests {
             .unwrap();
         let job = f
             .state
-            .run_transfer(dto["token"].as_str().unwrap(), &[0, 1])
+            .run_transfer(dto["token"].as_str().unwrap(), &[0, 1], &[])
             .unwrap();
         assert_eq!(f.finish(job).report.unwrap().done.len(), 2);
         assert_eq!(fs::read_to_string(f.p("out/hit-dir/x.txt")).unwrap(), "x");

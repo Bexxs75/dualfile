@@ -25,6 +25,7 @@ interface Props {
   onEdit?: (id: string, value: string) => void;
   onReset?: (id: string) => void;
   onExclude?: (id: string) => void;
+  onOverwrite?: (id: string) => void;
   onKeeper?: (id: string) => void;
   limit?: boolean;
   limitTime?: boolean;

@@ -94,6 +94,8 @@ pub struct JobHandle {
     verify: VerifyMode,
     error_resolver: Option<Arc<dyn ErrorResolver>>,
     reviewed: Option<NameProfile>,
+    /// The one existing file a reviewed plan may replace; every other one stays.
+    replacing: Option<VPath>,
     search_ids: Option<Arc<HashMap<VPath, String>>>,
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
     /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
@@ -115,6 +117,7 @@ impl JobHandle {
             verify: VerifyMode::Off,
             error_resolver: None,
             reviewed: None,
+            replacing: None,
             search_ids: None,
             checked_names: None,
             moving: false,
@@ -1266,7 +1269,7 @@ fn decide(
             return Err((dst.clone(), e));
         }
     };
-    if job.reviewed.is_some() {
+    if job.reviewed.is_some() && job.replacing.as_ref() != Some(dst) {
         report.skipped.push(src.clone());
         return Ok(None);
     }
@@ -1730,7 +1733,7 @@ fn copy_one_inner(
         source
     };
     let existing = dv.stat(&target).ok();
-    if job.reviewed.is_some() && existing.is_some() {
+    if job.reviewed.is_some() && existing.is_some() && job.replacing.as_ref() != Some(&target) {
         report.skipped.push(src.clone());
         return Ok(());
     }

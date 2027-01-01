@@ -1007,5 +1007,7 @@ export interface TransferPreview {
     /** False if the row is certain to be renamed in place. */
     needsSpace: boolean;
     conflict: import("../state/planReview").PlanConflictCode | null;
+    /** An existing file that may be replaced on request. */
+    replaceable?: boolean;
   }[];
 }
