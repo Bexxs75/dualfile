@@ -74,6 +74,8 @@ impl ErrorResolver for BridgeErrorResolver {
         let Some(rx) = self.bridge.open(id) else {
             return ErrorDecision::Abort;
         };
+        // The dialog only shows a general text, and a skipped item never reaches the job report.
+        log::warn!("Item error at {}: {error:?}", path.path().display());
         let (kind, message) = match error {
             Error::Disconnected => ("disconnected", "Die Verbindung zum Server ist abgebrochen."),
             Error::VerifyFailed => ("verifyFailed", "Die Prüfsumme stimmt nach dem Übertragen nicht überein"),
