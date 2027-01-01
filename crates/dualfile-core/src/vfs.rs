@@ -14,6 +14,8 @@ pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 thread_local! {
     static FORCE_LINK_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs with the target once the new content is safely on disk: "another program" acts.
+    pub(crate) static AFTER_SYNC: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     /// Runs between linking the new name and removing the old one.
     static AFTER_LINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
@@ -476,6 +478,19 @@ pub enum ReplaceMode {
 
 pub trait WriteFinish: Write + Send {
     fn commit(&mut self) -> Result<()>;
+    /// `commit` for a write that may take the place of one known file only. `unchanged` fails
+    /// with `Exists` once something else lies there. It is asked as late as the back end can:
+    /// after everything that takes time, right before the content gets its name. `revision` is
+    /// that file's `Vfs::revision`; only a back end that binds the replacement to it leaves no
+    /// gap between the question and the replacement. Default: asks, then commits.
+    fn commit_over(
+        &mut self,
+        _revision: Option<&str>,
+        unchanged: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        unchanged()?;
+        self.commit()
+    }
     /// The open local file behind this write, also after `commit`. Default: none, so a move
     /// keeps its source for lack of proof.
     fn handle(&self) -> Option<&File> {
@@ -925,22 +940,14 @@ impl std::io::Seek for LocalWrite {
 
 impl WriteFinish for LocalWrite {
     fn commit(&mut self) -> Result<()> {
-        if self.committed {
-            return Ok(());
-        }
-        if self.finalized {
-            return Err(Error::Io {
-                op: "Schreibvorgang abschließen",
-                path: self.target.clone(),
-                source: std::io::Error::other("Der Schreibvorgang wurde bereits beendet"),
-            });
-        }
-        let result = self.commit_inner();
-        if result.is_err() {
-            self.finalized = true;
-            self.discard();
-        }
-        result
+        self.finish(None)
+    }
+    fn commit_over(
+        &mut self,
+        _revision: Option<&str>,
+        unchanged: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        self.finish(Some(unchanged))
     }
     fn handle(&self) -> Option<&File> {
         self.file.as_ref()
@@ -999,11 +1006,33 @@ impl LocalWrite {
             let _ = remove_own(&self.temp, &file);
         }
     }
-    fn commit_inner(&mut self) -> Result<()> {
+    fn finish(&mut self, unchanged: Option<&mut dyn FnMut() -> Result<()>>) -> Result<()> {
+        if self.committed {
+            return Ok(());
+        }
+        if self.finalized {
+            return Err(Error::Io {
+                op: "Schreibvorgang abschließen",
+                path: self.target.clone(),
+                source: std::io::Error::other("Der Schreibvorgang wurde bereits beendet"),
+            });
+        }
+        let result = self.commit_inner(unchanged);
+        if result.is_err() {
+            self.finalized = true;
+            self.discard();
+        }
+        result
+    }
+    fn commit_inner(&mut self, unchanged: Option<&mut dyn FnMut() -> Result<()>>) -> Result<()> {
         self.sealed = true;
         if let Some(file) = &self.file {
             file.sync_all()
                 .map_err(|e| from_io("Datei sichern", &self.temp, e))?;
+            #[cfg(test)]
+            if let Some(hook) = AFTER_SYNC.get() {
+                hook(&self.target);
+            }
             #[cfg(unix)]
             if !self.own_mode {
                 use std::os::unix::fs::PermissionsExt;
@@ -1021,6 +1050,11 @@ impl LocalWrite {
         let file = self.file.as_ref().ok_or(Error::Disconnected)?;
         if !names(&self.temp, file) {
             return Err(Error::ChangedSincePlan(self.temp.clone()));
+        }
+        // Asked only now: writing the content out can take long. The rename itself cannot be
+        // bound to the answer, so the moment between the two remains.
+        if let Some(unchanged) = unchanged {
+            unchanged()?;
         }
         if self.mode == WriteMode::Replace {
             fs::rename(&self.temp, &self.target)

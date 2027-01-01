@@ -209,3 +209,20 @@ test("temporary thumbnail unavailability has a neutral preview message", async (
   await waitFor(() => expect(pane).toHaveTextContent(/Preview temporarily unavailable|Vorschau gerade nicht verfügbar/));
   expect(pane).not.toHaveTextContent(/location|\(Ort\)/);
 });
+
+test("a held Space key approves one overwrite only", () => {
+  const onOverwrite = vi.fn();
+  const rows = ["a", "b"].map(id => row(id, { replaceable: true, blocked: { code: "targetExists" } }));
+  const view = render(<RuntimeProvider runtime={createRuntime(createMockApi())}>
+    <PlanReviewBody rows={rows} current="a" onCurrent={() => {}} deselected={new Set()} onSelection={() => {}} onOverwrite={onOverwrite} />
+  </RuntimeProvider>);
+  const grid = within(view.container).getByRole("grid");
+  grid.focus();
+  fireEvent.keyDown(grid, { key: " " });
+  fireEvent.keyDown(grid, { key: " ", repeat: true });
+  fireEvent.keyDown(grid, { key: " ", repeat: true });
+  expect(onOverwrite.mock.calls).toEqual([["a"]]);
+  fireEvent.keyUp(grid, { key: " " });
+  fireEvent.keyDown(grid, { key: " " });
+  expect(onOverwrite).toHaveBeenCalledTimes(2);
+});

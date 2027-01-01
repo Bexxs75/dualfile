@@ -2233,15 +2233,18 @@ fn copy_file(
     // Likewise the permissions: the content must not be more open under its name than the source.
     // If that fails, they are tried again below, which leaves a warning.
     let own_mode = dv.is_local() && source_mode.is_some_and(|mode| output.set_mode(mode).is_ok());
-    // A reviewed replace may take only the file of the plan, also after a long copy.
-    if job.replacing.as_ref().is_some_and(|(path, seen)| {
-        path == target && !seen.matches(dv, target, &Default::default())
-    }) {
-        return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
-    }
-    if let Err(e) = output.commit() {
+    // A reviewed replace may take only the file of the plan, also after a long copy. The
+    // writer asks once more, as late as it can.
+    let replacing = job.replacing.as_ref().filter(|(path, _)| path == target);
+    let committed = match replacing {
+        Some((_, seen)) => {
+            output.commit_over(seen.revision(), &mut || seen.unchanged_target(dv, target))
+        }
+        None => output.commit(),
+    };
+    if let Err(e) = committed {
         drop(output);
-        if matches!(e, Error::Exists(_)) && retries < 5 {
+        if matches!(e, Error::Exists(_)) && replacing.is_none() && retries < 5 {
             copy_one_attempt(
                 sv,
                 origin,

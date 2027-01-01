@@ -151,7 +151,8 @@ export function PlanReviewBody(props: ReviewProps) {
       onSelection(setAll(visible, deselected, !event.shiftKey));
     } else if (current && event.key === " ") {
       event.preventDefault();
-      if (current.replaceable && props.onOverwrite) overwrite(current.id);
+      // A held key must not approve the rows that move up into its place.
+      if (current.replaceable && props.onOverwrite) { if (!event.repeat) overwrite(current.id); }
       else if (current.blocked) setNotice(tr("plan.status.blocked", { reason: current.blocked.detail ?? tr(`plan.conflict.${current.blocked.code}`) }));
       else onSelection(toggle(current, deselected));
     } else if (current && (event.key === "Enter" || event.key === "F2")) {

@@ -80,3 +80,11 @@ test("same-drive moves count towards selected bytes without requiring free space
   expect(transferSpace(preview, new Set(["1"]))).toEqual({ size: 3, fits: true });
   expect(transferSpace(preview)).toEqual({ size: 6, fits: false });
 });
+
+test("a choice to replace counts only while the row can still be replaced", () => {
+  const blocked = { name: "a", kind: "file" as const, size: 3, needsSpace: true, conflict: "targetExists" as const };
+  const preview = { token: "t", available: 4, rows: [{ ...blocked, replaceable: true }, { ...blocked, replaceable: false }] };
+  expect(transferSpace(preview, undefined, new Set(["0"]))).toEqual({ size: 3, fits: true });
+  // Another row took the name of row 1 after it was chosen: its bytes must not block the rest.
+  expect(transferSpace(preview, undefined, new Set(["0", "1"]))).toEqual({ size: 3, fits: true });
+});

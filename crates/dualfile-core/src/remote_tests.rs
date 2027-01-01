@@ -1437,6 +1437,9 @@ struct DirServer {
     after_read: Option<Meddle>,
     /// Paths asked for past every cache.
     asked: Mutex<Vec<String>>,
+    /// `stat` keeps answering with its first look at a path, as a cached listing does.
+    caching: bool,
+    cache: Mutex<HashMap<String, Entry>>,
 }
 
 impl DirServer {
@@ -1454,6 +1457,8 @@ impl DirServer {
             own: Mutex::default(),
             after_read: None,
             asked: Mutex::default(),
+            caching: false,
+            cache: Mutex::default(),
         }
     }
     fn vp(&self, path: &str) -> VPath {
@@ -1466,6 +1471,26 @@ impl DirServer {
     }
     fn real(&self, p: &VPath) -> std::path::PathBuf {
         self.root.join(p.path().strip_prefix("/").unwrap())
+    }
+    fn look(&self, p: &VPath) -> Result<Entry> {
+        if p.path().to_string_lossy().contains("dualfile-probe-") {
+            if let Some(act) = &self.on_probe {
+                act(&self.real(p));
+            }
+            let foreign = self.own_only && !self.own.lock().unwrap().contains(&self.real(p));
+            if self.stale || foreign {
+                return Err(Error::NotFound(p.path().into()));
+            }
+        }
+        let meta = std::fs::symlink_metadata(self.real(p)).map_err(|e| Self::fail(p, e))?;
+        let mut entry = Self::entry(p.path().file_name().unwrap_or_default(), &meta);
+        if entry.kind == EntryKind::File {
+            let look = self
+                .looks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            entry.size += u64::from(self.wrong_size == Some(look));
+        }
+        Ok(entry)
     }
     fn fail(p: &VPath, error: std::io::Error) -> Error {
         crate::error::from_io("Server", p.path(), error)
@@ -1541,29 +1566,21 @@ impl Vfs for DirServer {
         Ok(entries)
     }
     fn stat(&self, p: &VPath) -> Result<Entry> {
-        if p.path().to_string_lossy().contains("dualfile-probe-") {
-            if let Some(act) = &self.on_probe {
-                act(&self.real(p));
-            }
-            let foreign = self.own_only && !self.own.lock().unwrap().contains(&self.real(p));
-            if self.stale || foreign {
-                return Err(Error::NotFound(p.path().into()));
-            }
+        if !self.caching {
+            return self.look(p);
         }
-        let meta = std::fs::symlink_metadata(self.real(p)).map_err(|e| Self::fail(p, e))?;
-        let mut entry = Self::entry(p.path().file_name().unwrap_or_default(), &meta);
-        if entry.kind == EntryKind::File {
-            let look = self
-                .looks
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            entry.size += u64::from(self.wrong_size == Some(look));
+        let key = p.path().to_string_lossy().into_owned();
+        if let Some(entry) = self.cache.lock().unwrap().get(&key) {
+            return Ok(entry.clone());
         }
+        let entry = self.look(p)?;
+        self.cache.lock().unwrap().insert(key, entry.clone());
         Ok(entry)
     }
     fn stat_fresh(&self, p: &VPath) -> Result<Entry> {
         let path = p.path().to_string_lossy().into_owned();
         self.asked.lock().unwrap().push(path);
-        self.stat(p)
+        self.look(p)
     }
     fn open_read(&self, p: &VPath) -> Result<Box<dyn Read + Send>> {
         let helper = p.path().to_string_lossy().contains("dualfile-probe-");
@@ -2469,4 +2486,64 @@ fn checked_names_do_not_hide_a_nested_copy() {
         assert!(s.local("data/f.txt").exists());
         assert!(s.local("data/sub/g.txt").exists());
     }
+}
+
+fn reviewed(source: &DirServer, target: &DirServer) -> ops::transfer::Plan {
+    use crate::exclude::ScanRoot;
+    let roots = ["/from", "/to"].map(|dir| ScanRoot::local(std::path::Path::new(dir)));
+    ops::transfer::Plan::new(
+        source,
+        target,
+        &[source.vp("/from/f.txt")],
+        target.vp("/to"),
+        false,
+        ops::VerifyMode::Off,
+        crate::names::NameProfile::Standard,
+        (&Default::default(), roots),
+    )
+}
+
+fn from_and_to(tmp: &tempfile::TempDir) -> std::path::PathBuf {
+    for (dir, content) in [("from", "new"), ("to", "old")] {
+        std::fs::create_dir(tmp.path().join(dir)).unwrap();
+        std::fs::write(tmp.path().join(dir).join("f.txt"), content).unwrap();
+    }
+    tmp.path().join("to/f.txt")
+}
+
+/// A listing the server connection still has in its cache must not vouch for the file that
+/// a reviewed replace takes away.
+#[test]
+fn a_reviewed_replace_asks_past_the_cache() {
+    let tmp = local_dir();
+    let there = from_and_to(&tmp);
+    let source = DirServer::new(Scheme::Ftp, "a", tmp.path(), false);
+    let mut target = DirServer::new(Scheme::Ftp, "b", tmp.path(), false);
+    target.caching = true;
+    let mut plan = reviewed(&source, &target);
+    assert!(plan.overwrite(&[0]) && plan.select(&[0]));
+    std::fs::write(&there, "from another client").unwrap();
+    let report = plan.run(&source, &target, &Default::default(), &JobHandle::silent());
+    assert_eq!(report.warnings[0].1, "targetChanged");
+    assert_eq!(std::fs::read(&there).unwrap(), b"from another client");
+}
+
+/// WebDAV shows no time: a file of the same size is told apart by its revision only.
+#[test]
+fn a_reviewed_replace_keeps_another_revision_on_webdav() {
+    let tmp = local_dir();
+    let there = from_and_to(&tmp);
+    let source = DirServer::new(Scheme::Webdav, "a", tmp.path(), false);
+    let target = DirServer::new(Scheme::Webdav, "b", tmp.path(), false);
+    let mut plan = reviewed(&source, &target);
+    assert!(plan.overwrite(&[0]) && plan.select(&[0]));
+    // Same size and time, another file. The old one keeps its inode, so the new one differs.
+    let time = std::fs::metadata(&there).unwrap().modified().unwrap();
+    std::fs::rename(&there, tmp.path().join("kept")).unwrap();
+    std::fs::write(&there, "NEW").unwrap();
+    let file = std::fs::File::options().write(true).open(&there).unwrap();
+    file.set_modified(time).unwrap();
+    let report = plan.run(&source, &target, &Default::default(), &JobHandle::silent());
+    assert_eq!(report.warnings[0].1, "targetChanged");
+    assert_eq!(std::fs::read(&there).unwrap(), b"NEW");
 }
