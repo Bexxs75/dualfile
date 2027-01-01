@@ -9,7 +9,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     de: {
       new: [
         "Per USB angeschlossene Smartphones stehen jetzt in der Seitenleiste unter „Geräte“. Ein Klick öffnet sie, das Kontextmenü hängt sie aus. Dafür werden die Pakete gvfs und gvfs-mtp gebraucht.",
-        "KDE: Lässt sich ein Telefon nicht öffnen, weist Dualfile darauf hin, dass KDE es vermutlich belegt. Die Abhilfe steht im Wiki.",
+        "KDE: Hält KDE das Telefon belegt, kann Dualfile es auf Knopfdruck freigeben und öffnen.",
       ],
       improved: [],
       fixed: [],
@@ -17,7 +17,7 @@ export const releaseNotes: Record<string, ReleaseNote> = {
     en: {
       new: [
         "Smartphones connected by USB now show up under Devices in the sidebar. Click to open one, use the context menu to unmount it. This needs the gvfs and gvfs-mtp packages.",
-        "KDE: if a phone cannot be opened, Dualfile tells you that KDE is probably holding it. The wiki explains what to do.",
+        "KDE: if KDE is holding the phone, Dualfile can free and open it at the press of a button.",
       ],
       improved: [],
       fixed: [],

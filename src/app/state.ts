@@ -49,7 +49,7 @@ export function holdsContentKinds(dialog: Dialog | null): boolean {
 }
 
 export type Dialog =
-  | { kind: "placeConfirm"; action: "mount" | "unmount" | "eject" | "powerOff" | "emptyTrash"; busy?: boolean; key?: string }
+  | { kind: "placeConfirm"; action: "mount" | "unmount" | "eject" | "powerOff" | "emptyTrash" | "releasePhone"; busy?: boolean; key?: string; target?: "active" | "other" | "tab" }
   | { kind: "trashConfirm"; paths: string[]; search?: boolean }
   | { kind: "trashPurge"; items: { id: string; name: string }[] }
   | { kind: "placeProperties"; key: string }

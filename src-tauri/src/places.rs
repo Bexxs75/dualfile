@@ -469,6 +469,7 @@ fn drop_stale_phones(mounts: &mut Vec<NetworkMount>) {
 }
 /// Prefix of the device key that `device_mount` routes to [`mount_phone`].
 pub(crate) const PHONE_KEY: &str = "phone:";
+pub(crate) const PHONE_RELEASE: &str = "release:";
 fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
     NetworkMount {
         mount_key: format!("{PHONE_KEY}{}", mount_key(&place)),
@@ -479,12 +480,25 @@ fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
 /// Mounts a phone through GVfs and returns its folder. The URL comes from a fresh listing,
 /// never from the request.
 pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
+    // "release:" is only sent after the user confirmed freeing the phone from KDE.
+    let (release, key) = match key.strip_prefix(PHONE_RELEASE) {
+        Some(key) => (true, key),
+        None => (false, key),
+    };
     let phone = list_phones()
         .map_err(helper_error)?
         .into_iter()
         .map(unmounted_phone)
         .find(|phone| phone.mount_key == key)
         .ok_or_else(|| mount_error("notFound"))?;
+    if release {
+        // KDE starts the service again by itself when it needs it. Nothing to kill is fine,
+        // so the result is not checked: the mount below tells whether the phone is free.
+        let mut command = dualfile_core::packaging::host_command("pkill");
+        command.args(["-x", "kiod6"]);
+        let _ = dualfile_core::appenv::run_isolated(command, Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(1));
+    }
     let mut command = dualfile_core::packaging::host_command("gio");
     command.args(["mount", "--", &phone.url]);
     let result = dualfile_core::appenv::run_isolated(command, Duration::from_secs(30));
@@ -512,7 +526,7 @@ pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
             log::warn!("gio could not mount a phone");
             // KDE's own MTP service keeps the phone to itself, even with Dolphin closed.
             mount_error(
-                if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| is_kde(&d)) {
+                if !release && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| is_kde(&d)) {
                     "phoneHeldByKde"
                 } else {
                     "phoneFailed"
