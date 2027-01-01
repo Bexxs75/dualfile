@@ -418,7 +418,9 @@ fn public_mount(mut mount: system_places::SystemPlace) -> Option<NetworkMount> {
     {
         mount.mounted_at = None;
     }
-    mount.name = format!("{}{}", mount.host, mount.path);
+    if mount.scheme != "mtp" {
+        mount.name = format!("{}{}", mount.host, mount.path);
+    }
     strip_account(&mut mount);
     Some(NetworkMount {
         place: mount,

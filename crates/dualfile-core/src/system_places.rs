@@ -482,7 +482,8 @@ pub fn discover(paths: &DiscoveryPaths) -> Vec<SystemPlace> {
             }
         }
     }
-    for place in mounted {
+    // Phones cannot be saved or imported as a connection.
+    for place in mounted.into_iter().filter(|p| p.scheme != "mtp") {
         push(&mut out, Some(place));
     }
     out
@@ -561,6 +562,10 @@ fn mounts_with(
             continue;
         }
         let get = |key| fields.get(key).copied().unwrap_or("");
+        if kind == "mtp" {
+            push(&mut out, phone(get("host"), path.clone()));
+            continue;
+        }
         if decode(get("user")).is_none_or(|u| u.contains([':', '@'])) {
             continue;
         }
@@ -625,6 +630,44 @@ fn mounts_with(
         }
     }
     out
+}
+/// A mounted phone. Not built by `parse_url`: MTP host names are case sensitive and desktop
+/// bookmarks must not offer them for import.
+fn phone(host: &str, mounted_at: PathBuf) -> Option<SystemPlace> {
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_%".contains(&b))
+    {
+        return None;
+    }
+    Some(SystemPlace {
+        sources: vec!["mounted".into()],
+        name: phone_name(host),
+        scheme: "mtp".into(),
+        host: host.into(),
+        port: None,
+        user: None,
+        path: "/".into(),
+        url: format!("mtp://{host}/"),
+        mounted_at: Some(mounted_at),
+    })
+}
+/// GVfs names a phone `Vendor_Model_Serial`, or only by its USB address (percent encoded).
+fn phone_name(host: &str) -> String {
+    if host.contains('%') {
+        return "Smartphone".into();
+    }
+    let mut words: Vec<_> = host.split('_').filter(|w| !w.is_empty()).collect();
+    if words.len() > 1
+        && words
+            .last()
+            .is_some_and(|w| w.len() >= 8 && w.bytes().any(|b| b.is_ascii_digit()))
+    {
+        words.pop();
+    }
+    words.dedup();
+    words.join(" ").chars().take(90).collect()
 }
 /// Resolve descendants of a mount without trusting a persisted local path.
 pub fn mounted_path(place: &SystemPlace, paths: &DiscoveryPaths) -> Option<PathBuf> {
@@ -706,6 +749,31 @@ fn match_mount(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mounted_phone_keeps_host_case_and_is_not_importable() {
+        let (_tmp, paths) = fixture();
+        let dir = paths
+            .runtime
+            .join("gvfs/mtp:host=SAMSUNG_Android_R58M12ABCDE");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(paths.runtime.join("gvfs/mtp:host=bad host")).unwrap();
+        let found = mounts(&paths);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].url, "mtp://SAMSUNG_Android_R58M12ABCDE/");
+        assert_eq!(found[0].name, "SAMSUNG Android");
+        assert_eq!(found[0].mounted_at.as_ref(), Some(&dir));
+        assert!(discover(&paths).is_empty());
+        assert!(parse_url("mtp://phone/", "gnome", "").is_none());
+    }
+    #[test]
+    fn phone_names_drop_only_serials() {
+        assert_eq!(phone_name("Google_Pixel_7"), "Google Pixel 7");
+        assert_eq!(phone_name("%5Busb%3A001%2C012%5D"), "Smartphone");
+        assert_eq!(
+            phone_name("SAMSUNG_SAMSUNG_Android_R58M12ABCDE"),
+            "SAMSUNG Android"
+        );
+    }
     fn fixture() -> (tempfile::TempDir, DiscoveryPaths) {
         let tmp = tempfile::tempdir().unwrap();
         let p = DiscoveryPaths {
