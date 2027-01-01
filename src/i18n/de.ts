@@ -420,7 +420,7 @@ const de = {
   "sidebar.errorBusy": "Laufwerk wird noch verwendet. Laufende oder wartende Aufträge zuerst beenden.",
   "sidebar.errorPhone": "Das Telefon ließ sich nicht öffnen. Telefon entsperren, „Dateiübertragung“ wählen und andere Programme schließen, die darauf zugreifen.",
   "sidebar.phoneHeld": "Telefon ist belegt",
-  "sidebar.phoneHeldText": "KDE hält das Telefon vermutlich belegt. Dualfile kann KDEs Hintergrunddienst „kiod6“ beenden und das Telefon dann öffnen (entspricht „pkill kiod6“). KDE startet den Dienst bei Bedarf neu; gemerkte Netzwerk-Passwörter musst du eventuell neu eingeben. Telefon vorher entsperren und „Dateiübertragung“ wählen.",
+  "sidebar.phoneHeldText": "KDE hält das Telefon vermutlich belegt. Dualfile kann KDEs Hintergrunddienst „kiod6“ beenden und das Telefon dann öffnen. KDE startet den Dienst bei Bedarf neu; gemerkte Netzwerk-Passwörter musst du eventuell neu eingeben. Telefon vorher entsperren und „Dateiübertragung“ wählen.",
   "sidebar.phoneRelease": "Freigeben und öffnen",
   "sidebar.errorPermission": "Die Einbindung ist nicht erlaubt. Bitte die Systemberechtigungen prüfen.",
   "sidebar.errorMissing": "Die Einbindung ist nicht mehr vorhanden.",

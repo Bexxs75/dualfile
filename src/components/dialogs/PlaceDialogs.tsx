@@ -11,7 +11,8 @@ export function PlaceConfirmDialog({ dialog }: { dialog: Extract<Dialog, { kind:
   const release = dialog.action === "releasePhone";
   const title = release ? "sidebar.phoneHeld" : dialog.action === "mount" ? "sidebar.mount" : dialog.action === "unmount" ? "sidebar.unmount" : dialog.action === "eject" ? "sidebar.eject" : dialog.action === "powerOff" ? "sidebar.powerOff" : "sidebar.emptyTrash";
   const warning = release ? "sidebar.phoneHeldText" : dialog.action === "unmount" ? "sidebar.unmountWarning" : dialog.action === "eject" || dialog.action === "powerOff" ? "sidebar.removeWarning" : "sidebar.emptyTrashWarning";
-  return <Modal onKeyDown={event => selectText(event, textRegion.current)} role="alertdialog" title={tr(title)} onClose={() => controller.closeDialog()} closeDisabled={dialog.busy} footer={<>
+  // The key remounts the dialog when a mount turns into the release question, so Cancel gets the focus.
+  return <Modal key={dialog.action} onKeyDown={event => selectText(event, textRegion.current)} role="alertdialog" title={tr(title)} onClose={() => controller.closeDialog()} closeDisabled={dialog.busy} footer={<>
     <button disabled={dialog.busy} className="tb primary" data-autofocus onClick={() => controller.closeDialog()}>{tr("action.cancel")}</button>
     <button disabled={dialog.busy} className="tb warn" onClick={() => void controller.confirmPlaceAction()}>{tr(release ? "sidebar.phoneRelease" : "sidebar.confirm")}</button>
   </>}><div ref={textRegion} className="dlg-text"><p role={dialog.busy ? "status" : undefined}>{tr(dialog.busy ? dialog.action === "mount" ? "sidebar.mountBusy" : "sidebar.unmountBusy" : warning)}</p></div></Modal>;

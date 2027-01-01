@@ -477,6 +477,14 @@ fn unmounted_phone(place: system_places::SystemPlace) -> NetworkMount {
         place,
     }
 }
+/// The process that owns KDE's `kiod6` name on the session bus, if it is running.
+fn kiod_pid() -> Option<u32> {
+    let bus = zbus::blocking::Connection::session().ok()?;
+    zbus::blocking::fdo::DBusProxy::new(&bus)
+        .ok()?
+        .get_connection_unix_process_id("org.kde.kiod6".try_into().ok()?)
+        .ok()
+}
 /// Mounts a phone through GVfs and returns its folder. The URL comes from a fresh listing,
 /// never from the request.
 pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
@@ -494,9 +502,12 @@ pub(crate) fn mount_phone(key: &str) -> Result<String, UiError> {
     if release {
         // KDE starts the service again by itself when it needs it. Nothing to kill is fine,
         // so the result is not checked: the mount below tells whether the phone is free.
-        let mut command = dualfile_core::packaging::host_command("pkill");
-        command.args(["-x", "kiod6"]);
-        let _ = dualfile_core::appenv::run_isolated(command, Duration::from_secs(5));
+        // Only the service on this session bus; other sessions of the user keep theirs.
+        if let Some(pid) = kiod_pid() {
+            let mut command = dualfile_core::packaging::host_command("kill");
+            command.args(["--", &pid.to_string()]);
+            let _ = dualfile_core::appenv::run_isolated(command, Duration::from_secs(5));
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
     let mut command = dualfile_core::packaging::host_command("gio");
