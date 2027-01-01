@@ -1690,6 +1690,10 @@ impl AppState {
         // A server has no trash; it is never replaced by deleting for good (that needs the
         // delete plan and its confirmation).
         reject_remote(&items, MSG_NO_REMOTE_TRASH)?;
+        // A phone (MTP through GVfs) has no trash either; the job would fail with "not found".
+        if items.iter().any(|p| p.path().to_string_lossy().contains("/gvfs/mtp:host=")) {
+            return Err(UiError::new("unsupported", MSG_NO_REMOTE_TRASH));
+        }
         reject_roots(&items)?;
         let expected = if let Some(search) = search {
             let root = self.path(&search.root)?;

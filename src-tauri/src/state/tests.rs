@@ -2841,3 +2841,12 @@ fn folder_size_cancel_may_overtake_the_start() {
     f.state.folder_size_end();
     assert!(f.state.folder_size_begin(3).unwrap().is_some());
 }
+
+#[test]
+fn a_phone_has_no_trash_and_nothing_is_deleted_instead() {
+    let f = fixture();
+    let file = f.file("gvfs/mtp:host=Phone/Storage/a.txt", "abc");
+    let error = f.state.trash(std::slice::from_ref(&file)).unwrap_err();
+    assert_eq!(error.kind, "unsupported");
+    assert!(Path::new(&file).exists() && f.state.jobs().is_empty());
+}

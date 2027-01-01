@@ -5,6 +5,12 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Fixed
+
+- On a smartphone, F8 now asks whether to delete permanently. Before, moving to the trash failed with "not found".
+
 ## [0.12.0] - 2027-01-01
 
 ### Added
