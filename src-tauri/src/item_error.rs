@@ -75,7 +75,15 @@ impl ErrorResolver for BridgeErrorResolver {
             return ErrorDecision::Abort;
         };
         // The dialog only shows a general text, and a skipped item never reaches the job report.
-        log::warn!("Item error at {}: {error:?}", path.path().display());
+        // Like the job log: names rejected or not checkable stay out of the file.
+        if matches!(
+            error,
+            Error::NameRejected { .. } | Error::NameScanIncomplete | Error::InvalidName(_)
+        ) {
+            log::warn!("Item error: {}", crate::convert::error_kind(error));
+        } else {
+            log::warn!("Item error at {}: {error:?}", path.path().display());
+        }
         let (kind, message) = match error {
             Error::Disconnected => ("disconnected", "Die Verbindung zum Server ist abgebrochen."),
             Error::VerifyFailed => ("verifyFailed", "Die Prüfsumme stimmt nach dem Übertragen nicht überein"),

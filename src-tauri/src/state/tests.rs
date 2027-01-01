@@ -2843,10 +2843,10 @@ fn folder_size_cancel_may_overtake_the_start() {
 }
 
 #[test]
-fn a_phone_has_no_trash_and_nothing_is_deleted_instead() {
-    let f = fixture();
-    let file = f.file("gvfs/mtp:host=Phone/Storage/a.txt", "abc");
-    let error = f.state.trash(std::slice::from_ref(&file)).unwrap_err();
-    assert_eq!(error.kind, "unsupported");
-    assert!(Path::new(&file).exists() && f.state.jobs().is_empty());
+fn only_a_gvfs_phone_mount_has_no_trash() {
+    let runtime = Path::new("/run/user/1000");
+    let on = |p: &str| super::on_phone(Path::new(p), runtime);
+    assert!(on("/run/user/1000/gvfs/mtp:host=Phone/Storage/a.txt"));
+    assert!(!on("/home/u/backup/gvfs/mtp:host=Phone/a.txt"));
+    assert!(!on("/run/user/1000/gvfs/smb-share:server=nas/mtp:host=x"));
 }
