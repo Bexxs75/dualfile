@@ -4,6 +4,25 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.12.0": {
+    date: "2027-01-01",
+    de: {
+      new: [
+        "Per USB angeschlossene Smartphones stehen jetzt in der Seitenleiste unter „Geräte“. Ein Klick öffnet sie, das Kontextmenü hängt sie aus. Dafür werden die Pakete gvfs und gvfs-mtp gebraucht.",
+        "KDE: Lässt sich ein Telefon nicht öffnen, weist Dualfile darauf hin, dass KDE es vermutlich belegt. Die Abhilfe steht im Wiki.",
+      ],
+      improved: [],
+      fixed: [],
+    },
+    en: {
+      new: [
+        "Smartphones connected by USB now show up under Devices in the sidebar. Click to open one, use the context menu to unmount it. This needs the gvfs and gvfs-mtp packages.",
+        "KDE: if a phone cannot be opened, Dualfile tells you that KDE is probably holding it. The wiki explains what to do.",
+      ],
+      improved: [],
+      fixed: [],
+    },
+  },
   "0.11.4": {
     date: "2026-12-31",
     de: {

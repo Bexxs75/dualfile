@@ -5,8 +5,12 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-01
+
 ### Added
-- Smartphones (MTP) appear under Devices in the sidebar and can be mounted and unmounted there.
+
+- Smartphones connected by USB (MTP) appear under Devices in the sidebar; a click mounts and opens them, and the context menu unmounts them. This needs GVfs with MTP support (`gvfs` and `gvfs-mtp`).
+- On KDE, if a phone cannot be opened, Dualfile says that KDE is probably holding it; the wiki describes what to do.
 
 ## [0.11.4] - 2026-12-31
 
