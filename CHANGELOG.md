@@ -5,7 +5,7 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
-## [Unreleased]
+## [0.12.1] - 2027-01-01
 
 ### Fixed
 

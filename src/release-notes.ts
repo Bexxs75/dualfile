@@ -4,6 +4,29 @@ export const currentVersion = config.version;
 export interface ReleaseText { new: readonly string[]; improved: readonly string[]; fixed: readonly string[] }
 export interface ReleaseNote { date: string; de: ReleaseText; en: ReleaseText }
 export const releaseNotes: Record<string, ReleaseNote> = {
+  "0.12.1": {
+    date: "2027-01-01",
+    de: {
+      new: [],
+      improved: [
+        "Das Protokoll nennt jetzt die genaue Ursache, wenn eine Datei nicht kopiert werden konnte, auch beim Überspringen.",
+      ],
+      fixed: [
+        "Smartphones: Vorhandene Dateien lassen sich überschreiben. Dafür muss „Plan vor Kopieren und Verschieben“ auf „Nie“ stehen, der Plan-Dialog bietet kein Überschreiben an.",
+        "Smartphones: F8 fragt jetzt, ob endgültig gelöscht werden soll, statt mit „nicht gefunden“ abzubrechen.",
+      ],
+    },
+    en: {
+      new: [],
+      improved: [
+        "The log now names the exact cause when a file could not be copied, also when you skip it.",
+      ],
+      fixed: [
+        "Smartphones: existing files can be overwritten. This needs \"Plan before copying and moving\" set to \"Never\"; the plan dialog offers no overwrite.",
+        "Smartphones: F8 now asks whether to delete permanently instead of failing with \"not found\".",
+      ],
+    },
+  },
   "0.12.0": {
     date: "2027-01-01",
     de: {
