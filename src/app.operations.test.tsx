@@ -21,6 +21,23 @@ async function conflictSetup() {
 }
 
 describe("F5 / F6 Kopieren und Verschieben", () => {
+  test("Kopierplan: eine vorhandene Datei wird nur auf ausdrückliche Wahl überschrieben", async () => {
+    const app = await setupApp({ left: DOCS, right: DOWNLOADS });
+    await app.base.rename(`${DOWNLOADS}/Datei2.txt`, "notizen.txt");
+    await waitFor(() => expect(app.names(1)).toContain("notizen.txt"));
+    await app.user.click(app.row(0, "notizen.txt"));
+    await app.user.keyboard("{F5}");
+    await app.user.keyboard("{Enter}"); // OK im Übertragungsdialog
+    const button = await screen.findByRole("button", { name: "Überschreiben" });
+    expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(21);
+    await app.user.click(button);
+    expect(screen.getByRole("button", { name: "Behalten" })).toBeInTheDocument();
+    await app.user.click(within(app.alertDialog()).getByRole("button", { name: "Kopieren: 1" }));
+    await app.runJobs();
+    expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(1200);
+    expect(await within(app.alertDialog()).findByText(/^1 ausgeführt/)).toBeInTheDocument();
+  });
+
   test("F5: Dialog zeigt Quelle, Ziel = anderes Fenster, Anzahl; Standardknopf bestätigt, danach liegt die Datei im Ziel", async () => {
     const app = await setupApp({ left: DOCS, right: DOWNLOADS });
     await app.user.click(app.row(0, "notizen.txt"));

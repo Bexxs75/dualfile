@@ -1447,8 +1447,9 @@ pub async fn run_transfer(
     state: Shared<'_>,
     token: String,
     indices: Vec<usize>,
+    overwrite: Vec<usize>,
 ) -> Result<u64, UiError> {
-    run(state, move |s| s.run_transfer(&token, &indices)).await
+    run(state, move |s| s.run_transfer(&token, &indices, &overwrite)).await
 }
 
 #[cfg(test)]

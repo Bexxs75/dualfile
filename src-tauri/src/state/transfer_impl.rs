@@ -196,9 +196,14 @@ impl AppState {
         Ok(self.transfers.insert(stored))
     }
 
-    pub fn run_transfer(&self, token: &str, indices: &[usize]) -> Result<u64, UiError> {
+    pub fn run_transfer(
+        &self,
+        token: &str,
+        indices: &[usize],
+        overwrite: &[usize],
+    ) -> Result<u64, UiError> {
         let mut stored = self.transfers.take(token)?;
-        if !stored.plan.select(indices) {
+        if !stored.plan.overwrite(overwrite) || !stored.plan.select(indices) {
             return Err(invalid());
         }
         if stored

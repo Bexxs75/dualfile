@@ -94,6 +94,8 @@ pub struct JobHandle {
     verify: VerifyMode,
     error_resolver: Option<Arc<dyn ErrorResolver>>,
     reviewed: Option<NameProfile>,
+    /// The one existing file a reviewed plan may replace; every other one stays.
+    replacing: Option<(VPath, transfer::Stamp)>,
     search_ids: Option<Arc<HashMap<VPath, String>>>,
     checked_names: Option<Arc<HashMap<VPath, Vec<SourceChild>>>>,
     /// The sources are deleted afterwards: collect proofs and never trust a resumed prefix.
@@ -115,6 +117,7 @@ impl JobHandle {
             verify: VerifyMode::Off,
             error_resolver: None,
             reviewed: None,
+            replacing: None,
             search_ids: None,
             checked_names: None,
             moving: false,
@@ -1266,7 +1269,7 @@ fn decide(
             return Err((dst.clone(), e));
         }
     };
-    if job.reviewed.is_some() {
+    if job.reviewed.is_some() && job.replacing.as_ref().map(|r| &r.0) != Some(dst) {
         report.skipped.push(src.clone());
         return Ok(None);
     }
@@ -1730,7 +1733,10 @@ fn copy_one_inner(
         source
     };
     let existing = dv.stat(&target).ok();
-    if job.reviewed.is_some() && existing.is_some() {
+    if job.reviewed.is_some()
+        && existing.is_some()
+        && job.replacing.as_ref().map(|r| &r.0) != Some(&target)
+    {
         report.skipped.push(src.clone());
         return Ok(());
     }
@@ -2227,6 +2233,12 @@ fn copy_file(
     // Likewise the permissions: the content must not be more open under its name than the source.
     // If that fails, they are tried again below, which leaves a warning.
     let own_mode = dv.is_local() && source_mode.is_some_and(|mode| output.set_mode(mode).is_ok());
+    // A reviewed replace may take only the file of the plan, also after a long copy.
+    if job.replacing.as_ref().is_some_and(|(path, seen)| {
+        path == target && !seen.matches(dv, target, &Default::default())
+    }) {
+        return Err((target.clone(), Error::Exists(target.path().to_path_buf())));
+    }
     if let Err(e) = output.commit() {
         drop(output);
         if matches!(e, Error::Exists(_)) && retries < 5 {

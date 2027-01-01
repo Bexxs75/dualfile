@@ -2,12 +2,12 @@ export const PLAN_ROW_LIMIT = 20_000;
 
 export type PlanConflictCode = "samePath" | "insideSource" | "excluded" | "noSpace" | "nameInvalid" | "nameDuplicate" | "targetExists" | "sourceGone" | "sourceChanged" | "sourceRetained" | "partlyMoved" | "targetChanged" | "typeMismatch" | "notReplaced" | "protectedLink" | "keeperChanged" | "childrenKept" | "dependsOnBlocked" | "pending" | "duplicateTarget" | "targetSymlink" | "targetNotFolder" | "targetNameInvalid" | "targetUnverified" | "differentDrive" | "unsupportedPlace";
 /** Selected bytes and whether the additional space needed fits. Unknown sizes count as zero. */
-export function transferSpace(preview: import("../ipc/types").TransferPreview, deselected?: PlanSelection) {
+export function transferSpace(preview: import("../ipc/types").TransferPreview, deselected?: PlanSelection, replaced?: PlanSelection) {
   let size = 0, required = 0;
   for (const [i, row] of preview.rows.entries()) {
-    if (row.conflict || deselected?.has(String(i))) continue;
+    if ((row.conflict && !replaced?.has(String(i))) || deselected?.has(String(i))) continue;
     size += row.size ?? 0;
-    if (row.needsSpace) required += row.size ?? 0;
+    if (row.needsSpace || replaced?.has(String(i))) required += row.size ?? 0;
   }
   return { size, fits: preview.available == null || required <= preview.available };
 }
@@ -37,6 +37,8 @@ export interface PlanRow {
   previewAllowed?: boolean;
   changed?: boolean;
   keeperEligible?: boolean;
+  /** Blocked by an existing file that may be replaced on request. */
+  replaceable?: boolean;
 }
 export type PlanSelection = ReadonlySet<string>;
 export type PlanFilter = "all" | "selected" | "conflicts" | "deselected" | "unassigned";

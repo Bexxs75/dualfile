@@ -927,6 +927,7 @@ function validateProfile(profile: ConnectionProfile): ConnectionProfile {
 
 interface Job {
   reviewedNames?: Map<string, string>;
+  reviewedReplace?: Set<string>;
   paused: boolean;
   gate: (() => void) | null;
   undoPairs?: [string, string][];
@@ -1444,7 +1445,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
 
     let finalName = plannedName;
     const existing = target.children?.get(finalName);
-    if (existing && job.reviewedNames) {
+    if (existing && job.reviewedNames && !job.reviewedReplace?.has(sourcePath)) {
       skipTransfer(job, sourcePath, "targetChanged");
       return false;
     }
@@ -1452,7 +1453,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     if (existing) {
       if (source.children && existing.children) merge = true; // Ordner werden zusammengeführt
       else {
-        const answer = await askConflict(job, sourcePath, join(targetPath, name), source, existing);
+        const answer = job.reviewedReplace?.has(sourcePath) ? { resolution: "overwrite" as const }
+          : await askConflict(job, sourcePath, join(targetPath, name), source, existing);
         if (answer.resolution === "cancel") throw new CancelledSignal();
         if (answer.resolution === "skip") {
           publish(job.id, { skipped: [...statusOf(job.id).skipped, sourcePath] });
@@ -1460,7 +1462,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         }
         if (answer.resolution === "keepBoth") {
           finalName = keepBothName(name, (candidate) => target.children?.has(candidate) ?? false);
-        } else { job.undoReplaced = true; target.children?.delete(name); } // ausdrücklich bestätigt
+        } else {
+          job.undoReplaced = true;
+          // A reviewed replace keeps the old file until the new one takes its place.
+          if (!job.reviewedReplace?.has(sourcePath)) target.children?.delete(name);
+        } // ausdrücklich bestätigt
       }
     }
 
@@ -1579,7 +1585,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       target.children?.delete(partName);
       partials.get(target)?.delete(finalName);
     }
-    if (job.reviewedNames && (target.children?.has(finalName) || find(sourcePath) !== source || find(targetPath) !== target)) {
+    if (job.reviewedNames && ((target.children?.has(finalName) && !job.reviewedReplace?.has(sourcePath)) || find(sourcePath) !== source || find(targetPath) !== target)) {
       skipTransfer(job, sourcePath, "targetChanged");
       return false;
     }
@@ -1792,13 +1798,17 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!search.identities[i] || hitIdentity(path) !== search.identities[i]) throw new CoreError(path, "changedSincePlan");
     });
   }
-  type Observation = { root?: string; path: string; node: Node | null; stamp: string; row: Preview["rows"][number] };
+  type Observation = { root?: string; path: string; node: Node | null; stamp: string; row: Preview["rows"][number]; replace?: boolean; seen?: string };
   type Review = { destination: string; parent: Node; moving: boolean; items: Observation[] };
   const transferPlans = new Map<string, Review>();
   let nextTransfer = 0;
   const skipTransfer = (job: Job, path: string, message: string) => publish(job.id, {
     skipped: [...statusOf(job.id).skipped, path], warnings: [...statusOf(job.id).warnings, { path, message }],
   });
+  function targetStamp(destination: string, name: string): string {
+    const node = find(join(destination, name));
+    return node ? stamp(node) : "";
+  }
   function observe(path: string, destination: string, name: string, node: Node | null): Preview["rows"][number] {
     const target = join(destination, name);
     const dir = !!node?.children;
@@ -1807,7 +1817,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       : path === target ? "samePath" : dir && (destination === path || destination.startsWith(path + "/")) ? "insideSource"
       : rules.entry(path, basename(path), dir) || rules.entry(target, name, dir) || rules.entry(destination, basename(destination), true) ? "excluded"
       : find(target) ? "targetExists" : null;
-    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, needsSpace: true, conflict };
+    return { name, kind: node?.entry.kind ?? "file", size: dir ? null : node?.entry.size ?? null, needsSpace: true, conflict,
+      replaceable: conflict === "targetExists" && !dir && !find(target)?.children };
   }
   function excludedTree(item: Observation, destination: string) {
     const source = item.root ?? parentOf(item.path);
@@ -1885,6 +1896,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const job = newJob(describe(verb, paths), countByKind(nodes).bytes, destinationLane(targetPath), titleOf(kind, paths));
     const observations = new Map(review?.items.map(item => [item.path, item]));
     if (review) job.reviewedNames = new Map(review.items.map(item => [item.path, item.row.name]));
+    if (review) job.reviewedReplace = new Set(review.items.filter(item => item.replace).map(item => item.path));
     job.undoPairs = [];
     job.undoDirs = [];
     job.removedSourceDirs = [];
@@ -1923,7 +1935,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             if (!node || node !== expected.node || stamp(node) !== expected.stamp) { skipTransfer(job, path, "sourceChanged"); continue; }
             if (excludedTree(expected, targetPath)) { skipTransfer(job, path, "excluded"); continue; }
             const conflict = observe(path, targetPath, expected.row.name, node).conflict;
-            if (find(targetPath) !== target || conflict) { skipTransfer(job, path, conflict === "excluded" ? conflict : "targetChanged"); continue; }
+            if (expected.replace && targetStamp(targetPath, expected.row.name) !== expected.seen) { skipTransfer(job, path, "targetChanged"); continue; }
+            if (find(targetPath) !== target || (conflict && !(expected.replace && conflict === "targetExists"))) { skipTransfer(job, path, conflict === "excluded" ? conflict : "targetChanged"); continue; }
           }
           if (!node || !parent) {
             addFailure(job.id, path, "Nicht mehr vorhanden");
@@ -3019,7 +3032,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         const node = find(path);
         const item = { root: search && resolvePath(search.root), path, node, stamp: node ? stamp(node) : "", row: observe(path, destination, basename(path), node) };
         if (search && excludedTree(item, destination)) item.row.conflict = "excluded";
-        return item;
+        return { ...item, seen: targetStamp(destination, item.row.name) };
       });
       return previewTransfer({ destination, parent: needDir(destination), moving, items });
     },
@@ -3027,13 +3040,22 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const plan = takeTransfer(token);
       const item = plan.items[index];
       if (!item) throw new CoreError("Ungültige Zeile", "invalidInput");
-      if (name !== item.row.name) item.row = observe(item.path, plan.destination, name, item.node);
+      if (name !== item.row.name) {
+        item.row = observe(item.path, plan.destination, name, item.node);
+        item.seen = targetStamp(plan.destination, name);
+      }
       if (item.root && excludedTree(item, plan.destination)) item.row.conflict = "excluded";
       return previewTransfer(plan);
     },
-    async runTransfer(token, indices) {
+    async runTransfer(token, indices, overwrite = []) {
       const plan = takeTransfer(token);
       const selected = new Set(indices);
+      if (overwrite.some(i => !plan.items[i]?.row.replaceable)) throw new CoreError("Ungültige Auswahl", "invalidInput");
+      for (const i of overwrite) {
+        const item = plan.items[i]!;
+        item.replace = true;
+        item.row.conflict = null;
+      }
       const { issues } = mockCheckBatch(plan.items.map(item => item.row.name), nameProfile(plan.destination));
       if (!indices.length || indices.length !== selected.size || indices.some(i => !plan.items[i] || plan.items[i]!.row.conflict || issues[i])) {
         throw new CoreError("Ungültige Auswahl", "invalidInput");
