@@ -5,6 +5,16 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.12.2] - 2027-01-01
+
+### Added
+
+- The copy and move plan can overwrite an existing file: choose **Overwrite** in its row. Nothing is replaced unless chosen. This works for files, not for folders or within the same folder.
+
+### Changed
+
+- The connections dialog is tidier: one row per connection with its buttons aligned, and the import actions below the list.
+
 ## [0.12.1] - 2027-01-01
 
 ### Fixed
