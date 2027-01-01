@@ -717,6 +717,14 @@ pub struct AppState {
     open_temp: Mutex<Vec<(tempfile::TempDir, u64)>>,
 }
 
+/// Below a GVfs MTP mount of this session (`$XDG_RUNTIME_DIR/gvfs/mtp:host=…`).
+fn on_phone(path: &Path, runtime: &Path) -> bool {
+    path.strip_prefix(runtime.join("gvfs"))
+        .ok()
+        .and_then(|below| below.components().next())
+        .is_some_and(|mount| mount.as_os_str().to_string_lossy().starts_with("mtp:host="))
+}
+
 impl AppState {
     #[cfg(any(test, not(unix)))]
     pub fn new(sink: Arc<dyn EventSink>, home: PathBuf, config_dir: PathBuf) -> Self {
@@ -1690,6 +1698,11 @@ impl AppState {
         // A server has no trash; it is never replaced by deleting for good (that needs the
         // delete plan and its confirmation).
         reject_remote(&items, MSG_NO_REMOTE_TRASH)?;
+        // A phone (MTP through GVfs) has no trash either; the job would fail with "not found".
+        let runtime = dualfile_core::system_places::DiscoveryPaths::system().runtime;
+        if items.iter().any(|p| on_phone(p.path(), &runtime)) {
+            return Err(UiError::new("unsupported", MSG_NO_REMOTE_TRASH));
+        }
         reject_roots(&items)?;
         let expected = if let Some(search) = search {
             let root = self.path(&search.root)?;

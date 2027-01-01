@@ -2841,3 +2841,12 @@ fn folder_size_cancel_may_overtake_the_start() {
     f.state.folder_size_end();
     assert!(f.state.folder_size_begin(3).unwrap().is_some());
 }
+
+#[test]
+fn only_a_gvfs_phone_mount_has_no_trash() {
+    let runtime = Path::new("/run/user/1000");
+    let on = |p: &str| super::on_phone(Path::new(p), runtime);
+    assert!(on("/run/user/1000/gvfs/mtp:host=Phone/Storage/a.txt"));
+    assert!(!on("/home/u/backup/gvfs/mtp:host=Phone/a.txt"));
+    assert!(!on("/run/user/1000/gvfs/smb-share:server=nas/mtp:host=x"));
+}

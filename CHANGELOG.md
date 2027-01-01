@@ -5,6 +5,14 @@ This reconstruction groups local history and package reports; `0.1.0` is a pre-r
 
 ## [Unreleased]
 
+## [0.12.1] - 2027-01-01
+
+### Fixed
+
+- On a smartphone, F8 now asks whether to delete permanently. Before, moving to the trash failed with "not found".
+- On a smartphone, an existing file can be overwritten. Before, Dualfile failed because the phone cannot set file permissions.
+- The log now records the exact cause when a file cannot be copied, also when it is skipped.
+
 ## [0.12.0] - 2027-01-01
 
 ### Added

@@ -961,6 +961,14 @@ impl WriteFinish for LocalWrite {
     }
 }
 
+/// Phones (MTP through GVfs) have no permissions; the file then keeps its private start mode.
+fn allow_unsupported(result: std::io::Result<()>) -> std::io::Result<()> {
+    result.or_else(|e| match e.kind() {
+        std::io::ErrorKind::Unsupported => Ok(()),
+        _ => Err(e),
+    })
+}
+
 /// The umask of this process. It is only read: `umask(2)` would have to change it for a moment,
 /// for all threads.
 #[cfg(unix)]
@@ -1006,7 +1014,7 @@ impl LocalWrite {
                     Some(meta) => meta.permissions(),
                     None => fs::Permissions::from_mode(0o666 & !umask()),
                 };
-                file.set_permissions(permissions)
+                allow_unsupported(file.set_permissions(permissions))
                     .map_err(|e| from_io("Dateirechte setzen", &self.temp, e))?;
             }
         }
@@ -1510,6 +1518,13 @@ impl Vfs for LocalVfs {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn missing_permission_support_is_not_an_error() {
+        let failed = |errno: i32| allow_unsupported(Err(std::io::Error::from_raw_os_error(errno)));
+        assert!(failed(95).is_ok()); // EOPNOTSUPP
+        assert!(failed(13).is_err()); // EACCES
+    }
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
