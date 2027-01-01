@@ -35,6 +35,7 @@ describe("F5 / F6 Kopieren und Verschieben", () => {
     await app.user.click(within(app.alertDialog()).getByRole("button", { name: "Kopieren: 1" }));
     await app.runJobs();
     expect(await sizeOf(app.api, DOWNLOADS, "notizen.txt")).toBe(1200);
+    expect(await within(app.alertDialog()).findByText(/^1 ausgeführt/)).toBeInTheDocument();
   });
 
   test("F5: Dialog zeigt Quelle, Ziel = anderes Fenster, Anzahl; Standardknopf bestätigt, danach liegt die Datei im Ziel", async () => {

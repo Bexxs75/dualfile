@@ -83,7 +83,9 @@ export function TransferReviewDialog({ plan, initial }: { plan: OperationPlan; i
             reasons.set(path, tr(`plan.conflict.${message}`));
         }
       }
-      const results = new Map(jobResults(selected, status, tr, reasons).map(result => [result.id, result]));
+      // To the job a replaced row is a copy or move like any other.
+      const ran = selected.map(row => ({ ...row, action: plan.kind }));
+      const results = new Map(jobResults(ran, status, tr, reasons).map(result => [result.id, result]));
       return rows.map(row => results.get(row.id) ?? {
         id: row.id, label: row.label, outcome: "notStarted",
         reason: row.blocked ? tr(`plan.conflict.${row.blocked.code}`) : tr("plan.filter.deselected"),
